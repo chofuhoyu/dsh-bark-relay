@@ -126,6 +126,7 @@ function bodyErrorStatus(error) {
     case 'bad_request': case 'bad_answer': case 'invalid_size': case 'empty': case 'too_long': return 400
     case 'not_found': return 404
     case 'pending': case 'invalid_state': case 'offset_mismatch': return 409
+    case 'plugin_outdated': return 409
     case 'revoked': case 'link_disabled': return 410
     case 'too_large': case 'chunk_too_large': return 413
     case 'offline': return 503
