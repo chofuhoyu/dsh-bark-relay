@@ -1884,6 +1884,7 @@ function renderKeys() {
           <div class="field">
             <label class="field-label" for="keyLabel">实例名称</label>
             <input class="input" id="keyLabel" name="label" type="text" maxlength="80" placeholder="例如：我的工作电脑" autocomplete="off" required>
+            <p class="field-hint">这是该连接密钥与接入实例唯一的名称；之后可在「DSH 实例」中重命名。</p>
           </div>
           <div class="field">
             <label class="field-label" for="keyTtl">有效期</label>
@@ -1898,7 +1899,7 @@ function renderKeys() {
         </form>
         <ol class="key-steps">
           <li><b>1</b><span>生成密钥，并立即复制或保存到安全位置。</span></li>
-          <li><b>2</b><span>在 DSH 插件配置中填写中继地址与这枚密钥。</span></li>
+          <li><b>2</b><span>在 DSH 插件中填写中继地址与这枚密钥，无需再填实例名称。</span></li>
           <li><b>3</b><span>实例完成接入后，密钥自动标记为「已使用」。</span></li>
         </ol>
       </section>

@@ -15,12 +15,13 @@
 ```json
 {
   "code": "dshk_…",
-  "label": "办公室主机",
   "publicKey": "<Ed25519 SPKI DER, base64url>",
   "pluginVersion": "0.3.0",
   "dshVersion": ""
 }
 ```
+
+实例名称来自连接密钥创建时填写的名称，接入请求不携带名称；旧的 `label` 字段会被忽略。
 
 成功返回：
 
@@ -56,10 +57,11 @@
 3. 中继验证实例状态为 `active` 且签名匹配登记公钥，成功后发送：
 
 ```json
-{"type":"ready","instanceId":"inst_…","protocol":1,"serverTime":1700000000000}
+{"type":"ready","instanceId":"inst_…","label":"办公室主机","protocol":1,"serverTime":1700000000000}
 ```
 
 失败或超时关闭 WebSocket。服务器只在内存中保留当前实例连接；插件使用相同私钥重连即恢复其已有会话链接。
+管理员在后台重命名实例后，中继以 `{"type":"notify","method":"instance.updated","params":{"label":"…"}}` 通知在线插件，插件应更新本机显示名称；重连时以 `ready.label` 为准。
 
 ## 中继内部消息
 

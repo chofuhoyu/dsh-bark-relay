@@ -211,7 +211,7 @@ export class RelayHub {
           ip: state.ip, pluginVersion: state.pluginVersion, dshVersion: state.dshVersion,
         })
         this.store.audit('instance.connected', { actor: 'instance', instanceId: instance.id, detail: { ip: state.ip } })
-        safeSend(ws, { type: 'ready', instanceId: instance.id, protocol: this.protocolVersion, serverTime: Date.now() })
+        safeSend(ws, { type: 'ready', instanceId: instance.id, label: instance.label, protocol: this.protocolVersion, serverTime: Date.now() })
         this.onInstanceConnected(instance.id).catch(() => {})
         this.broadcastAdmin()
         return

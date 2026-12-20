@@ -255,7 +255,7 @@ export class Store {
     return result.changes > 0
   }
 
-  consumeEnrollmentKey(secret, { instanceId, label, publicKey, now = Date.now(), ip = '' }) {
+  consumeEnrollmentKey(secret, { instanceId, label = '', publicKey, now = Date.now(), ip = '' }) {
     const hash = digest(secret)
     this.db.exec('BEGIN IMMEDIATE')
     try {

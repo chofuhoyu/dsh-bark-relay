@@ -390,6 +390,7 @@ export function createRelayServer(options) {
       if (!label) return json(res, 422, { code: 'invalid-label', message: '名称不能为空' })
       if (!store.getInstance(String(body.id ?? ''))) return json(res, 404, { code: 'not_found', message: '实例不存在' })
       store.renameInstance(String(body.id), label)
+      hub.notifyInstance(String(body.id), 'instance.updated', { label })
       hub.broadcastAdmin()
       return json(res, 200, { ok: true, label })
     }
@@ -611,7 +612,7 @@ export function createRelayServer(options) {
     }
     const instanceId = `inst_${randomUUID()}`
     const result = store.consumeEnrollmentKey(secret, {
-      instanceId, label: cleanLabel(body.label, 120) ?? '', publicKey, ip,
+      instanceId, publicKey, ip,
     })
     if (!result.ok) {
       gate.count += 1; enrollAttempts.set(ip, gate)

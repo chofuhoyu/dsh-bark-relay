@@ -142,6 +142,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(response.status, 200)
   const enrolled = await response.json()
   assert.match(enrolled.instanceId, /^inst_/)
+  assert.equal(enrolled.label, 'Test workstation', 'the enrollment key label names the instance')
   response = await jsonPost('/relay/_api/enroll', { code: createdKey.key.secret, label: 'Again', publicKey: keyPair.publicKey })
   assert.equal(response.status, 401)
 
@@ -162,6 +163,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   let plugin
   const pluginWss = new WebSocket(`ws://127.0.0.1:${port}/relay/_plugin/ws`)
   const pluginQueue = []
+  const pluginNotifies = []
   const pluginWaiters = new Map()
   let pluginSeq = 0
   pluginWss.on('message', async (raw) => {
@@ -171,6 +173,8 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
       pluginWss.send(JSON.stringify({ type: 'auth', instanceId: enrolled.instanceId, signature, pluginVersion: '0.3.0', dshVersion: 'test' }))
     } else if (message.type === 'ready') {
       pluginQueue.push(message)
+    } else if (message.type === 'notify') {
+      pluginNotifies.push(message)
     } else if (message.type === 'request') {
       pluginCalls.push(message)
       try {
@@ -216,10 +220,11 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
     },
   }
   t.after(() => { try { pluginWss.close() } catch {} })
-  await new Promise((resolve, reject) => {
+  const readyMessage = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('plugin ready timeout')), 4000)
     const poll = setInterval(() => { if (pluginQueue.length > 0) { clearInterval(poll); clearTimeout(timer); resolve(pluginQueue.shift()) } }, 10)
   })
+  assert.equal(readyMessage.label, 'Test workstation')
 
   let overview = await adminGet('/admin/api/overview')
   assert.equal(overview.counts.instancesOnline, 1)
@@ -358,6 +363,8 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   await adminPost('/admin/api/instances/rename', { id: enrolled.instanceId, label: 'Renamed workstation' })
   const instances = await adminGet('/admin/api/instances')
   assert.equal(instances.instances[0].label, 'Renamed workstation')
+  await waitFor(() => pluginNotifies.some(message => message.method === 'instance.updated' && message.params?.label === 'Renamed workstation'),
+    'instance rename notification')
   await adminPost('/admin/api/instances/status', { id: enrolled.instanceId, status: 'revoked' })
   await waitFor(() => pluginWss.readyState === WebSocket.CLOSED, 'revoked plugin socket closed')
   overview = await adminGet('/admin/api/overview')
