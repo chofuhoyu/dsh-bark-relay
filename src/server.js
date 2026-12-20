@@ -502,6 +502,7 @@ export function createRelayServer(options) {
       return json(res, 200, { settings: {
         public_url: hub.publicBase(), enrollment_ttl_minutes: Number(store.getSetting('enrollment_ttl_minutes')) || 15,
         upload_ttl_seconds: Number(store.getSetting('upload_ttl_seconds')) || 300,
+        tool_display: store.getSetting('tool_display') === 'detailed' ? 'detailed' : 'compact',
       } })
     }
     if (path === '/admin/api/settings' && method === 'POST') {
@@ -523,12 +524,20 @@ export function createRelayServer(options) {
         if (!Number.isFinite(value) || value < 30 || value > 3600) return json(res, 422, { code: 'invalid-ttl', message: '上传临时数据保留时间必须在 30 到 3600 秒之间' })
         updates.upload_ttl_seconds = String(Math.round(value))
       }
+      if (body.tool_display !== undefined) {
+        if (body.tool_display !== 'compact' && body.tool_display !== 'detailed') {
+          return json(res, 422, { code: 'invalid-tool-display', message: '工具调用显示方式无效' })
+        }
+        updates.tool_display = body.tool_display
+      }
       for (const [key, value] of Object.entries(updates)) store.setSetting(key, value)
       store.audit('settings.updated', { actor: 'admin', detail: { keys: Object.keys(updates) } })
       hub.broadcastAdmin()
+      hub.broadcastSettings()
       return json(res, 200, { ok: true, settings: {
         public_url: hub.publicBase(), enrollment_ttl_minutes: Number(store.getSetting('enrollment_ttl_minutes')),
         upload_ttl_seconds: Number(store.getSetting('upload_ttl_seconds')),
+        tool_display: store.getSetting('tool_display') === 'detailed' ? 'detailed' : 'compact',
       } })
     }
 
@@ -682,6 +691,18 @@ export function createRelayServer(options) {
       return true
     }
     if (invalid) { json(res, 410, { code: 'revoked', message: 'This session link is no longer active.' }); return true }
+    if (rest === '/preferences' && req.method === 'POST') {
+      const body = await readJson(req, 8 * 1024)
+      if (body.toolDisplay !== 'compact' && body.toolDisplay !== 'detailed') {
+        json(res, 422, { code: 'invalid-tool-display', message: '工具调用显示方式无效' })
+        return true
+      }
+      store.setSetting('tool_display', body.toolDisplay)
+      store.audit('settings.updated', { actor: 'link', instanceId: link.instance_id, sessionId: link.session_id, detail: { keys: ['tool_display'] } })
+      hub.broadcastSettings()
+      json(res, 200, { ok: true, toolDisplay: body.toolDisplay })
+      return true
+    }
     if (rest === '/uploads/init' && req.method === 'POST') {
       try {
         const body = await readJson(req, 64 * 1024)

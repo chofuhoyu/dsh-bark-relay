@@ -119,6 +119,17 @@ export class RelayHub {
     if (entry?.ws?.readyState === OPEN) safeSend(entry.ws, { type: 'notify', method, params })
   }
 
+  toolDisplay() {
+    return this.store.getSetting('tool_display') === 'detailed' ? 'detailed' : 'compact'
+  }
+
+  broadcastSettings() {
+    const settings = { toolDisplay: this.toolDisplay() }
+    for (const clients of this.rooms.values()) {
+      for (const client of clients) safeSend(client, { type: 'settings', settings })
+    }
+  }
+
   abortUploadsForToken(token) {
     for (const [id, upload] of [...this.uploads.entries()]) {
       if (upload.token !== token) continue
@@ -379,7 +390,7 @@ export class RelayHub {
     const online = this.instanceOnline(link.instance_id)
     safeSend(ws, {
       type: 'welcome', protocol: this.protocolVersion, sessionId: link.session_id,
-      title: link.title, online, generation: link.generation,
+      title: link.title, online, generation: link.generation, toolDisplay: this.toolDisplay(),
     })
     if (!online) {
       safeSend(ws, { type: 'presence', online: false })

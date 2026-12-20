@@ -109,6 +109,7 @@ export class Store {
       public_url: 'https://bark.ryohai.fun',
       enrollment_ttl_minutes: '15',
       upload_ttl_seconds: '300',
+      tool_display: 'compact',
     }
     for (const [key, value] of Object.entries(defaults)) {
       this.db.prepare('INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)').run(key, value)
