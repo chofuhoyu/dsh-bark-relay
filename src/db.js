@@ -105,11 +105,16 @@ export class Store {
     if (this.getMeta('bootstrap_code') === undefined && !this.getAdmin()) {
       this.setMeta('bootstrap_code', generateBootstrapCode())
     }
+    // Carry a user who picked the old two-state "detailed" card before the
+    // display preference grew into the four transcript-view modes.
+    if (this.getSetting('transcript_view') === undefined && this.getSetting('tool_display') === 'detailed') {
+      this.setSetting('transcript_view', 'detailed')
+    }
     const defaults = {
       public_url: 'https://bark.ryohai.fun',
       enrollment_ttl_minutes: '15',
       upload_ttl_seconds: '300',
-      tool_display: 'compact',
+      transcript_view: 'compact',
     }
     for (const [key, value] of Object.entries(defaults)) {
       this.db.prepare('INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)').run(key, value)

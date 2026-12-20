@@ -240,7 +240,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   t.after(() => { try { browser.ws.close() } catch {} })
   const welcome = await browser.next()
   assert.equal(welcome.type, 'welcome')
-  assert.equal(welcome.toolDisplay, 'compact')
+  assert.equal(welcome.displayMode, 'compact')
   let initial = await browser.next()
   while (initial.type === 'presence' || initial.type === 'pong') initial = await browser.next()
   assert.equal(initial.type, 'view')
@@ -250,13 +250,13 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(initial.view.stats.breakdown.messageTokens, 24000)
   await waitFor(() => pluginCalls.some(call => call.method === 'session.attach'), 'session.attach')
 
-  // The tool-card detail preference is global and persisted in the relay.
-  response = await jsonPost(`/relay/${token}/preferences`, { toolDisplay: 'detailed' })
+  // The work-steps display level is global and persisted in the relay.
+  response = await jsonPost(`/relay/${token}/preferences`, { displayMode: 'verbose' })
   assert.equal(response.status, 200)
-  assert.equal((await response.json()).toolDisplay, 'detailed')
-  assert.deepEqual(await browser.next(), { type: 'settings', settings: { toolDisplay: 'detailed' } })
-  assert.equal((await adminGet('/admin/api/settings')).settings.tool_display, 'detailed')
-  response = await jsonPost(`/relay/${token}/preferences`, { toolDisplay: 'nope' })
+  assert.equal((await response.json()).displayMode, 'verbose')
+  assert.deepEqual(await browser.next(), { type: 'settings', settings: { displayMode: 'verbose' } })
+  assert.equal((await adminGet('/admin/api/settings')).settings.transcript_view, 'verbose')
+  response = await jsonPost(`/relay/${token}/preferences`, { displayMode: 'nope' })
   assert.equal(response.status, 422)
 
   // Answer submission is scoped to the browser's link/session.
@@ -381,9 +381,9 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(overview.counts.instancesOnline, 0)
 
   // Settings, password, admin sessions, and audit endpoints.
-  const settings = await adminPost('/admin/api/settings', { public_url: base, enrollment_ttl_minutes: 20, upload_ttl_seconds: 120, tool_display: 'compact' })
+  const settings = await adminPost('/admin/api/settings', { public_url: base, enrollment_ttl_minutes: 20, upload_ttl_seconds: 120, transcript_view: 'compact' })
   assert.equal(settings.settings.enrollment_ttl_minutes, 20)
-  assert.equal(settings.settings.tool_display, 'compact')
+  assert.equal(settings.settings.transcript_view, 'compact')
   const sessions = await adminGet('/admin/api/sessions')
   assert.ok(sessions.sessions.length >= 2)
   await adminPost('/admin/api/sessions/revoke', { others: true })

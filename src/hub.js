@@ -4,6 +4,11 @@ import { digest, randomToken, randomUUID, verifyInstanceChallenge } from './cryp
 const OPEN = WebSocket.OPEN
 const PROTOCOL = 1
 const UPSTREAM_TIMEOUT_MS = 30_000
+export const DISPLAY_MODES = Object.freeze(['compact', 'standard', 'detailed', 'verbose'])
+
+export function normalizeDisplayMode(value) {
+  return DISPLAY_MODES.includes(value) ? value : 'compact'
+}
 
 function safeSend(ws, value) {
   if (ws.readyState !== OPEN) return false
@@ -119,12 +124,12 @@ export class RelayHub {
     if (entry?.ws?.readyState === OPEN) safeSend(entry.ws, { type: 'notify', method, params })
   }
 
-  toolDisplay() {
-    return this.store.getSetting('tool_display') === 'detailed' ? 'detailed' : 'compact'
+  displayMode() {
+    return normalizeDisplayMode(this.store.getSetting('transcript_view'))
   }
 
   broadcastSettings() {
-    const settings = { toolDisplay: this.toolDisplay() }
+    const settings = { displayMode: this.displayMode() }
     for (const clients of this.rooms.values()) {
       for (const client of clients) safeSend(client, { type: 'settings', settings })
     }
@@ -390,7 +395,7 @@ export class RelayHub {
     const online = this.instanceOnline(link.instance_id)
     safeSend(ws, {
       type: 'welcome', protocol: this.protocolVersion, sessionId: link.session_id,
-      title: link.title, online, generation: link.generation, toolDisplay: this.toolDisplay(),
+      title: link.title, online, generation: link.generation, displayMode: this.displayMode(),
     })
     if (!online) {
       safeSend(ws, { type: 'presence', online: false })

@@ -2545,7 +2545,7 @@ function renderSettings() {
   const publicUrl = String(settings.public_url ?? ov.publicUrl ?? '');
   const enrollTtl = settings.enrollment_ttl_minutes ?? 15;
   const uploadTtl = settings.upload_ttl_seconds ?? 300;
-  const toolDisplay = settings.tool_display === 'detailed' ? 'detailed' : 'compact';
+  const transcriptView = ['compact', 'standard', 'detailed', 'verbose'].includes(settings.transcript_view) ? settings.transcript_view : 'compact';
 
   const sessionRows = sessions.map((session) => {
     const current = Boolean(session.current);
@@ -2621,12 +2621,14 @@ function renderSettings() {
                 <p class="field-hint">范围 30–3600 秒。超时未完成的上传会被清理。</p>
               </div>
               <div class="field">
-                <label class="field-label" for="settingsToolDisplay">工具调用显示</label>
-                <select class="input" id="settingsToolDisplay" name="tool_display">
-                  <option value="compact" ${toolDisplay === 'compact' ? 'selected' : ''}>简略（单行）</option>
-                  <option value="detailed" ${toolDisplay === 'detailed' ? 'selected' : ''}>详细（两行卡片）</option>
+                <label class="field-label" for="settingsTranscriptView">工作步骤展示</label>
+                <select class="input" id="settingsTranscriptView" name="transcript_view">
+                  <option value="compact" ${transcriptView === 'compact' ? 'selected' : ''}>简洁（过程合并，默认）</option>
+                  <option value="standard" ${transcriptView === 'standard' ? 'selected' : ''}>标准（过程逐项单行）</option>
+                  <option value="detailed" ${transcriptView === 'detailed' ? 'selected' : ''}>详细（两行工具卡）</option>
+                  <option value="verbose" ${transcriptView === 'verbose' ? 'selected' : ''}>完全展开（全部详情）</option>
                 </select>
-                <p class="field-hint">全局设置，对所有会话的网页生效；默认简略。</p>
+                <p class="field-hint">全局设置，对所有会话的网页生效；默认简洁。</p>
               </div>
             </div>
             <div class="form-actions">
@@ -2906,12 +2908,12 @@ async function submitSettings(form) {
   const publicInput = form.querySelector('[name="public_url"]');
   const enrollInput = form.querySelector('[name="enrollment_ttl_minutes"]');
   const uploadInput = form.querySelector('[name="upload_ttl_seconds"]');
-  const toolDisplayInput = form.querySelector('[name="tool_display"]');
+  const transcriptViewInput = form.querySelector('[name="transcript_view"]');
   const submit = form.querySelector('button[type="submit"]');
   const publicUrl = String(publicInput?.value || '').trim();
   const enrollTtl = Number(enrollInput?.value);
   const uploadTtl = Number(uploadInput?.value);
-  const toolDisplay = toolDisplayInput?.value === 'detailed' ? 'detailed' : 'compact';
+  const transcriptView = ['compact', 'standard', 'detailed', 'verbose'].includes(transcriptViewInput?.value) ? transcriptViewInput.value : 'compact';
   if (!publicUrl) { setFormAlert(alertBox, '请填写公开地址。'); publicInput?.focus(); return; }
   let parsedUrl = null;
   try { parsedUrl = new URL(publicUrl); } catch { parsedUrl = null; }
@@ -2933,7 +2935,7 @@ async function submitSettings(form) {
   setFormAlert(alertBox, '');
   setBusy(submit, true, '正在保存…');
   try {
-    await api('/admin/api/settings', { method: 'POST', csrf: true, body: { public_url: publicUrl, enrollment_ttl_minutes: enrollTtl, upload_ttl_seconds: uploadTtl, tool_display: toolDisplay } });
+    await api('/admin/api/settings', { method: 'POST', csrf: true, body: { public_url: publicUrl, enrollment_ttl_minutes: enrollTtl, upload_ttl_seconds: uploadTtl, transcript_view: transcriptView } });
     showToast('服务设置已保存', 'success');
     await loadView('settings', { skeleton: false, quiet: true });
   } catch (error) {

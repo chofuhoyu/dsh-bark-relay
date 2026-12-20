@@ -10,7 +10,7 @@ import {
   generateTotpSecret, loadMasterKey, normalizeCode, randomToken, randomUUID, safeEqual, totpUri, verifyTotp, verifyTotpCounter,
 } from './crypto.js'
 import { Store } from './db.js'
-import { RelayHub } from './hub.js'
+import { DISPLAY_MODES, RelayHub } from './hub.js'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 const DEFAULT_PUBLIC_DIR = resolve(__dirname, '..', 'public')
@@ -502,7 +502,7 @@ export function createRelayServer(options) {
       return json(res, 200, { settings: {
         public_url: hub.publicBase(), enrollment_ttl_minutes: Number(store.getSetting('enrollment_ttl_minutes')) || 15,
         upload_ttl_seconds: Number(store.getSetting('upload_ttl_seconds')) || 300,
-        tool_display: store.getSetting('tool_display') === 'detailed' ? 'detailed' : 'compact',
+        transcript_view: hub.displayMode(),
       } })
     }
     if (path === '/admin/api/settings' && method === 'POST') {
@@ -524,11 +524,11 @@ export function createRelayServer(options) {
         if (!Number.isFinite(value) || value < 30 || value > 3600) return json(res, 422, { code: 'invalid-ttl', message: '上传临时数据保留时间必须在 30 到 3600 秒之间' })
         updates.upload_ttl_seconds = String(Math.round(value))
       }
-      if (body.tool_display !== undefined) {
-        if (body.tool_display !== 'compact' && body.tool_display !== 'detailed') {
-          return json(res, 422, { code: 'invalid-tool-display', message: '工具调用显示方式无效' })
+      if (body.transcript_view !== undefined) {
+        if (!DISPLAY_MODES.includes(body.transcript_view)) {
+          return json(res, 422, { code: 'invalid-transcript-view', message: '工作步骤展示方式无效' })
         }
-        updates.tool_display = body.tool_display
+        updates.transcript_view = body.transcript_view
       }
       for (const [key, value] of Object.entries(updates)) store.setSetting(key, value)
       store.audit('settings.updated', { actor: 'admin', detail: { keys: Object.keys(updates) } })
@@ -537,7 +537,7 @@ export function createRelayServer(options) {
       return json(res, 200, { ok: true, settings: {
         public_url: hub.publicBase(), enrollment_ttl_minutes: Number(store.getSetting('enrollment_ttl_minutes')),
         upload_ttl_seconds: Number(store.getSetting('upload_ttl_seconds')),
-        tool_display: store.getSetting('tool_display') === 'detailed' ? 'detailed' : 'compact',
+        transcript_view: hub.displayMode(),
       } })
     }
 
@@ -693,14 +693,15 @@ export function createRelayServer(options) {
     if (invalid) { json(res, 410, { code: 'revoked', message: 'This session link is no longer active.' }); return true }
     if (rest === '/preferences' && req.method === 'POST') {
       const body = await readJson(req, 8 * 1024)
-      if (body.toolDisplay !== 'compact' && body.toolDisplay !== 'detailed') {
-        json(res, 422, { code: 'invalid-tool-display', message: '工具调用显示方式无效' })
+      const requested = body.displayMode !== undefined ? body.displayMode : body.toolDisplay
+      if (!DISPLAY_MODES.includes(requested)) {
+        json(res, 422, { code: 'invalid-transcript-view', message: '工作步骤展示方式无效' })
         return true
       }
-      store.setSetting('tool_display', body.toolDisplay)
-      store.audit('settings.updated', { actor: 'link', instanceId: link.instance_id, sessionId: link.session_id, detail: { keys: ['tool_display'] } })
+      store.setSetting('transcript_view', requested)
+      store.audit('settings.updated', { actor: 'link', instanceId: link.instance_id, sessionId: link.session_id, detail: { keys: ['transcript_view'] } })
       hub.broadcastSettings()
-      json(res, 200, { ok: true, toolDisplay: body.toolDisplay })
+      json(res, 200, { ok: true, displayMode: requested })
       return true
     }
     if (rest === '/uploads/init' && req.method === 'POST') {

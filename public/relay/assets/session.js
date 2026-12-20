@@ -65,11 +65,20 @@ const state = {
   todoCollapsed: true,
   stats: null,
   statsOpen: false,
-  toolDisplay: 'compact',
+  displayMode: 'compact',
   forceScrollOnNextView: false,
   unseen: false,
   locked: null,
   lightboxReturnFocus: null,
+};
+
+const DISPLAY_MODES = ['compact', 'standard', 'detailed', 'verbose'];
+const DISPLAY_MODE_LABELS = { compact: '简洁', standard: '标准', detailed: '详细', verbose: '完全展开' };
+const DISPLAY_MODE_HINTS = {
+  compact: '过程合并为一张卡片，只保留 Prompt 与回答',
+  standard: '过程逐项单行显示，细节默认收起',
+  detailed: '工具调用显示两行卡片，可展开参数与结果',
+  verbose: '自动展开全部思考与工具详情',
 };
 
 const ICONS = {
@@ -415,6 +424,144 @@ function getThreadMessages() {
   return sorted.length > MAX_DISPLAY_MESSAGES ? sorted.slice(sorted.length - MAX_DISPLAY_MESSAGES) : sorted;
 }
 
+function isHumanUserMessage(message) {
+  return message.role === 'user' && !legacyContextInfo(message);
+}
+
+function isContextLikeMessage(message) {
+  return message.role === 'context' || (message.role === 'user' && Boolean(legacyContextInfo(message)));
+}
+
+function assistantReplyBlocks(message) {
+  return asArray(message.blocks).filter((block) => isObj(block) && block.type !== 'reasoning');
+}
+
+function hasAssistantReply(message) {
+  if (!message || message.role !== 'assistant') return false;
+  return assistantReplyBlocks(message).some((block) => {
+    if (block.type === 'text') return String(block.text ?? '').trim() !== '';
+    return block.type === 'image' || block.type === 'file';
+  });
+}
+
+function replyOnlyMessage(message) {
+  const blocks = assistantReplyBlocks(message);
+  return blocks.length === asArray(message.blocks).length ? message : { ...message, blocks };
+}
+
+function buildLinearDisplayItems(messages) {
+  const displayItems = [];
+  let contextRun = [];
+  const flushContextRun = () => {
+    if (!contextRun.length) return;
+    if (contextRun.length === 1) displayItems.push({ kind: 'message', message: contextRun[0] });
+    else displayItems.push({
+      kind: 'context-group',
+      id: `context-group:${contextRun[0].id}:${contextRun[contextRun.length - 1].id}`,
+      time: contextRun[0].time,
+      messages: contextRun.slice(),
+    });
+    contextRun = [];
+  };
+  for (const message of messages) {
+    if (isContextLikeMessage(message)) contextRun.push(message);
+    else { flushContextRun(); displayItems.push({ kind: 'message', message }); }
+  }
+  flushContextRun();
+  return displayItems;
+}
+
+function groupProcessContexts(entries) {
+  const out = [];
+  let run = [];
+  const flush = () => {
+    if (!run.length) return;
+    if (run.length === 1) out.push(run[0]);
+    else out.push({ kind: 'context-group', messages: run.map((entry) => entry.message) });
+    run = [];
+  };
+  for (const entry of entries) {
+    if (entry.kind === 'message' && isContextLikeMessage(entry.message)) { run.push(entry); continue; }
+    flush();
+    out.push(entry);
+  }
+  flush();
+  return out;
+}
+
+/**
+ * The compact transcript folds a whole turn (everything between two human
+ * prompts) into one process disclosure. Only the prompt, the latest reply
+ * and system notices stay outside it; expanding reveals every hidden step.
+ */
+function buildCompactDisplayItems(messages) {
+  const chunks = [];
+  let current = null;
+  for (const message of messages) {
+    if (!current || isHumanUserMessage(message)) {
+      current = { messages: [] };
+      chunks.push(current);
+    }
+    current.messages.push(message);
+  }
+  const streamingActive = Boolean(state.running && state.streaming
+    && (String(state.streaming.text ?? '').trim() !== '' || String(state.streaming.reasoning ?? '').trim() !== ''));
+  const items = [];
+  chunks.forEach((chunk, index) => {
+    const active = state.running && index === chunks.length - 1;
+    let visibleReply = null;
+    if (!(active && streamingActive)) {
+      for (let i = chunk.messages.length - 1; i >= 0; i -= 1) {
+        const message = chunk.messages[i];
+        if (message.role === 'assistant' && hasAssistantReply(message)) { visibleReply = message; break; }
+      }
+    }
+    const entries = [];
+    for (const message of chunk.messages) {
+      if (isHumanUserMessage(message)) continue;
+      if (message.role === 'system') continue;
+      if (message.role === 'assistant') {
+        if (visibleReply && message.id === visibleReply.id) {
+          asArray(message.blocks).forEach((block, blockIndex) => {
+            if (isObj(block) && block.type === 'reasoning') {
+              entries.push({
+                kind: 'reasoning',
+                id: `${message.id}:reasoning:${blockIndex}`,
+                messageId: message.id,
+                text: String(block.text ?? ''),
+              });
+            }
+          });
+          continue;
+        }
+        entries.push({ kind: 'message', message });
+        continue;
+      }
+      entries.push({ kind: 'message', message });
+    }
+    const chunkItems = [];
+    for (const message of chunk.messages) {
+      if (isHumanUserMessage(message)) chunkItems.push({ kind: 'message', message });
+    }
+    if (entries.length > 0 || active) {
+      chunkItems.push({
+        kind: 'process',
+        id: `process:${chunk.messages[0].id}`,
+        time: chunk.messages[0].time,
+        active,
+        entries: groupProcessContexts(entries),
+        entryCount: entries.length,
+      });
+    }
+    for (const message of chunk.messages) {
+      if (visibleReply && message.id === visibleReply.id) chunkItems.push({ kind: 'message', message: replyOnlyMessage(message) });
+      else if (message.role === 'system') chunkItems.push({ kind: 'message', message });
+    }
+    items.push(...chunkItems);
+  });
+  return items;
+}
+
 function attachmentSrc(attachment, kind) {
   if (isObj(attachment) && typeof attachment.previewUrl === 'string' && attachment.previewUrl !== '') {
     return attachment.previewUrl;
@@ -463,7 +610,7 @@ function renderReasoningBlock(rawText) {
   const text = reasoningDisplayText(String(rawText ?? ''));
   if (text.trim() === '') return '';
   const preview = compactPreview(text).replace(/\*\*/g, '');
-  return `<details class="think-disclosure">
+  return `<details class="think-disclosure"${state.displayMode === 'verbose' ? ' open' : ''}>
     <summary class="think-summary">
       <span class="think-icon" aria-hidden="true">${icon('spark', 13)}</span>
       <span class="think-label">思考</span>
@@ -558,7 +705,7 @@ function renderToolMessage(message) {
   const statusIcon = isPending ? '<span class="spinner spinner-sm" aria-hidden="true"></span>' : icon(isError ? 'alert' : 'check', 12);
   const previewSource = args || (hasResult ? result : '');
   return `<div class="msg-tool">
-    <details class="tool-card ${statusClass}">
+    <details class="tool-card ${statusClass}"${state.displayMode === 'verbose' ? ' open' : ''}>
       <summary class="tool-summary">
         <span class="tool-icon">${icon('terminal', 15)}</span>
         <span class="tool-summary-main">
@@ -631,7 +778,7 @@ function contextDisclosureHtml(message, info) {
   const summary = typeof source.summary === 'string' && source.summary.trim() !== ''
     ? `<span class="context-sep" aria-hidden="true">·</span><span class="context-headline">${esc(source.summary.trim())}</span>`
     : '';
-  return `<details class="context-disclosure">
+  return `<details class="context-disclosure"${state.displayMode === 'verbose' ? ' open' : ''}>
       <summary class="context-summary">
         <span class="context-icon" aria-hidden="true">${icon(isRecall ? 'message' : 'layers', 13)}</span>
         <span class="context-title">${isRecall ? '上下文引用' : '上下文注入'}</span>
@@ -658,7 +805,7 @@ function contextInfoForMessage(message) {
 function renderContextGroup(messages) {
   const rows = messages.map((message) => contextDisclosureHtml(message, contextInfoForMessage(message))).join('');
   return `<div class="msg-row is-context is-context-group">
-    <details class="context-disclosure context-group-disclosure">
+    <details class="context-disclosure context-group-disclosure"${state.displayMode === 'verbose' ? ' open' : ''}>
       <summary class="context-summary">
         <span class="context-icon" aria-hidden="true">${icon('layers', 13)}</span>
         <span class="context-title">上下文注入</span>
@@ -667,6 +814,63 @@ function renderContextGroup(messages) {
         <span class="context-chevron" aria-hidden="true">${icon('chevronDown', 12)}</span>
       </summary>
       <div class="context-body context-group-body">${rows}</div>
+    </details>
+  </div>`;
+}
+
+function summarizeProcessEntries(entries) {
+  let thinking = 0;
+  let tools = 0;
+  let contexts = 0;
+  let replies = 0;
+  let notices = 0;
+  for (const entry of entries) {
+    if (entry.kind === 'reasoning') { thinking += 1; continue; }
+    if (entry.kind === 'context-group') { contexts += entry.messages.length; continue; }
+    if (entry.kind !== 'message') continue;
+    const message = entry.message;
+    if (message.role === 'tool') { tools += 1; continue; }
+    if (isContextLikeMessage(message)) { contexts += 1; continue; }
+    if (message.role === 'assistant') {
+      thinking += asArray(message.blocks).filter((block) => isObj(block) && block.type === 'reasoning').length;
+      if (hasAssistantReply(message)) replies += 1;
+      continue;
+    }
+    if (message.role === 'system') notices += 1;
+  }
+  const parts = [];
+  if (thinking > 0) parts.push(`思考 ${thinking}`);
+  if (tools > 0) parts.push(`工具 ${tools}`);
+  if (contexts > 0) parts.push(`上下文 ${contexts}`);
+  if (replies > 0) parts.push(`回复 ${replies}`);
+  if (notices > 0) parts.push(`通知 ${notices}`);
+  return parts.join(' · ');
+}
+
+function renderProcessEntryHtml(entry) {
+  if (entry.kind === 'reasoning') {
+    const html = renderReasoningBlock(entry.text);
+    return html ? `<div class="process-entry is-reasoning">${html}</div>` : '';
+  }
+  if (entry.kind === 'context-group') return renderContextGroup(entry.messages);
+  if (entry.kind === 'message') return renderMessageHtml(entry.message);
+  return '';
+}
+
+function renderProcessCard(item) {
+  const counts = summarizeProcessEntries(item.entries);
+  const active = Boolean(item.active);
+  const summary = counts || (active ? '等待输出…' : '');
+  const body = item.entries.map(renderProcessEntryHtml).join('');
+  return `<div class="msg-row is-process">
+    <details class="process-card${active ? ' is-running' : ''}">
+      <summary class="process-summary">
+        <span class="process-icon" aria-hidden="true">${active ? '<span class="spinner spinner-sm"></span>' : icon('layers', 14)}</span>
+        <span class="process-title">${active ? '正在工作' : '过程'}</span>
+        ${summary ? `<span class="process-count">${esc(summary)}</span>` : ''}
+        <span class="process-chevron" aria-hidden="true">${icon('chevronDown', 14)}</span>
+      </summary>
+      <div class="process-body">${body || '<p class="process-empty">还没有可展开的步骤。</p>'}</div>
     </details>
   </div>`;
 }
@@ -837,25 +1041,7 @@ function renderMessagesDom() {
     if (child.dataset.messageId !== undefined) existingMessages.set(child.dataset.messageId, child);
     else if (child.dataset.dayKey !== undefined) existingDays.set(child.dataset.dayKey, child);
   }
-  const displayItems = [];
-  let contextRun = [];
-  const flushContextRun = () => {
-    if (!contextRun.length) return;
-    if (contextRun.length === 1) displayItems.push({ kind: 'message', message: contextRun[0] });
-    else displayItems.push({
-      kind: 'context-group',
-      id: `context-group:${contextRun[0].id}:${contextRun[contextRun.length - 1].id}`,
-      time: contextRun[0].time,
-      messages: contextRun.slice(),
-    });
-    contextRun = [];
-  };
-  for (const message of messages) {
-    const isContext = message.role === 'context' || (message.role === 'user' && legacyContextInfo(message));
-    if (isContext) contextRun.push(message);
-    else { flushContextRun(); displayItems.push({ kind: 'message', message }); }
-  }
-  flushContextRun();
+  const displayItems = state.displayMode === 'compact' ? buildCompactDisplayItems(messages) : buildLinearDisplayItems(messages);
 
   const wanted = [];
   let lastDay = null;
@@ -881,16 +1067,28 @@ function renderMessagesDom() {
       }
     }
     const id = message ? String(message.id) : item.id;
-    const signature = message
+    const signature = (message
       ? JSON.stringify(message) + (message.local === true ? `|${localDeliveryState(message)}|${state.queueBusyId}` : '')
-      : JSON.stringify(item.messages);
+      : item.kind === 'context-group'
+        ? JSON.stringify(item.messages)
+        : JSON.stringify({ active: item.active, entries: item.entries }))
+      + `|${state.displayMode}`;
     let node = existingMessages.get(id);
     if (!node || renderedMessageSignatures.get(node) !== signature) {
-      const fresh = createElementFromHtml(message ? renderMessageHtml(message) : renderContextGroup(item.messages));
+      const fresh = createElementFromHtml(message
+        ? renderMessageHtml(message)
+        : item.kind === 'context-group'
+          ? renderContextGroup(item.messages)
+          : renderProcessCard(item));
       if (!fresh) continue;
       fresh.dataset.messageId = id;
       renderedMessageSignatures.set(fresh, signature);
       if (node || state.suppressEnterIds.has(id)) fresh.classList.add('no-enter');
+      if (node) {
+        const wasOpen = node.querySelector(':scope > .process-card')?.open;
+        const nextDetails = fresh.querySelector(':scope > .process-card');
+        if (wasOpen && nextDetails) nextDetails.open = true;
+      }
       node = fresh;
     }
     wanted.push(node);
@@ -934,13 +1132,22 @@ function renderStreaming() {
     host._streamingText = undefined;
     host._streamingReasoning = undefined;
     host._streamingAttemptId = undefined;
-    host._reasoningAutoOpened = false;
     renderEmptyAndSkeleton();
     updateScrollButton();
     return;
   }
   const text = typeof state.streaming.text === 'string' ? state.streaming.text : '';
   const reasoning = typeof state.streaming.reasoning === 'string' ? state.streaming.reasoning : '';
+  if (state.displayMode === 'compact' && text.trim() === '') {
+    if (host.firstElementChild) host.replaceChildren();
+    delete host.dataset.streamDay;
+    host._streamingText = undefined;
+    host._streamingReasoning = undefined;
+    host._streamingAttemptId = undefined;
+    renderEmptyAndSkeleton();
+    updateScrollButton();
+    return;
+  }
   const messages = getThreadMessages();
   const last = messages[messages.length - 1];
   const today = Date.now();
@@ -953,7 +1160,7 @@ function renderStreaming() {
       <div class="msg-main">
         <div class="msg-meta"><span class="msg-author">DSH</span><span class="msg-time">正在生成</span></div>
         <div class="bubble bubble-assistant">
-          <details class="think-disclosure is-streaming" hidden>
+          <details class="think-disclosure is-streaming"${state.displayMode === 'verbose' ? ' open' : ''} hidden>
             <summary class="think-summary">
               <span class="think-icon" aria-hidden="true">${icon('spark', 13)}</span>
               <span class="think-label">思考中</span>
@@ -979,7 +1186,7 @@ function renderStreaming() {
     host._streamingText = undefined;
     host._streamingReasoning = undefined;
     const box = host.querySelector('.think-disclosure');
-    if (box) { box.open = false; box.hidden = true; }
+    if (box) { box.open = state.displayMode === 'verbose'; box.hidden = true; }
   }
   if (host._streamingReasoning !== reasoning) {
     host._streamingReasoning = reasoning;
@@ -1588,39 +1795,51 @@ function renderStatsFooter() {
   if (state.statsOpen) renderStatsPanel();
 }
 
-function applyToolDisplay(mode) {
-  const next = mode === 'detailed' ? 'detailed' : 'compact';
-  const changed = state.toolDisplay !== next;
-  state.toolDisplay = next;
+function normalizeDisplayMode(mode) {
+  return DISPLAY_MODES.includes(mode) ? mode : 'compact';
+}
+
+function applyDisplayMode(mode) {
+  const next = normalizeDisplayMode(mode);
+  const changed = state.displayMode !== next;
+  state.displayMode = next;
   const app = $('#sessionApp');
-  if (app) app.dataset.toolDisplay = next;
-  if (changed) renderMessagesDom();
+  if (app) {
+    app.dataset.displayMode = next;
+    app.dataset.toolDisplay = next === 'detailed' || next === 'verbose' ? 'detailed' : 'compact';
+  }
+  if (changed) {
+    renderMessagesDom();
+    renderStreaming();
+    const streamingThink = $('#streamingHost .think-disclosure.is-streaming');
+    if (streamingThink) streamingThink.open = next === 'verbose';
+  }
   if (state.statsOpen) renderStatsPanel();
 }
 
-async function setToolDisplayPreference(mode) {
-  const next = mode === 'detailed' ? 'detailed' : 'compact';
-  if (state.toolDisplay === next) return;
-  const previous = state.toolDisplay;
-  applyToolDisplay(next);
+async function setDisplayModePreference(mode) {
+  const next = normalizeDisplayMode(mode);
+  if (state.displayMode === next) return;
+  const previous = state.displayMode;
+  applyDisplayMode(next);
   try {
     const result = await fetchJson(`${API_BASE}/preferences`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ toolDisplay: next }),
+      body: JSON.stringify({ displayMode: next }),
     });
-    const applied = result?.toolDisplay === 'detailed' ? 'detailed' : 'compact';
-    if (applied !== next) applyToolDisplay(applied);
+    const applied = normalizeDisplayMode(result?.displayMode);
+    if (applied !== next) applyDisplayMode(applied);
   } catch (error) {
-    applyToolDisplay(previous);
-    showToast(`工具调用显示未保存：${errorText(error, '请稍后重试。')}`, 'error');
+    applyDisplayMode(previous);
+    showToast(`工作步骤展示设置未保存：${errorText(error, '请稍后重试。')}`, 'error');
   }
 }
 
 function handleSettingsMessage(message) {
   const settings = isObj(message.settings) ? message.settings : null;
-  const mode = settings ? settings.toolDisplay : message.toolDisplay;
-  if (mode === 'compact' || mode === 'detailed') applyToolDisplay(mode);
+  const mode = settings ? settings.displayMode : message.displayMode;
+  if (DISPLAY_MODES.includes(mode)) applyDisplayMode(mode);
 }
 
 function renderStatsPanel() {
@@ -1632,15 +1851,14 @@ function renderStatsPanel() {
     <p class="stats-session-title">${esc(state.title || 'DSH 会话')}</p>
     <p class="stats-session-meta">${state.running ? '运行中' : '空闲'} · 已加载 ${state.messagesMap.size} 条消息${state.sessionId ? ` · <code>${esc(state.sessionId)}</code>` : ''}</p>
   </div>`;
-  const toolPref = `<section class="stats-pref" aria-label="工具调用显示">
+  const modeButtons = DISPLAY_MODES.map((mode) => `<button type="button" class="stats-pref-btn ${state.displayMode === mode ? 'is-active' : ''}" data-action="set-display-mode" data-mode="${mode}" aria-pressed="${state.displayMode === mode}" title="${esc(DISPLAY_MODE_HINTS[mode])}">${esc(DISPLAY_MODE_LABELS[mode])}</button>`).join('');
+  const toolPref = `<section class="stats-pref" aria-label="工作步骤展示">
     <div class="stats-pref-copy">
-      <span class="stats-pref-title">工具调用显示</span>
+      <span class="stats-pref-title">工作步骤展示</span>
       <span class="stats-pref-hint">全局设置 · 所有会话共用</span>
+      <span class="stats-pref-hint">${esc(DISPLAY_MODE_HINTS[state.displayMode])}</span>
     </div>
-    <div class="stats-pref-options" role="group" aria-label="工具调用显示方式">
-      <button type="button" class="stats-pref-btn ${state.toolDisplay === 'compact' ? 'is-active' : ''}" data-action="set-tool-display" data-mode="compact" aria-pressed="${state.toolDisplay === 'compact'}">简略</button>
-      <button type="button" class="stats-pref-btn ${state.toolDisplay === 'detailed' ? 'is-active' : ''}" data-action="set-tool-display" data-mode="detailed" aria-pressed="${state.toolDisplay === 'detailed'}">详细</button>
-    </div>
+    <div class="stats-pref-options" role="group" aria-label="工作步骤展示方式">${modeButtons}</div>
   </section>`;
   const html = groups.map((group) => {
     const meter = group.meter
@@ -2079,6 +2297,7 @@ function handleSocketClosed() {
   state.awaitingSync = true;
   if (state.everOpened) state.hadDisconnect = true;
   state.streaming = null;
+  if (state.displayMode === 'compact') renderMessagesDom();
   renderStreaming();
   updateConnectivityUI();
   checkLinkStatus().then((result) => {
@@ -2149,7 +2368,7 @@ function handleWelcome(message) {
   }
   if (typeof message.sessionId === 'string' && message.sessionId) state.sessionId = message.sessionId;
   if (message.generation !== undefined && message.generation !== null) state.generation = message.generation;
-  if (message.toolDisplay === 'compact' || message.toolDisplay === 'detailed') applyToolDisplay(message.toolDisplay);
+  if (DISPLAY_MODES.includes(message.displayMode)) applyDisplayMode(message.displayMode);
   if (typeof message.online === 'boolean') {
     state.online = message.online;
     if (message.online === false) {
@@ -2160,6 +2379,7 @@ function handleWelcome(message) {
   if (titleChanged) updateHeader();
   if (typeof message.online === 'boolean' && message.online === false) {
     state.streaming = null;
+    if (state.displayMode === 'compact') renderMessagesDom();
     renderStreaming();
   }
   updateConnectivityUI();
@@ -2175,6 +2395,7 @@ function handlePresence(message) {
     state.awaitingSync = false;
     state.reconnectAttempt = 0;
     state.streaming = null;
+    if (state.displayMode === 'compact') renderMessagesDom();
     renderStreaming();
   }
   updateConnectivityUI();
@@ -2194,6 +2415,7 @@ function handleStreaming(streaming) {
   } else {
     state.streaming = null;
   }
+  if (state.displayMode === 'compact') renderMessagesDom();
   renderStreaming();
   if (stick) scrollToBottom(false);
   else if (scroller) { scroller.scrollTop = prevTop; updateScrollButton(); }
@@ -3221,8 +3443,8 @@ function handleDocumentClick(event) {
     case 'toggle-stats':
       toggleStatsPanel();
       break;
-    case 'set-tool-display':
-      void setToolDisplayPreference(actionEl.dataset.mode === 'detailed' ? 'detailed' : 'compact');
+    case 'set-display-mode':
+      void setDisplayModePreference(actionEl.dataset.mode);
       break;
     case 'close-stats':
       closeStatsPanel();
