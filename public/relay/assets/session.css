@@ -656,6 +656,48 @@ img { max-width: 100%; }
 .md blockquote { margin: 0.65em 0; padding: 3px 0 3px 12px; border-left: 2px solid var(--orange); color: var(--ink-soft); }
 .md blockquote p { margin: 0.3em 0; }
 .md hr { margin: 1em 0; border: 0; border-top: 1px solid var(--line); }
+.md del { text-decoration-thickness: 1px; opacity: 0.82; }
+.md li > ul, .md li > ol { margin: 0.2em 0 0; }
+.md li > p { margin: 0.35em 0; }
+.md li > p:first-child { margin-top: 0; }
+.md li > p:last-child { margin-bottom: 0; }
+.md input[type="checkbox"] { margin: 0 0.4em 0 0; vertical-align: -0.08em; accent-color: var(--orange-deep); }
+.md-table-wrap {
+  margin: 0.7em 0 0.9em;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255, 253, 248, 0.78);
+}
+.md-table-wrap table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92em;
+  line-height: 1.62;
+}
+.md-table-wrap th, .md-table-wrap td {
+  min-width: 4.6em;
+  max-width: 18em;
+  padding: 7px 11px;
+  border: 0;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.md-table-wrap th { background: var(--lime-soft); color: var(--forest); font-weight: 700; }
+.md-table-wrap th:last-child, .md-table-wrap td:last-child { border-right: 0; }
+.md-table-wrap tbody tr:last-child td { border-bottom: 0; }
+.md-table-wrap tbody tr:nth-child(even) td { background: rgba(243, 239, 228, 0.58); }
+.bubble-user .md-table-wrap { border-color: rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.05); }
+.bubble-user .md-table-wrap th { background: rgba(255, 255, 255, 0.12); color: #f8f4e8; }
+.bubble-user .md-table-wrap th, .bubble-user .md-table-wrap td { border-color: rgba(255, 255, 255, 0.14); }
+.bubble-user .md-table-wrap tbody tr:nth-child(even) td { background: rgba(255, 255, 255, 0.05); }
 .bubble-user .md-code-block { background: rgba(2, 18, 13, 0.36); border-color: rgba(255, 255, 255, 0.11); }
 .bubble-user .md-code-lang { color: #a8c3b1; }
 .bubble-user .md-code { color: #edf4e9; }

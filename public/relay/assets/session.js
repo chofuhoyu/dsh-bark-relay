@@ -1,10 +1,11 @@
 /* DSH Relay — Session console
- * Pure ES module, no dependencies. Every server/plugin-derived string is rendered as untrusted.
+ * Pure ES module. Every server/plugin-derived string is rendered as untrusted.
  */
 
 import { computeViewportFrame } from './viewport.js';
 import { deriveStatsSummary, deriveStatsDetail } from './stats.js';
 import { appendPendingBlockers } from './blockers.js';
+import { renderMarkdown } from './markdown.js';
 
 function readTokenFromPath() {
   const segments = location.pathname.split('/').filter(Boolean);
@@ -17,7 +18,6 @@ const API_BASE = `/relay/${encodeURIComponent(TOKEN)}`;
 const MAX_FILE_BYTES = 128 * 1024 * 1024;
 const MAX_ATTACHMENTS = 30;
 const MAX_DISPLAY_MESSAGES = 800;
-const MAX_HISTORY_DEPTH = 4;
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 const DAY_MS = 86_400_000;
 
@@ -268,151 +268,6 @@ function showToast(message, tone = 'success', { duration = 4200 } = {}) {
   region.appendChild(node);
   while (region.children.length > 3) region.firstElementChild?.remove();
   window.setTimeout(close, Math.max(1500, duration));
-}
-
-/* --------------------------------------------------------------------------
-   Safe markdown renderer
-   Raw HTML is always escaped; only http(s) URLs become links.
-   -------------------------------------------------------------------------- */
-
-function safeLinkUrl(raw) {
-  const value = String(raw ?? '').trim();
-  if (!value) return '';
-  try {
-    const url = new URL(value);
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
-    return url.href;
-  } catch { return ''; }
-}
-
-function formatEmphasisSegment(raw) {
-  let s = esc(raw).replace(/\n/g, '<br>');
-  s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
-  s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
-  return s;
-}
-
-function renderInlineMarkdown(raw) {
-  const source = String(raw ?? '');
-  let out = '';
-  let cursor = 0;
-  const tokenRe = /(`+)([\s\S]*?)\1|\[([^\]\n]+)\]\(([^)\s]+)\)/g;
-  let match;
-  while ((match = tokenRe.exec(source)) !== null) {
-    if (match.index > cursor) out += formatEmphasisSegment(source.slice(cursor, match.index));
-    if (match[1] !== undefined) {
-      let code = match[2].replace(/\n/g, ' ');
-      if (code.startsWith(' ') && code.endsWith(' ') && code.trim().length > 0) code = code.slice(1, -1);
-      out += `<code>${esc(code)}</code>`;
-    } else {
-      const href = safeLinkUrl(match[4]);
-      if (href) {
-        out += `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer nofollow">${formatEmphasisSegment(match[3])}</a>`;
-      } else {
-        out += formatEmphasisSegment(match[0]);
-      }
-    }
-    cursor = tokenRe.lastIndex;
-  }
-  if (cursor < source.length) out += formatEmphasisSegment(source.slice(cursor));
-  return out;
-}
-
-function fenceStart(line) {
-  const match = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-  if (!match) return null;
-  if (match[1][0] === '`' && match[2].includes('`')) return null;
-  return { char: match[1][0], length: match[1].length, info: match[2].trim() };
-}
-function isFenceEnd(line, fence) {
-  const trimmed = line.trim();
-  if (trimmed.length < fence.length) return false;
-  for (const ch of trimmed) if (ch !== fence.char) return false;
-  return true;
-}
-const HR_RE = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/;
-const HEADING_RE = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/;
-const UL_RE = /^\s{0,3}[-*+]\s+(.*)$/;
-const OL_RE = /^\s{0,3}(\d{1,9})[.)]\s+(.*)$/;
-const QUOTE_RE = /^\s{0,3}>\s?(.*)$/;
-
-function renderMarkdown(raw, depth = 0) {
-  const source = String(raw ?? '').replace(/\r\n?/g, '\n').replace(/\u0000/g, '');
-  const lines = source.split('\n');
-  const out = [];
-  let i = 0;
-  const isBlockStart = (line) => {
-    if (!line.trim()) return true;
-    if (fenceStart(line)) return true;
-    if (HEADING_RE.test(line) || HR_RE.test(line) || QUOTE_RE.test(line) || UL_RE.test(line) || OL_RE.test(line)) return true;
-    return false;
-  };
-  while (i < lines.length) {
-    const line = lines[i];
-    if (!line.trim()) { i += 1; continue; }
-    const fence = fenceStart(line);
-    if (fence) {
-      i += 1;
-      const code = [];
-      while (i < lines.length && !isFenceEnd(lines[i], fence)) { code.push(lines[i]); i += 1; }
-      if (i < lines.length) i += 1;
-      const lang = fence.info.split(/\s+/)[0].replace(/[^A-Za-z0-9_+#.-]/g, '').slice(0, 24);
-      out.push(`<div class="md-code-block">${lang ? `<span class="md-code-lang">${esc(lang)}</span>` : ''}<pre class="md-code"><code>${esc(code.join('\n'))}</code></pre></div>`);
-      continue;
-    }
-    const heading = HEADING_RE.exec(line);
-    if (heading) {
-      const level = heading[1].length;
-      out.push(`<h${level}>${renderInlineMarkdown(heading[2])}</h${level}>`);
-      i += 1;
-      continue;
-    }
-    if (HR_RE.test(line)) { out.push('<hr>'); i += 1; continue; }
-    const quoteMatch = QUOTE_RE.exec(line);
-    if (quoteMatch) {
-      const quoteLines = [];
-      while (i < lines.length) {
-        const m = QUOTE_RE.exec(lines[i]);
-        if (!m) break;
-        quoteLines.push(m[1]);
-        i += 1;
-      }
-      const content = quoteLines.join('\n');
-      if (depth < MAX_HISTORY_DEPTH) out.push(`<blockquote>${renderMarkdown(content, depth + 1)}</blockquote>`);
-      else out.push(`<blockquote><p>${renderInlineMarkdown(content)}</p></blockquote>`);
-      continue;
-    }
-    const ul = UL_RE.exec(line);
-    if (ul) {
-      const items = [];
-      while (i < lines.length) {
-        const m = UL_RE.exec(lines[i]);
-        if (!m) break;
-        items.push(m[1]);
-        i += 1;
-      }
-      out.push(`<ul>${items.map((item) => `<li>${renderInlineMarkdown(item)}</li>`).join('')}</ul>`);
-      continue;
-    }
-    const ol = OL_RE.exec(line);
-    if (ol) {
-      const start = Number(ol[1]);
-      const items = [];
-      while (i < lines.length) {
-        const m = OL_RE.exec(lines[i]);
-        if (!m) break;
-        items.push(m[2]);
-        i += 1;
-      }
-      out.push(`<ol${start !== 1 ? ` start="${start}"` : ''}>${items.map((item) => `<li>${renderInlineMarkdown(item)}</li>`).join('')}</ol>`);
-      continue;
-    }
-    const paragraph = [line];
-    i += 1;
-    while (i < lines.length && !isBlockStart(lines[i])) { paragraph.push(lines[i]); i += 1; }
-    out.push(`<p>${renderInlineMarkdown(paragraph.join('\n'))}</p>`);
-  }
-  return out.join('');
 }
 
 /* --------------------------------------------------------------------------
