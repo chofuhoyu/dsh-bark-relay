@@ -2,6 +2,8 @@
  * Pure ES module, no dependencies. Every server/plugin-derived string is rendered as untrusted.
  */
 
+import { computeViewportFrame } from './viewport.js';
+
 function readTokenFromPath() {
   const segments = location.pathname.split('/').filter(Boolean);
   if (segments[0] !== 'relay' || !segments[1]) return '';
@@ -51,6 +53,11 @@ const state = {
   composerError: '',
   attachments: [],
   attachmentSeq: 0,
+  queue: [],
+  queueBusyId: '',
+  sendMode: 'queue',
+  todos: [],
+  todoCollapsed: true,
   forceScrollOnNextView: false,
   unseen: false,
   locked: null,
@@ -76,6 +83,10 @@ const ICONS = {
   lock: '<rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/>',
   send: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  layers: '<path d="M12 3 4 7l8 4 8-4-8-4Z"/><path d="m4 12 8 4 8-4M4 17l8 4 8-4"/>',
+  queue: '<path d="M5 7h14M5 12h14M5 17h9"/><circle cx="19" cy="17" r="1"/>',
+  checklist: '<path d="m4 7 1.6 1.6L8 6M4 12l1.6 1.6L8 11M4 17l1.6 1.6L8 16M11.5 7H20M11.5 12H20M11.5 17H20"/>',
+  bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/>',
 };
 
 /* --------------------------------------------------------------------------
@@ -173,6 +184,11 @@ function localizeError(error, fallback = '操作没有成功，请稍后重试�
     invalid_state: '上传状态已变化，请重试。',
     offset_mismatch: '上传发生偏移错误，请重试。',
     chunk_too_large: '附件分片过大，请重试。',
+    bad_mode: '发送方式无效，请刷新页面后重试。',
+    steer_unavailable: '当前轮次已不再接受插队，消息仍在队列中。',
+    'session/steer-unavailable': '当前轮次已不再接受插队，消息仍在队列中。',
+    queue_item_not_found: '这条消息已开始处理，无法再插队。',
+    'session/queue-item-not-found': '这条消息已开始处理，无法再插队。',
   };
   if (code && map[code]) return map[code];
   if (/DSH instance is offline/i.test(raw)) return 'DSH 实例当前离线。';
@@ -364,7 +380,7 @@ function normalizeMessage(raw) {
   const baseId = raw.id !== undefined && raw.id !== null && String(raw.id) !== ''
     ? String(raw.id)
     : `${String(raw.role || 'message')}:${seq}:${String(raw.time ?? '')}`;
-  const role = ['user', 'assistant', 'system', 'tool'].includes(raw.role) ? raw.role : 'assistant';
+  const role = ['user', 'assistant', 'system', 'tool', 'context'].includes(raw.role) ? raw.role : 'assistant';
   return { ...raw, id: baseId, seq, role, time: normalizeTime(raw.time) };
 }
 
@@ -495,8 +511,80 @@ function renderToolMessage(message) {
   </div>`;
 }
 
+const CONTEXT_SOURCE_LABELS = {
+  'agent-instructions': '工作区指令',
+  'runtime-context': '运行时上下文',
+  'skill-catalog': '技能目录',
+  'skill-invocation': '技能调用',
+  'time-context': '时间上下文',
+  'user-approval': '审批策略',
+  'session-reference': '会话引用',
+  'todo-reminder': '任务提醒',
+  'user-question-reply': '问题回答',
+};
+
+function contextSourceLabel(info) {
+  const kind = String(info?.kind ?? '').trim();
+  const label = String(info?.label ?? '').trim();
+  const friendly = CONTEXT_SOURCE_LABELS[kind];
+  if (friendly) return label && label !== kind ? `${friendly} · ${label}` : friendly;
+  return label || kind || '系统上下文';
+}
+
+/** Recognize the pre-0.3.2 relay shape so a stale plugin still renders safely. */
+function legacyContextInfo(message) {
+  const blocks = asArray(message.blocks);
+  if (blocks.length !== 1 || !isObj(blocks[0]) || blocks[0].type !== 'text') return null;
+  const text = String(blocks[0].text ?? '').trim();
+  if (!text.startsWith('<system-reminder>') || !text.endsWith('</system-reminder>')) return null;
+  let kind = 'system-reminder';
+  let label = '系统上下文';
+  if (/The following workspace instructions/i.test(text)) {
+    kind = 'agent-instructions';
+    label = '工作区指令';
+  } else if (/The following information describes your current session/i.test(text)) {
+    kind = 'runtime-context';
+    label = '运行时上下文';
+  } else if (/A skill is a reusable set/i.test(text)) {
+    kind = 'skill-catalog';
+    label = '技能目录';
+  } else if (/Time sampled while preparing/i.test(text)) {
+    kind = 'time-context';
+    label = '时间上下文';
+  }
+  return { kind, role: 'inject', form: null, label, summary: null, legacy: true };
+}
+
+function renderContextMessage(message, info) {
+  const source = isObj(info) ? info : {};
+  const isRecall = source.role === 'recall';
+  const text = asArray(message.blocks)
+    .filter((block) => isObj(block) && block.type === 'text')
+    .map((block) => String(block.text ?? ''))
+    .join('\n');
+  const summary = typeof source.summary === 'string' && source.summary.trim() !== ''
+    ? `<span class="context-sep" aria-hidden="true">·</span><span class="context-headline">${esc(source.summary.trim())}</span>`
+    : '';
+  return `<div class="msg-row is-context">
+    <details class="context-disclosure">
+      <summary class="context-summary">
+        <span class="context-icon" aria-hidden="true">${icon(isRecall ? 'message' : 'layers', 13)}</span>
+        <span class="context-title">${isRecall ? '上下文引用' : '上下文注入'}</span>
+        <span class="context-sep" aria-hidden="true">·</span>
+        <span class="context-source">${esc(contextSourceLabel(source))}</span>
+        ${summary}
+        <span class="context-chevron" aria-hidden="true">${icon('arrowDown', 12)}</span>
+      </summary>
+      <div class="context-body">
+        ${text.trim() !== '' ? `<pre class="context-pre"><code>${esc(text)}</code></pre>` : '<p class="context-empty">（无文本内容）</p>'}
+      </div>
+    </details>
+  </div>`;
+}
+
 function renderMessageHtml(message) {
   if (message.role === 'tool') return renderToolMessage(message);
+  if (message.role === 'context') return renderContextMessage(message, isObj(message.context) ? message.context : null);
   if (message.role === 'system') {
     const text = asArray(message.blocks).filter(isObj).filter((b) => b.type === 'text').map((b) => String(b.text ?? '')).join('\n');
     const isError = Boolean(message.isError) || message.severity === 'error' || message.level === 'error' || message.kind === 'error';
@@ -505,6 +593,10 @@ function renderMessageHtml(message) {
     </div>`;
   }
   const isUser = message.role === 'user';
+  if (isUser) {
+    const legacy = legacyContextInfo(message);
+    if (legacy) return renderContextMessage(message, legacy);
+  }
   const blocks = renderMessageBlocks(message);
   const avatar = isUser ? '' : '<span class="msg-avatar" aria-hidden="true">DSH</span>';
   const time = Number.isFinite(message.time)
@@ -585,28 +677,84 @@ function renderEmptyAndSkeleton() {
   list.hidden = !showList;
 }
 
+const renderedMessageSignatures = new WeakMap();
+
+function createElementFromHtml(html) {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  return template.content.firstElementChild;
+}
+
+function reconcileChildren(list, wanted) {
+  let cursor = list.firstElementChild;
+  for (const node of wanted) {
+    if (node === cursor) {
+      cursor = cursor.nextElementSibling;
+      continue;
+    }
+    list.insertBefore(node, cursor);
+  }
+  while (cursor) {
+    const next = cursor.nextElementSibling;
+    cursor.remove();
+    cursor = next;
+  }
+}
+
+/**
+ * Keyed DOM reconciliation: unchanged messages keep their nodes, open details
+ * and CSS animation state. Only a new or actually changed row is replaced.
+ */
 function renderMessagesDom() {
   const list = $('#messageList');
   if (!list) return;
   const messages = getCombinedMessages();
   if (!messages.length) {
-    list.innerHTML = '';
+    if (list.firstElementChild) list.replaceChildren();
     renderEmptyAndSkeleton();
     return;
   }
-  const parts = [];
+  const existingMessages = new Map();
+  const existingDays = new Map();
+  for (const child of list.children) {
+    if (child.dataset.messageId !== undefined) existingMessages.set(child.dataset.messageId, child);
+    else if (child.dataset.dayKey !== undefined) existingDays.set(child.dataset.dayKey, child);
+  }
+  const wanted = [];
   let lastDay = null;
   for (const message of messages) {
     if (Number.isFinite(message.time)) {
       const key = dayKey(message.time);
       if (key !== lastDay) {
-        parts.push(`<div class="day-divider"><span>${esc(dayLabel(message.time))}</span></div>`);
+        const label = dayLabel(message.time);
+        let divider = existingDays.get(key);
+        if (!divider || divider.dataset.dayLabel !== label) {
+          divider = document.createElement('div');
+          divider.className = 'day-divider';
+          divider.dataset.dayKey = key;
+          divider.dataset.dayLabel = label;
+          const span = document.createElement('span');
+          span.textContent = label;
+          divider.append(span);
+        }
+        wanted.push(divider);
         lastDay = key;
       }
     }
-    parts.push(renderMessageHtml(message));
+    const id = String(message.id);
+    const signature = JSON.stringify(message);
+    let node = existingMessages.get(id);
+    if (!node || renderedMessageSignatures.get(node) !== signature) {
+      const fresh = createElementFromHtml(renderMessageHtml(message));
+      if (!fresh) continue;
+      fresh.dataset.messageId = id;
+      renderedMessageSignatures.set(fresh, signature);
+      if (node) fresh.classList.add('no-enter');
+      node = fresh;
+    }
+    wanted.push(node);
   }
-  list.innerHTML = parts.join('');
+  reconcileChildren(list, wanted);
   renderEmptyAndSkeleton();
 }
 
@@ -614,28 +762,40 @@ function renderStreaming() {
   const host = $('#streamingHost');
   if (!host) return;
   if (state.locked || !state.streaming) {
-    host.innerHTML = '';
+    if (host.firstElementChild) host.replaceChildren();
+    delete host.dataset.streamDay;
+    host._streamingText = undefined;
     renderEmptyAndSkeleton();
     updateScrollButton();
     return;
   }
   const text = typeof state.streaming.text === 'string' ? state.streaming.text : '';
-  const content = text.trim() !== ''
-    ? `<div class="md">${renderMarkdown(text)}</div><span class="streaming-cursor" aria-hidden="true"></span>`
-    : `<span class="streaming-wait" aria-label="正在生成"><i></i><i></i><i></i></span><span class="streaming-cursor" aria-hidden="true"></span>`;
   const messages = getCombinedMessages();
   const last = messages[messages.length - 1];
-  let divider = '';
-  if (!last || !Number.isFinite(last.time) || dayKey(last.time) !== dayKey(Date.now())) {
-    divider = `<div class="day-divider"><span>${esc(dayLabel(Date.now()))}</span></div>`;
+  const today = Date.now();
+  const showDay = !last || !Number.isFinite(last.time) || dayKey(last.time) !== dayKey(today);
+  const streamDay = showDay ? dayKey(today) : '';
+  if (!host.querySelector('.msg-row.is-streaming') || host.dataset.streamDay !== streamDay) {
+    const divider = showDay ? `<div class="day-divider"><span>${esc(dayLabel(today))}</span></div>` : '';
+    host.innerHTML = `${divider}<div class="msg-row is-assistant is-streaming">
+      <span class="msg-avatar" aria-hidden="true">DSH</span>
+      <div class="msg-main">
+        <div class="msg-meta"><span class="msg-author">DSH</span><span class="msg-time">正在生成</span></div>
+        <div class="bubble bubble-assistant"><div class="streaming-body"></div></div>
+      </div>
+    </div>`;
+    host.dataset.streamDay = streamDay;
+    host._streamingText = undefined;
   }
-  host.innerHTML = `${divider}<div class="msg-row is-assistant is-streaming">
-    <span class="msg-avatar" aria-hidden="true">DSH</span>
-    <div class="msg-main">
-      <div class="msg-meta"><span class="msg-author">DSH</span><span class="msg-time">正在生成</span></div>
-      <div class="bubble bubble-assistant">${content}</div>
-    </div>
-  </div>`;
+  if (host._streamingText !== text) {
+    host._streamingText = text;
+    const body = host.querySelector('.streaming-body');
+    if (body) {
+      body.innerHTML = text.trim() !== ''
+        ? `<div class="md">${renderMarkdown(text)}</div><span class="streaming-cursor" aria-hidden="true"></span>`
+        : `<span class="streaming-wait" aria-label="正在生成"><i></i><i></i><i></i></span><span class="streaming-cursor" aria-hidden="true"></span>`;
+    }
+  }
   renderEmptyAndSkeleton();
 }
 
@@ -646,13 +806,20 @@ function renderHistoryBar() {
   const atLimit = state.messagesMap.size >= MAX_DISPLAY_MESSAGES;
   const show = state.viewLoaded && state.hasMore && combined.length > 0 && !atLimit && !state.locked;
   bar.hidden = !show;
-  if (!show) { bar.innerHTML = ''; return; }
+  if (!show) {
+    if (bar.firstElementChild) bar.replaceChildren();
+    bar._lastHtml = '';
+    return;
+  }
   const disabled = !canInteract() || state.historyLoading;
   const disabledAttr = disabled ? 'disabled' : '';
   const hint = !disabled ? '' : !canInteract() ? ' title="等待会话上线并可交互后再试"' : '';
-  bar.innerHTML = `<button type="button" class="load-older-btn" id="loadOlderBtn" data-action="load-older" ${disabledAttr}${hint}>${state.historyLoading
+  const html = `<button type="button" class="load-older-btn" id="loadOlderBtn" data-action="load-older" ${disabledAttr}${hint}>${state.historyLoading
     ? `<span class="spinner spinner-sm" aria-hidden="true"></span><span>正在加载更早消息…</span>`
     : `${icon('arrowUp', 14)}<span>加载更早消息</span>`}</button>${state.historyError ? `<p class="history-error" role="alert">${esc(state.historyError)}</p>` : ''}`;
+  if (bar._lastHtml === html) return;
+  bar.innerHTML = html;
+  bar._lastHtml = html;
 }
 
 function renderThreadState() {
@@ -914,8 +1081,11 @@ function renderPendingDock() {
   const dock = $('#pendingDock');
   if (!dock) return;
   if (state.locked || !state.pending.length) {
-    dock.hidden = true;
-    dock.innerHTML = '';
+    if (!dock.hidden || dock.firstElementChild) {
+      dock.hidden = true;
+      dock.replaceChildren();
+      dock._lastHtml = '';
+    }
     return;
   }
   const cards = [];
@@ -924,14 +1094,187 @@ function renderPendingDock() {
     else if (pending.kind === 'question') cards.push(renderQuestionCard(pending, index));
   });
   if (!cards.length) {
-    dock.hidden = true;
-    dock.innerHTML = '';
+    if (!dock.hidden || dock.firstElementChild) {
+      dock.hidden = true;
+      dock.replaceChildren();
+      dock._lastHtml = '';
+    }
+    return;
+  }
+  const html = cards.join('');
+  if (dock._lastHtml === html) {
+    dock.hidden = false;
     return;
   }
   const previousScroll = dock.scrollTop;
   dock.hidden = false;
-  dock.innerHTML = cards.join('');
+  dock.innerHTML = html;
+  dock._lastHtml = html;
   dock.scrollTop = previousScroll;
+}
+
+/* --------------------------------------------------------------------------
+   Todo list, outbound queue, and delivery mode
+   -------------------------------------------------------------------------- */
+
+function normalizeTodos(value) {
+  const todos = [];
+  for (const item of asArray(value)) {
+    if (!isObj(item)) continue;
+    const content = String(item.content ?? '').trim();
+    if (!content) continue;
+    const status = item.status === 'completed' || item.status === 'in_progress' ? item.status : 'pending';
+    todos.push({ content, status });
+    if (todos.length >= 200) break;
+  }
+  return todos;
+}
+
+function normalizeQueue(value) {
+  const queue = [];
+  for (const item of asArray(value)) {
+    if (!isObj(item)) continue;
+    const id = String(item.id ?? '');
+    if (!id) continue;
+    const placement = item.placement === 'steering' ? 'steering' : 'queued';
+    queue.push({ id, placement, blocks: asArray(item.blocks).filter(isObj) });
+    if (queue.length >= 100) break;
+  }
+  return queue;
+}
+
+function renderTodoDock() {
+  const dock = $('#todoDock');
+  if (!dock) return;
+  const todos = state.todos;
+  if (state.locked || !todos.length) {
+    if (!dock.hidden || dock.firstElementChild) {
+      dock.hidden = true;
+      dock.replaceChildren();
+      dock._lastHtml = '';
+    }
+    return;
+  }
+  const done = todos.filter((item) => item.status === 'completed').length;
+  const active = todos.filter((item) => item.status === 'in_progress').length;
+  const pending = todos.length - done - active;
+  const progress = [
+    done > 0 ? `${done} 已完成` : '',
+    active > 0 ? `${active} 进行中` : '',
+    pending > 0 ? `${pending} 待处理` : '',
+  ].filter(Boolean).join(' · ');
+  const expanded = !state.todoCollapsed;
+  const statusLabels = { completed: '已完成', in_progress: '进行中', pending: '待处理' };
+  const items = todos.map((item) => {
+    const status = item.status;
+    const glyph = status === 'completed'
+      ? icon('checkCircle', 14)
+      : `<span class="todo-dot ${status === 'in_progress' ? 'is-active' : ''}" aria-hidden="true"></span>`;
+    return `<li class="todo-item is-${status}">
+      <span class="todo-glyph" aria-hidden="true">${glyph}</span>
+      <span class="todo-content">${esc(item.content)}</span>
+      <span class="sr-only">${statusLabels[status]}</span>
+    </li>`;
+  }).join('');
+  const html = `<section class="todo-card ${expanded ? 'is-open' : ''}" aria-label="任务清单">
+    <button type="button" class="todo-toggle" data-action="toggle-todo" aria-expanded="${expanded}">
+      <span class="todo-lead" aria-hidden="true">${icon('checklist', 15)}</span>
+      <span class="todo-title">TODO</span>
+      <span class="todo-progress">${esc(progress)}</span>
+      <span class="todo-chevron" aria-hidden="true">${icon('arrowDown', 13)}</span>
+    </button>
+    ${expanded ? `<ul class="todo-list">${items}</ul>` : ''}
+  </section>`;
+  dock.hidden = false;
+  if (dock._lastHtml === html) return;
+  dock.innerHTML = html;
+  dock._lastHtml = html;
+}
+
+function queuePreviewText(item) {
+  const text = asArray(item.blocks)
+    .filter((block) => block.type === 'text')
+    .map((block) => String(block.text ?? ''))
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text.length > 500 ? `${text.slice(0, 500)}…` : text;
+}
+
+function renderQueueDock() {
+  const dock = $('#queueDock');
+  if (!dock) return;
+  if (state.locked || !state.queue.length) {
+    if (!dock.hidden || dock.firstElementChild) {
+      dock.hidden = true;
+      dock.replaceChildren();
+      dock._lastHtml = '';
+    }
+    return;
+  }
+  const rows = state.queue.map((item) => {
+    const images = item.blocks.filter((block) => block.type === 'image').length;
+    const files = item.blocks.filter((block) => block.type === 'file').length;
+    const text = queuePreviewText(item);
+    const attachments = [
+      images > 0 ? `<span class="queue-attachment">${icon('image', 12)}<span>${images} 张图片</span></span>` : '',
+      files > 0 ? `<span class="queue-attachment">${icon('file', 12)}<span>${files} 个文件</span></span>` : '',
+    ].join('');
+    const busy = state.queueBusyId === item.id;
+    let tail;
+    if (item.placement === 'steering') {
+      tail = '<span class="queue-state is-steering">已插队 · 等待下一步</span>';
+    } else {
+      const unavailable = !state.running
+        ? '当前没有运行中的轮次，暂时不能插队'
+        : !canInteract() ? '连接尚未就绪，暂时不能插队' : '';
+      const disabled = busy || unavailable !== '' || Boolean(state.queueBusyId);
+      const title = unavailable || (busy ? '正在强制插队…' : '不等当前回复结束，强制插到下一步');
+      tail = `<span class="queue-state">排队中</span>
+        <button type="button" class="queue-steer-btn" data-action="queue-steer" data-item-id="${esc(item.id)}" title="${esc(title)}" ${disabled ? 'disabled' : ''}>${busy ? '<span class="spinner spinner-sm" aria-hidden="true"></span><span>插队中…</span>' : `${icon('bolt', 12)}<span>强制插队</span>`}</button>`;
+    }
+    return `<li class="queue-item is-${item.placement}">
+      <span class="queue-icon" aria-hidden="true">${icon('queue', 14)}</span>
+      <div class="queue-copy">
+        <div class="queue-text">${text ? esc(text) : '<span class="muted">（仅附件）</span>'}</div>
+        ${attachments ? `<div class="queue-attachments">${attachments}</div>` : ''}
+      </div>
+      <div class="queue-tail">${tail}</div>
+    </li>`;
+  }).join('');
+  const html = `<div class="queue-card">
+    <div class="queue-head"><span class="queue-head-icon" aria-hidden="true">${icon('queue', 12)}</span><span>待发送队列</span><span class="queue-count">${state.queue.length}</span></div>
+    <ul class="queue-list">${rows}</ul>
+  </div>`;
+  dock.hidden = false;
+  if (dock._lastHtml === html) return;
+  dock.innerHTML = html;
+  dock._lastHtml = html;
+}
+
+function renderComposerMode() {
+  const host = $('#composerMode');
+  if (!host) return;
+  const show = state.running && !state.locked && !state.pending.length;
+  if (!show) {
+    if (!host.hidden || host.firstElementChild) {
+      host.hidden = true;
+      host.replaceChildren();
+      host._lastHtml = '';
+    }
+    return;
+  }
+  const mode = state.sendMode === 'steer' ? 'steer' : 'queue';
+  const disabled = state.sending ? 'disabled' : '';
+  const html = `<span class="send-mode-caption">${state.sending ? '正在发送…' : '回复进行中'}</span>
+    <div class="send-mode-options" role="group" aria-label="发送方式">
+      <button type="button" class="send-mode-btn ${mode === 'queue' ? 'is-active' : ''}" data-action="set-send-mode" data-mode="queue" aria-pressed="${mode === 'queue'}" title="等当前回复结束后再发送" ${disabled}>排队发送</button>
+      <button type="button" class="send-mode-btn is-steer ${mode === 'steer' ? 'is-active' : ''}" data-action="set-send-mode" data-mode="steer" aria-pressed="${mode === 'steer'}" title="不等当前回复结束，强制插队到下一步" ${disabled}>${icon('bolt', 12)}<span>强制插队</span></button>
+    </div>`;
+  host.hidden = false;
+  if (host._lastHtml === html) return;
+  host.innerHTML = html;
+  host._lastHtml = html;
 }
 
 /* --------------------------------------------------------------------------
@@ -949,12 +1292,14 @@ function renderAttachments() {
   const tray = $('#attachmentTray');
   if (!tray) return;
   if (!state.attachments.length) {
-    tray.hidden = true;
-    tray.innerHTML = '';
+    if (!tray.hidden || tray.firstElementChild) {
+      tray.hidden = true;
+      tray.replaceChildren();
+      tray._lastHtml = '';
+    }
     return;
   }
-  tray.hidden = false;
-  tray.innerHTML = state.attachments.map((att) => {
+  const html = state.attachments.map((att) => {
     const isImage = att.kind === 'image' && att.previewUrl;
     let statusText = '待上传';
     if (att.status === 'uploading') statusText = `上传中 ${Math.round(att.progress)}%`;
@@ -977,6 +1322,10 @@ function renderAttachments() {
       <button type="button" class="chip-remove" data-action="remove-attachment" data-key="${esc(att.key)}" aria-label="${removeLabel}：${esc(att.name)}" title="${removeLabel}" ${removeDisabled ? 'disabled' : ''}>${icon('x', 14)}</button>
     </div>`;
   }).join('');
+  tray.hidden = false;
+  if (tray._lastHtml === html) return;
+  tray.innerHTML = html;
+  tray._lastHtml = html;
 }
 
 function clearAttachments() {
@@ -1034,6 +1383,7 @@ function syncComposerControls() {
       send.removeAttribute('aria-busy');
     }
   }
+  renderComposerMode();
   if (card) card.classList.toggle('is-locked', locked || !interactive);
 }
 
@@ -1051,11 +1401,17 @@ function syncComposerNotice() {
     else if (state.composerError) notice = { tone: 'error', text: state.composerError, dismiss: true };
   }
   if (!notice) {
-    el.hidden = true;
-    el.innerHTML = '';
-    el.className = 'composer-notice';
+    if (el._noticeKey !== '') {
+      el.hidden = true;
+      el.replaceChildren();
+      el.className = 'composer-notice';
+      el._noticeKey = '';
+    }
     return;
   }
+  const noticeKey = `${notice.tone}|${notice.text}|${notice.dismiss ? '1' : '0'}`;
+  if (el._noticeKey === noticeKey) return;
+  el._noticeKey = noticeKey;
   el.hidden = false;
   el.className = `composer-notice${notice.tone ? ` is-${notice.tone}` : ''}`;
   const iconName = notice.tone === 'error' ? 'alert' : notice.tone === 'info' ? 'info' : 'alert';
@@ -1098,13 +1454,18 @@ function updateConnectivityUI() {
     const attempt = state.reconnectAttempt > 1 ? `（第 ${state.reconnectAttempt} 次尝试）` : '';
     strip.innerHTML = `<span class="spinner spinner-sm" aria-hidden="true"></span><span><strong>连接中断，正在重连…</strong>${attempt}</span>`;
   } else {
-    strip.hidden = true;
-    strip.innerHTML = '';
+    if (!strip.hidden || strip.firstElementChild) {
+      strip.hidden = true;
+      strip.replaceChildren();
+      strip._lastHtml = '';
+    }
   }
   banner.hidden = !offline;
 
   renderThreadState();
+  renderTodoDock();
   renderPendingDock();
+  renderQueueDock();
   syncComposerControls();
   syncComposerNotice();
   renderAttachments();
@@ -1247,9 +1608,12 @@ function failPendingRequests(message) {
     } else if (req.kind === 'history') {
       state.historyLoading = false;
       state.historyError = message;
+    } else if (req.kind === 'queue-steer') {
+      state.queueBusyId = '';
     }
   }
   renderPendingDock();
+  renderQueueDock();
   renderHistoryBar();
   renderAttachments();
   syncComposerControls();
@@ -1345,7 +1709,7 @@ function handleView(view) {
   let newAssistant = false;
   let hasNewVisible = false;
   for (const message of incoming) {
-    if (!beforeIds.has(message.id)) {
+    if (!beforeIds.has(message.id) && message.role !== 'context') {
       hasNewVisible = true;
       if (message.role === 'assistant') newAssistant = true;
     }
@@ -1356,6 +1720,10 @@ function handleView(view) {
   if (typeof view.sessionId === 'string' && view.sessionId) state.sessionId = view.sessionId;
   if (typeof view.running === 'boolean') state.running = view.running;
   if (typeof view.hasMore === 'boolean') state.hasMore = view.hasMore;
+  state.queue = normalizeQueue(view.queue);
+  state.todos = normalizeTodos(view.todos);
+  if (!state.running) state.sendMode = 'queue';
+  if (state.queueBusyId && !state.queue.some((item) => item.id === state.queueBusyId)) state.queueBusyId = '';
 
   const viewStreaming = typeof view.streamingText === 'string' ? view.streamingText : '';
   if (state.running === false || newAssistant) state.streaming = null;
@@ -1473,6 +1841,7 @@ function clearComposerAfterSend() {
   if (textarea) { textarea.value = ''; textarea.style.height = ''; }
   clearAttachments();
   state.sending = false;
+  state.sendMode = 'queue';
   state.composerError = '';
   state.forceScrollOnNextView = true;
   renderAttachments();
@@ -1525,6 +1894,15 @@ function handleActionResult(message) {
       renderAttachments();
       syncComposerControls();
       syncComposerNotice();
+    }
+    return;
+  }
+  if (request.kind === 'queue-steer') {
+    if (!ok) {
+      state.queueBusyId = '';
+      const reason = localizeError(message.error, '请稍后重试。');
+      showToast(`强制插队失败：${reason}`, 'error');
+      renderQueueDock();
     }
     return;
   }
@@ -1806,6 +2184,7 @@ function addFiles(fileList) {
   if (!files.length) return;
   let added = 0;
   let truncated = false;
+  const fresh = [];
   for (const file of files) {
     if (state.attachments.length >= MAX_ATTACHMENTS) { truncated = true; break; }
     if (!file || typeof file.size !== 'number') continue;
@@ -1819,7 +2198,7 @@ function addFiles(fileList) {
       try { previewUrl = URL.createObjectURL(file); } catch { previewUrl = ''; }
     }
     state.attachmentSeq += 1;
-    state.attachments.push({
+    const att = {
       key: `att-${state.attachmentSeq}`,
       file,
       name: String(file.name || `附件-${state.attachmentSeq}`),
@@ -1832,7 +2211,10 @@ function addFiles(fileList) {
       error: '',
       controller: null,
       cancelled: false,
-    });
+      uploadPromise: null,
+    };
+    state.attachments.push(att);
+    fresh.push(att);
     added += 1;
   }
   if (truncated) showToast(`最多可添加 ${MAX_ATTACHMENTS} 个附件，其余文件已忽略。`, 'error');
@@ -1841,6 +2223,9 @@ function addFiles(fileList) {
     renderAttachments();
     syncComposerControls();
     syncComposerNotice();
+    // Upload as soon as the picker returns; sending later only waits for this
+    // same promise rather than starting a second upload.
+    for (const att of fresh) void startAttachmentUpload(att);
   }
 }
 
@@ -1997,6 +2382,17 @@ async function uploadAttachment(att) {
   }
 }
 
+function startAttachmentUpload(att) {
+  if (att.status === 'ready' && att.uploadId) return Promise.resolve(true);
+  if (att.uploadPromise) return att.uploadPromise;
+  const promise = uploadAttachment(att);
+  att.uploadPromise = promise;
+  promise.finally(() => {
+    if (att.uploadPromise === promise) att.uploadPromise = null;
+  }).catch(() => {});
+  return promise;
+}
+
 async function sendCurrentMessage() {
   if (state.sending || state.locked) return;
   if (state.pending.length > 0) { syncComposerNotice(); return; }
@@ -2021,9 +2417,11 @@ async function sendCurrentMessage() {
       return;
     }
     if (att.status === 'ready' && att.uploadId) continue;
-    att.cancelled = false;
-    att.uploadId = null;
-    const ok = await uploadAttachment(att);
+    if (att.status !== 'uploading') {
+      att.cancelled = false;
+      att.uploadId = null;
+    }
+    const ok = await startAttachmentUpload(att);
     if (!ok) {
       state.sending = false;
       if (!att.cancelled && !state.locked) {
@@ -2054,8 +2452,9 @@ async function sendCurrentMessage() {
     return;
   }
   const requestId = makeRequestId('send');
-  state.pendingRequests.set(requestId, { kind: 'send', requestId });
-  const sent = wsSend({ type: 'send', requestId, text: state.composerText, uploadIds });
+  const mode = state.running && state.sendMode === 'steer' ? 'steer' : 'queue';
+  state.pendingRequests.set(requestId, { kind: 'send', requestId, mode });
+  const sent = wsSend({ type: 'send', requestId, text: state.composerText, uploadIds, mode });
   if (!sent) {
     state.pendingRequests.delete(requestId);
     state.sending = false;
@@ -2063,6 +2462,31 @@ async function sendCurrentMessage() {
     syncComposerControls();
     syncComposerNotice();
     renderAttachments();
+  }
+}
+
+function steerQueueItem(itemId) {
+  const id = String(itemId || '');
+  if (!id || state.queueBusyId || state.locked) return;
+  const item = state.queue.find((entry) => entry.id === id);
+  if (!item || item.placement !== 'queued') return;
+  if (!canInteract()) {
+    showToast(state.online === false ? 'DSH 当前离线，暂时无法强制插队。' : '连接尚未就绪，请稍候再试。', 'error');
+    return;
+  }
+  if (!state.running) {
+    showToast('当前没有运行中的轮次，无法强制插队。', 'info');
+    return;
+  }
+  const requestId = makeRequestId('steer');
+  state.queueBusyId = id;
+  state.pendingRequests.set(requestId, { kind: 'queue-steer', itemId: id });
+  renderQueueDock();
+  if (!wsSend({ type: 'queue.steer', requestId, itemId: id })) {
+    state.pendingRequests.delete(requestId);
+    state.queueBusyId = '';
+    renderQueueDock();
+    showToast('连接已断开，无法强制插队。', 'error');
   }
 }
 
@@ -2154,6 +2578,21 @@ function handleDocumentClick(event) {
       state.composerError = '';
       syncComposerNotice();
       break;
+    case 'toggle-todo':
+      state.todoCollapsed = !state.todoCollapsed;
+      renderTodoDock();
+      break;
+    case 'queue-steer':
+      steerQueueItem(actionEl.dataset.itemId || '');
+      break;
+    case 'set-send-mode': {
+      const mode = actionEl.dataset.mode === 'steer' ? 'steer' : 'queue';
+      if (!state.sending && state.running) {
+        state.sendMode = mode;
+        renderComposerMode();
+      }
+      break;
+    }
     default:
       break;
   }
@@ -2196,6 +2635,16 @@ function handleDocumentChange(event) {
   }
 }
 
+/** Touch-primary devices use their explicit Send button; Enter always inserts a newline. */
+function usesExplicitSend() {
+  try {
+    return window.matchMedia('(pointer: coarse)').matches
+      || (navigator.maxTouchPoints > 0 && window.matchMedia('(hover: none)').matches);
+  } catch {
+    return false;
+  }
+}
+
 function handleDocumentKeydown(event) {
   if (event.key === 'Escape') {
     const lightbox = $('#lightbox');
@@ -2206,7 +2655,8 @@ function handleDocumentKeydown(event) {
     }
   }
   const target = event.target;
-  if (target instanceof HTMLTextAreaElement && target.id === 'messageInput' && event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+  if (target instanceof HTMLTextAreaElement && target.id === 'messageInput' && event.key === 'Enter') {
+    if (event.shiftKey || event.isComposing || event.keyCode === 229 || usesExplicitSend()) return;
     const send = $('#sendBtn');
     if (send && !send.disabled) {
       event.preventDefault();
@@ -2232,12 +2682,27 @@ function wireEvents() {
     openSocket();
   });
   window.addEventListener('orientationchange', () => {
-    window.setTimeout(syncViewportHeight, 220);
+    window.setTimeout(scheduleViewportSync, 80);
+    window.setTimeout(scheduleViewportSync, 220);
+    window.setTimeout(scheduleViewportSync, 520);
   });
   window.addEventListener('resize', scheduleViewportSync, { passive: true });
+  window.addEventListener('scroll', scheduleViewportSync, { passive: true });
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', scheduleViewportSync, { passive: true });
+    window.visualViewport.addEventListener('scroll', scheduleViewportSync, { passive: true });
   }
+  const resyncAfterFocusMove = (event) => {
+    const target = event.target;
+    const textEntry = target instanceof HTMLTextAreaElement
+      || (target instanceof HTMLInputElement && !['file', 'checkbox', 'radio', 'button', 'submit'].includes(target.type));
+    if (!textEntry) return;
+    window.setTimeout(scheduleViewportSync, 60);
+    window.setTimeout(scheduleViewportSync, 240);
+    window.setTimeout(scheduleViewportSync, 520);
+  };
+  document.addEventListener('focusin', resyncAfterFocusMove, true);
+  document.addEventListener('focusout', resyncAfterFocusMove, true);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return;
     scheduleViewportSync();
@@ -2265,16 +2730,25 @@ function scheduleViewportSync() {
 }
 
 /**
- * iOS Safari changes the visual viewport when its keyboard or bottom bar
- * appears. Track that height so the composer stays above the keyboard, while
- * ignoring pinch-zoom scaling.
+ * iOS Safari shrinks and pans its visual viewport for the software keyboard.
+ * Pin the fixed app to that visible rectangle (height plus top offset) so the
+ * composer sits above the keyboard without the page scrolling the conversation
+ * out of view. Pinch zoom keeps its previous geometry.
  */
 function syncViewportHeight() {
   const vv = window.visualViewport;
-  if (vv && vv.scale > 1.05) return;
-  const height = vv && vv.height > 0 ? Math.round(vv.height) : window.innerHeight;
-  if (!height) return;
-  document.documentElement.style.setProperty('--app-height', `${height}px`);
+  const frame = computeViewportFrame({
+    height: vv?.height,
+    offsetTop: vv?.offsetTop,
+    layoutHeight: window.innerHeight,
+    fallbackHeight: window.innerHeight,
+    scale: vv?.scale ?? 1,
+  });
+  if (!frame) return;
+  const rootStyle = document.documentElement.style;
+  rootStyle.setProperty('--app-height', `${frame.height}px`);
+  rootStyle.setProperty('--app-top', `${frame.top}px`);
+  document.documentElement.classList.toggle('keyboard-open', frame.keyboard);
 }
 
 function init() {

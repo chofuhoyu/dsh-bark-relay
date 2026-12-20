@@ -75,14 +75,17 @@
     </div>
 
     <footer class="bottom-dock" aria-label="回复与待处理请求">
+      <div id="todoDock" class="todo-dock" hidden></div>
       <div id="pendingDock" class="pending-dock" hidden></div>
+      <div id="queueDock" class="queue-dock" hidden></div>
 
       <div class="composer-card" id="composerCard">
         <div id="composerNotice" class="composer-notice" role="status" hidden></div>
         <div id="attachmentTray" class="attachment-tray" aria-label="待发送附件" hidden></div>
         <form id="composerForm" class="composer-form" novalidate>
           <label class="sr-only" for="messageInput">输入消息</label>
-          <textarea id="messageInput" class="composer-input" name="message" rows="1" placeholder="连接后即可开始输入…" autocomplete="off" autocapitalize="sentences" spellcheck="true" maxlength="20000" aria-describedby="composerHint" disabled></textarea>
+          <textarea id="messageInput" class="composer-input" name="message" rows="1" placeholder="连接后即可开始输入…" autocomplete="off" autocapitalize="sentences" spellcheck="true" enterkeyhint="enter" maxlength="20000" aria-describedby="composerHint" disabled></textarea>
+          <div id="composerMode" class="composer-mode" hidden></div>
           <div class="composer-actions">
             <div class="composer-tools" role="group" aria-label="添加附件">
               <button type="button" class="composer-tool" data-action="pick-images" title="添加图片（PNG、JPEG、WebP、GIF）" aria-label="添加图片" disabled>

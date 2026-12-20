@@ -1,0 +1,406 @@
+/**
+ * Optional browser smoke test for the relay session page.
+ *
+ * Serves the real static assets, replaces WebSocket with a deterministic view
+ * fixture, and drives an installed Chrome/Edge through the DevTools protocol.
+ * It verifies incremental DOM reuse, injected-context disclosure, TODO and
+ * queue docks, explicit-send Enter handling, and desktop/mobile geometry.
+ */
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:http'
+import { readFileSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, extname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { WebSocket } from 'ws'
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const ASSETS = join(ROOT, 'public', 'relay', 'assets')
+const HTML = join(ROOT, 'public', 'relay', 'index.html')
+const OUT = process.env.RELAY_UI_OUT || join(tmpdir(), 'dsh-relay-ui-smoke')
+const TOKEN = 'A'.repeat(32)
+const MIME = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' }
+
+const view = {
+  sessionId: 'session-ui-smoke', title: '界面回归验证', revision: 1, running: true, streamingText: '',
+  messages: [
+    { id: 'm1', seq: 1, time: Date.now() - 60000, role: 'user', blocks: [{ type: 'text', text: '请帮我修复手机端的问题。' }] },
+    {
+      id: 'm2', seq: 2, time: Date.now() - 59000, role: 'context',
+      context: { kind: 'runtime-context', form: 'snapshot', role: 'inject', label: 'runtime-context', summary: null },
+      blocks: [{ type: 'text', text: '<system-reminder>\nThe following information describes your current session:\nCurrent working directory: D:\\demo\n</system-reminder>' }],
+    },
+    {
+      id: 'm3', seq: 3, time: Date.now() - 58000, role: 'context',
+      context: { kind: 'agent-instructions', form: 'instructions', role: 'inject', label: 'AGENTS.md', summary: null },
+      blocks: [{ type: 'text', text: '<system-reminder>\nThe following workspace instructions may be relevant to your work.\n</system-reminder>' }],
+    },
+    { id: 'm4', seq: 4, time: Date.now() - 50000, role: 'assistant', blocks: [{ type: 'text', text: '先核对 **键盘适配** 和上下文折叠。' }] },
+    { id: 't5', seq: 5, time: Date.now() - 49000, role: 'tool', callId: 'c1', name: 'bash', arguments: '{"command":"node --check session.js"}', result: 'ok', pending: false },
+    { id: 'm6', seq: 6, time: Date.now() - 40000, role: 'assistant', blocks: [{ type: 'text', text: '正在更新界面与排队逻辑。' }] },
+  ],
+  queue: [
+    { id: 'inbox-1', placement: 'queued', blocks: [{ type: 'text', text: '等这一步结束后继续检查桌面布局。' }] },
+    { id: 'inbox-2', placement: 'steering', blocks: [{ type: 'text', text: '先修键盘再发版' }] },
+  ],
+  todos: [
+    { content: '修复上下文折叠', status: 'completed' },
+    { content: '修复 iOS 键盘与换行', status: 'in_progress' },
+    { content: '补齐自动化测试', status: 'pending' },
+  ],
+  pending: [], hasMore: false, oldestSeq: 1,
+}
+
+const fakeSocket = `(() => {
+  const fixture = window.__fixture = ${JSON.stringify(view)};
+  const sockets = window.__sockets = [];
+  const clone = (value) => JSON.parse(JSON.stringify(value));
+  class FakeWebSocket {
+    constructor(url) {
+      this.url = url; this.readyState = 0; sockets.push(this);
+      window.setTimeout(() => {
+        if (this.readyState !== 0) return;
+        this.readyState = 1; this.onopen?.({});
+        this.emit({ type: 'welcome', protocol: 1, sessionId: fixture.sessionId, title: fixture.title, online: true, generation: 1 });
+        this.emit({ type: 'view', view: clone(fixture) });
+        this.emit({ type: 'streaming', streaming: null });
+      }, 15);
+    }
+    emit(value) { if (this.readyState === 1) this.onmessage?.({ data: JSON.stringify(value) }); }
+    send(raw) {
+      const message = JSON.parse(raw);
+      (window.__sent ||= []).push(message);
+      if (message.type === 'send' || message.type === 'queue.steer') {
+        window.setTimeout(() => this.emit({ type: 'action_result', requestId: message.requestId, ok: true, result: { accepted: true } }), 8);
+      }
+    }
+    close() { if (this.readyState === 3) return; this.readyState = 3; this.onclose?.({}); }
+  }
+  FakeWebSocket.CONNECTING = 0; FakeWebSocket.OPEN = 1; FakeWebSocket.CLOSING = 2; FakeWebSocket.CLOSED = 3;
+  window.WebSocket = FakeWebSocket;
+  const realFetch = window.fetch.bind(window);
+  window.fetch = async (url, options = {}) => {
+    const target = String(url);
+    const calls = (window.__uploads ||= []);
+    if (target.includes('/uploads/init')) {
+      calls.push('init');
+      return new Response(JSON.stringify({ ok: true, id: '11111111-1111-4111-8111-111111111111', chunkSize: 1048576 }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (target.includes('/uploads/') && target.includes('offset=')) {
+      calls.push('chunk');
+      return new Response(JSON.stringify({ ok: true, received: options.body?.size ?? 0 }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (target.includes('/uploads/') && target.includes('/finish')) {
+      calls.push('finish');
+      return new Response(JSON.stringify({ ok: true, id: '11111111-1111-4111-8111-111111111111', status: 'ready' }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (target.includes('/uploads/') && target.includes('/cancel')) {
+      calls.push('cancel');
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return realFetch(url, options);
+  };
+})();`
+
+function findBrowser() {
+  const candidates = [process.env.CHROME_PATH, 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'].filter(Boolean)
+  return candidates.find(path => { try { return Boolean(readFileSyncSafe(path)) } catch { return false } })
+}
+function readFileSyncSafe(path) {
+  return readFileSync(path)
+}
+
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
+
+const server = createServer(async (req, res) => {
+  try {
+    const { pathname } = new URL(req.url || '/', 'http://127.0.0.1')
+    if (pathname.startsWith('/relay/assets/')) {
+      const name = pathname.slice('/relay/assets/'.length)
+      const file = join(ASSETS, name)
+      if (!file.startsWith(ASSETS) || !MIME[extname(file)]) throw new Error('not found')
+      res.writeHead(200, { 'content-type': MIME[extname(file)], 'cache-control': 'no-store' })
+      res.end(await readFile(file)); return
+    }
+    if (pathname === `/relay/${TOKEN}`) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(await readFile(HTML)); return
+    }
+    res.writeHead(404); res.end('not found')
+  } catch { res.writeHead(404); res.end('not found') }
+})
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+const port = server.address().port
+const browserPath = findBrowser()
+assert.ok(browserPath, 'Chrome or Edge is required for the optional UI smoke test')
+const profile = await mkdtemp(join(tmpdir(), 'dsh-relay-chrome-'))
+const browser = spawn(browserPath, ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run',
+  '--no-default-browser-check', `--user-data-dir=${profile}`, '--remote-debugging-port=0', 'about:blank'], { stdio: 'ignore' })
+let cdp
+try {
+  await mkdir(OUT, { recursive: true })
+  let debugPort
+  for (let i = 0; i < 100; i++) {
+    try { debugPort = Number((await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]); if (debugPort) break } catch {}
+    await sleep(100)
+  }
+  assert.ok(debugPort, 'browser DevTools port did not open')
+  let target
+  for (let i = 0; i < 50; i++) {
+    const list = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()
+    target = list.find(item => item.type === 'page')
+    if (target) break
+    await sleep(100)
+  }
+  assert.ok(target?.webSocketDebuggerUrl, 'no browser page target')
+  const ws = new WebSocket(target.webSocketDebuggerUrl)
+  await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject) })
+  let seq = 0
+  const pending = new Map()
+  const pageErrors = []
+  ws.on('message', raw => {
+    const msg = JSON.parse(raw.toString())
+    if (msg.id) {
+      const waiter = pending.get(msg.id)
+      if (waiter) { pending.delete(msg.id); msg.error ? waiter.reject(new Error(msg.error.message)) : waiter.resolve(msg.result) }
+    } else if (msg.method === 'Runtime.exceptionThrown') {
+      pageErrors.push(msg.params.exceptionDetails?.exception?.description || msg.params.exceptionDetails?.text || 'exception')
+    }
+  })
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++seq
+    pending.set(id, { resolve, reject })
+    ws.send(JSON.stringify({ id, method, params }))
+  })
+  cdp = { ws, send }
+  const evaluate = async (expression) => {
+    const result = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text)
+    return result.result?.value
+  }
+  const screenshot = async (name) => {
+    const shot = await send('Page.captureScreenshot', { format: 'png' })
+    const file = join(OUT, name)
+    await writeFile(file, Buffer.from(shot.data, 'base64'))
+    console.log('screenshot:', file)
+  }
+  await send('Page.enable')
+  await send('Runtime.enable')
+  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: fakeSocket })
+  await send('Page.navigate', { url: `http://127.0.0.1:${port}/relay/${TOKEN}` })
+  for (let i = 0; i < 100; i++) {
+    if (await evaluate(`document.querySelectorAll('#messageList > [data-message-id]').length === 6`)) break
+    await sleep(50)
+  }
+  assert.equal(await evaluate(`document.querySelectorAll('#messageList > [data-message-id]').length`), 6, 'fixture did not render')
+
+  // Context rows are weak, collapsed disclosures; legacy raw user messages get the same treatment.
+  const contextState = await evaluate(`(() => {
+    const rows = [...document.querySelectorAll('.msg-row.is-context')];
+    return rows.map(row => {
+      const details = row.querySelector('details.context-disclosure');
+      const rect = row.getBoundingClientRect();
+      const bubbleUser = row.classList.contains('is-user');
+      return { open: details.open, text: details.querySelector('summary').textContent.replace(/\\s+/g, ' ').trim(), height: rect.height, bubbleUser,
+        rawVisible: row.innerText.includes('Current working directory') || row.innerText.includes('The following workspace') };
+    });
+  })()`)
+  assert.equal(contextState.length, 2)
+  for (const row of contextState) {
+    assert.equal(row.open, false)
+    assert.equal(row.bubbleUser, false)
+    assert.equal(row.rawVisible, false)
+    assert.ok(row.height < 40, `collapsed context row consumed ${row.height}px`)
+  }
+  assert.match(contextState[0].text, /上下文注入/)
+  assert.match(contextState[0].text, /运行时上下文/)
+  assert.match(contextState[1].text, /工作区指令.*AGENTS\.md/)
+  await evaluate(`document.querySelector('.msg-row.is-context details summary').click()`)
+  assert.equal(await evaluate(`document.querySelector('.msg-row.is-context details').open`), true)
+  await screenshot('desktop-expanded.png')
+  await evaluate(`document.querySelector('.msg-row.is-context details summary').click()`)
+
+  // TODO and queue docks render real session state and can expand.
+  assert.equal(await evaluate(`document.querySelector('#todoDock').hidden`), false)
+  assert.match(await evaluate(`document.querySelector('#todoDock').textContent.replace(/\\s+/g, ' ')`), /TODO.*1 已完成.*1 进行中.*1 待处理/)
+  assert.equal(await evaluate(`document.querySelectorAll('.todo-item').length`), 0)
+  await evaluate(`document.querySelector('.todo-toggle').click()`)
+  assert.equal(await evaluate(`document.querySelectorAll('.todo-item').length`), 3)
+  assert.equal(await evaluate(`document.querySelector('.todo-item.is-in_progress .todo-content').textContent`), '修复 iOS 键盘与换行')
+  assert.match(await evaluate(`document.querySelector('#queueDock').textContent.replace(/\\s+/g, ' ')`), /待发送队列.*排队中.*强制插队.*已插队/)
+  assert.equal(await evaluate(`document.querySelectorAll('.queue-item').length`), 2)
+  assert.match(await evaluate(`document.querySelector('#composerMode').textContent.replace(/\\s+/g, ' ')`), /回复进行中.*排队发送.*强制插队/)
+  assert.equal(await evaluate(`document.querySelector('[data-action="set-send-mode"][data-mode="queue"]').getAttribute('aria-pressed')`), 'true')
+
+  // Desktop layout uses the browser width with a centered readable column.
+  const desktop = await evaluate(`(() => {
+    const app = document.querySelector('#sessionApp').getBoundingClientRect();
+    const thread = document.querySelector('.thread-inner').getBoundingClientRect();
+    const composer = document.querySelector('#composerCard').getBoundingClientRect();
+    const dock = document.querySelector('.bottom-dock').getBoundingClientRect();
+    return { appLeft: app.left, appRight: app.right, viewport: innerWidth, appHeight: app.height, innerHeight,
+      threadLeft: thread.left, threadWidth: thread.width, composerLeft: composer.left, composerWidth: composer.width,
+      composerRight: composer.right, dockLeft: dock.left, dockRight: dock.right };
+  })()`)
+  assert.equal(desktop.appLeft, 0)
+  assert.equal(desktop.appRight, desktop.viewport)
+  assert.equal(desktop.appHeight, desktop.innerHeight)
+  assert.ok(desktop.threadWidth <= 960 && desktop.threadWidth >= 900)
+  assert.ok(Math.abs(desktop.composerWidth - 960) <= 2)
+  assert.ok(Math.abs((desktop.composerLeft + desktop.composerRight) / 2 - desktop.viewport / 2) <= 2)
+  assert.equal(desktop.dockLeft, 0)
+  assert.equal(desktop.dockRight, desktop.viewport)
+  await screenshot('desktop.png')
+
+  // A queued row can be forced ahead; the busy state clears when the view
+  // moves it from next-turn to steering.
+  await evaluate(`document.querySelector('.queue-steer-btn').click()`)
+  await sleep(25)
+  assert.equal(await evaluate(`window.__sent.find(item => item.type === 'queue.steer')?.itemId`), 'inbox-1')
+  const afterSteer = JSON.parse(JSON.stringify(view))
+  afterSteer.revision = 2
+  afterSteer.queue = afterSteer.queue.filter(item => item.id !== 'inbox-1')
+  afterSteer.queue[0].blocks[0].text = '更新后的排队内容'
+  await evaluate(`(() => { window.__fixture = ${JSON.stringify(afterSteer)}; window.__sockets[0].emit({ type: 'view', view: window.__fixture }); })()`)
+  await sleep(30)
+  assert.equal(await evaluate(`document.querySelectorAll('.queue-item').length`), 1)
+  assert.match(await evaluate(`document.querySelector('#queueDock').textContent.replace(/\\s+/g, ' ')`), /已插队.*等待下一步/)
+
+  // Changing the delivery mode is reflected in the next send payload.
+  await evaluate(`document.querySelector('[data-action="set-send-mode"][data-mode="steer"]').click()`)
+  assert.equal(await evaluate(`document.querySelector('[data-action="set-send-mode"][data-mode="steer"]').getAttribute('aria-pressed')`), 'true')
+  await evaluate(`(() => { const input = document.querySelector('#messageInput'); input.value = '这条要强制插队'; input.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#composerForm').requestSubmit(); })()`)
+  await sleep(50)
+  const sent = await evaluate(`window.__sent.find(item => item.type === 'send')`)
+  assert.equal(sent.mode, 'steer')
+  assert.equal(sent.text, '这条要强制插队')
+
+  // View refreshes must keep existing nodes, typed text and focus intact.
+  await evaluate(`(() => { const input = document.querySelector('#messageInput'); input.focus(); input.value = '我正在输入，不能被刷新打断'; input.setSelectionRange(5, 5); input.dispatchEvent(new Event('input', { bubbles: true })); window.__keepNode = document.querySelector('[data-message-id="m4"]'); window.__keepContext = document.querySelector('[data-message-id="m2"] details'); window.__keepTodo = document.querySelector('#todoDock').firstElementChild; window.__keepComposer = document.querySelector('#composerCard'); window.__keepMode = document.querySelector('.todo-toggle'); })()`)
+  const updated = JSON.parse(JSON.stringify(afterSteer))
+  updated.revision = 3
+  updated.messages.push({ id: 'm7', seq: 7, time: Date.now(), role: 'assistant', blocks: [{ type: 'text', text: '新的回复已经到达。' }] })
+  await evaluate(`(() => { window.__fixture = ${JSON.stringify(updated)}; window.__sockets[0].emit({ type: 'view', view: window.__fixture }); })()`)
+  await sleep(30)
+  const kept = await evaluate(`(() => {
+    const input = document.querySelector('#messageInput');
+    return { sameMessage: window.__keepNode === document.querySelector('[data-message-id="m4"]'),
+      newExists: Boolean(document.querySelector('[data-message-id="m7"]')),
+      sameContext: window.__keepTodo === document.querySelector('#todoDock').firstElementChild,
+      sameComposer: window.__keepComposer === document.querySelector('#composerCard'),
+      sameToggle: window.__keepMode === document.querySelector('.todo-toggle'),
+      focus: document.activeElement === input, value: input.value, caret: input.selectionStart,
+      animation: window.__keepNode.getAnimations().length,
+      queue: document.querySelector('#queueDock').textContent.replace(/\\s+/g, ' ') };
+  })()`)
+  assert.equal(kept.sameMessage, true)
+  assert.equal(kept.newExists, true)
+  assert.equal(kept.sameContext, true, 'TODO node was rebuilt on a view refresh')
+  assert.equal(kept.sameComposer, true)
+  assert.equal(kept.sameToggle, true, 'collapsed TODO row lost node identity')
+  assert.equal(kept.focus, true)
+  assert.equal(kept.value, '我正在输入，不能被刷新打断')
+  assert.equal(kept.caret, 5)
+  assert.equal(kept.animation, 0, 'reused message replayed its entrance animation')
+  assert.match(kept.queue, /更新后的排队内容/)
+
+  // Streaming chunks update one persistent bubble body instead of rebuilding the row.
+  await evaluate(`(() => { window.__streamSocket = window.__sockets[0]; window.__streamSocket.emit({ type: 'streaming', streaming: { attemptId: 'live', text: '第一段' } }); })()`)
+  await sleep(30)
+  const streamBefore = await evaluate(`(() => { window.__streamRow = document.querySelector('.msg-row.is-streaming'); return { text: document.querySelector('.streaming-body').textContent, hasRow: Boolean(window.__streamRow) }; })()`)
+  assert.equal(streamBefore.hasRow, true)
+  assert.match(streamBefore.text, /第一段/)
+  await evaluate(`window.__sockets[0].emit({ type: 'streaming', streaming: { attemptId: 'live', text: '第一段，第二段' } })`)
+  await sleep(30)
+  assert.equal(await evaluate(`window.__streamRow === document.querySelector('.msg-row.is-streaming')`), true)
+  assert.match(await evaluate(`document.querySelector('.streaming-body').textContent`), /第二段/)
+  await screenshot('desktop-streaming.png')
+
+  // Attachments upload as soon as they are picked; sending waits for that
+  // upload and never initializes a second one.
+  await evaluate(`(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['png'], 'picked.png', { type: 'image/png' }));
+    const input = document.querySelector('#imageInput');
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`)
+  await sleep(80)
+  const uploadReady = await evaluate(`({ calls: window.__uploads.slice(), chip: document.querySelector('.attachment-chip')?.className,
+    label: document.querySelector('.attachment-chip')?.textContent.replace(/\\s+/g, ' ') || '' })`)
+  assert.deepEqual(uploadReady.calls, ['init', 'chunk', 'finish'], 'picked attachment was not uploaded immediately')
+  assert.match(uploadReady.chip, /is-ready/)
+  assert.match(uploadReady.label, /picked\.png.*已就绪，等待发送/)
+  await evaluate(`(() => { const input = document.querySelector('#messageInput'); input.value = '带图发送'; input.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#composerForm').requestSubmit(); })()`)
+  await sleep(50)
+  const uploadSend = await evaluate(`window.__sent.filter(item => item.type === 'send').at(-1)`)
+  assert.equal(uploadSend.text, '带图发送')
+  assert.deepEqual(uploadSend.uploadIds, ['11111111-1111-4111-8111-111111111111'])
+  assert.deepEqual(await evaluate(`window.__uploads.slice()`), ['init', 'chunk', 'finish'], 'send started a duplicate upload')
+  assert.equal(await evaluate(`document.querySelectorAll('.attachment-chip').length`), 0)
+
+  // Desktop Enter sends; a touch-primary device lets Enter insert a newline
+  // and only the explicit Send path may dispatch a send request.
+  const desktopEnter = await evaluate(`(() => {
+    const input = document.querySelector('#messageInput'); input.focus(); input.value = '桌面回车发送';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const event = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true });
+    const dispatchResult = input.dispatchEvent(event);
+    return { prevented: event.defaultPrevented, dispatchResult };
+  })()`)
+  assert.equal(desktopEnter.prevented, true)
+  await sleep(50)
+  assert.equal(await evaluate(`window.__sent.filter(item => item.type === 'send').at(-1).text`), '桌面回车发送')
+
+  // iPhone-sized layout: fixed app geometry follows height/top variables without
+  // scrolling the composer out of view. The geometry function itself is tested
+  // separately in test/viewport.test.js.
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true })
+  await evaluate(`(() => { document.documentElement.style.setProperty('--app-height', '500px'); document.documentElement.style.setProperty('--app-top', '280px'); document.documentElement.classList.add('keyboard-open'); window.scrollTo(0, 0); })()`)
+  await sleep(60)
+  const mobile = await evaluate(`(() => {
+    const app = document.querySelector('#sessionApp').getBoundingClientRect();
+    const dock = document.querySelector('.bottom-dock').getBoundingClientRect();
+    const composer = document.querySelector('#composerCard').getBoundingClientRect();
+    return { top: app.top, height: app.height, width: app.width, dockTop: dock.top, dockBottom: dock.bottom,
+      composerTop: composer.top, composerBottom: composer.bottom, innerWidth, scrollWidth: document.documentElement.scrollWidth };
+  })()`)
+  assert.equal(Math.round(mobile.top), 280)
+  assert.equal(Math.round(mobile.height), 500)
+  assert.equal(Math.round(mobile.width), 390)
+  assert.ok(mobile.dockBottom <= 780.5 && mobile.dockBottom >= 779, `dock bottom ${mobile.dockBottom}`)
+  assert.ok(mobile.composerBottom <= 780.5)
+  assert.ok(mobile.composerTop >= 480, 'composer was pushed above the visible app')
+  assert.ok(mobile.scrollWidth <= mobile.innerWidth)
+  // There is real conversation space above the bottom dock when the keyboard is open.
+  assert.ok(mobile.dockTop - mobile.top >= 90, `dock consumed too much of the keyboard-open viewport: ${mobile.dockTop - mobile.top}`)
+  await screenshot('mobile-keyboard.png')
+
+  await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 })
+  assert.equal(await evaluate(`matchMedia('(pointer: coarse)').matches || (navigator.maxTouchPoints > 0 && matchMedia('(hover: none)').matches)`), true)
+  const mobileEnter = await evaluate(`(() => {
+    const input = document.querySelector('#messageInput'); input.focus(); input.value = '手机只换行';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    window.__sendCountBeforeEnter = window.__sent.filter(item => item.type === 'send').length;
+    const event = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true });
+    const dispatchResult = input.dispatchEvent(event);
+    return { prevented: event.defaultPrevented, dispatchResult };
+  })()`)
+  assert.equal(mobileEnter.prevented, false)
+  await sleep(40)
+  assert.equal(await evaluate(`window.__sent.filter(item => item.type === 'send').length === window.__sendCountBeforeEnter`), true)
+  assert.equal(await evaluate(`document.querySelector('#messageInput').value`), '手机只换行')
+
+  assert.deepEqual(pageErrors, [], 'browser reported runtime errors')
+  console.log('ui smoke ok')
+} finally {
+  try { cdp?.ws?.close() } catch {}
+  try { browser.kill() } catch {}
+  await new Promise(resolve => server.close(resolve))
+  await sleep(150)
+  await rm(profile, { recursive: true, force: true }).catch(() => {})
+}

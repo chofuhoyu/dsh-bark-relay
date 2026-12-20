@@ -86,7 +86,8 @@
 | `session.attach` | `sessionId` | `{view}`。首次调用建立 DSH 事件跟随流 |
 | `session.history` | `sessionId`, `beforeSeq?`, `limit?` | `{messages, hasMore, oldestSeq}` |
 | `session.answer` | `sessionId`, `pendingId`, `payload` | 审批 payload：`{outcome:'allowed-once'\|'rejected'}`；提问 payload：`{answers:[{id,selected,custom?}]}`。过期请求返回 `stale` |
-| `session.message` | `sessionId`, `requestId`, `text`, `attachments` | `{accepted:true}`。有未处理提问/审批时返回 `pending` |
+| `session.message` | `sessionId`, `requestId`, `text`, `attachments`, `mode?` | `{accepted:true}`。`mode` 为 `queue`（默认，等当前轮次结束后发送）或 `steer`（强制插队到当前轮次下一步）；有未处理提问/审批时返回 `pending` |
+| `session.queue.steer` | `sessionId`, `itemId` | `{ok:true}`。把仍在下一条队列中的消息提升为当前轮次的 steering；仅运行中且消息仍未开始时成功 |
 | `upload.begin` | `sessionId`, `uploadId`, `name`, `size`, `kind`, `mediaType` | `{ok:true}` |
 | `upload.chunk` | `sessionId`, `uploadId`, `data`（base64） | `{received}` |
 | `upload.finish` | `sessionId`, `uploadId` | `{receiptId, attachment, kind, name, mediaType}` |
@@ -116,9 +117,16 @@ view = {
       { type: "image", attachment: { attachmentId, mediaType, name?, bytes?, width?, height? } },
       { type: "file", attachment: { attachmentId, name, bytes? } }
     ] },
+    { id, seq, time, role: "context",
+      context: { kind, role: "inject"|"recall", form: "instructions"|"catalog"|"snapshot"|"notice"|"relay"|"recall"|null, label, summary? },
+      blocks: [{ type: "text", text }] },
     { id, seq, time, role: "tool", callId?, name, arguments, result?, isError?, pending? },
     { id, seq, time, role: "system", kind: "error"|"notice", blocks: [...] }
   ],
+  queue: [
+    { id, placement: "queued"|"steering", blocks: [...] }
+  ],
+  todos: [{ content, status: "pending"|"in_progress"|"completed" }],
   pending: [
     { id, kind: "approval", toolName, reason, callId?, createdAt },
     { id, kind: "question", callId?, createdAt, questions: [{ id, question, detail?, header?, options?, multiSelect?, intent? }] }
@@ -127,7 +135,9 @@ view = {
 }
 ```
 
-视图中不包含系统提示、隐藏推理或工具参数之外的服务端内部信息。过长的工具输出在归一化时截断；历史可通过 `session.history` 分页。
+`role: "user"` 只用于真实用户输入。DSH 以 `user/message` 记录的上下文注入（工作区指令、运行时上下文、技能目录、时间上下文等）按其 `source.kind` 标为 `role: "context"`，只携带折叠行所需的短标签与模型可见正文，网页端默认收起，展开后才显示原文。未知来源仍降级为上下文注入，不会伪装成用户消息。
+
+`queue` 来自 DSH `inbox` 投影及实时 `agent/inbox/spliced` 事件，只暴露 `next-turn` 的待发送消息与 `next-step` 中的人类 steering 消息；`todos` 来自 `todos` 投影与 `todo/write` 事件，并在下一次 `turn/start` 时清空。视图中不包含系统提示、隐藏推理或工具参数之外的服务端内部信息。过长的工具输出在归一化时截断；历史可通过 `session.history` 分页。
 
 ## 会话网页
 
@@ -153,10 +163,11 @@ view = {
 
 - `{type:"ping"}`
 - `{type:"answer", requestId, pendingId, payload}`
-- `{type:"send", requestId, text, uploadIds}`
+- `{type:"send", requestId, text, uploadIds, mode?}`（`mode` 为 `queue` 或 `steer`，缺省 `queue`）
+- `{type:"queue.steer", requestId, itemId}`
 - `{type:"history.more", requestId, beforeSeq}`
 
-每个操作使用客户端生成的 `requestId` 关联结果。重复回答会被插件识别为过期请求。多个页面可同时打开，第一个有效提交生效；其他页面由 `session.view` 刷新。
+每个操作使用客户端生成的 `requestId` 关联结果。重复回答会被插件识别为过期请求。多个页面可同时打开，第一个有效提交生效；其他页面由 `session.view` 刷新。插件通过一个独立的取消信号把「另一端已作答」传达给 DSH 自己的网页卡片；它不会中止工具调用或当前轮次。
 
 ### 上传
 

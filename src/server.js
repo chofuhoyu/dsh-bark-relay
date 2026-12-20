@@ -655,7 +655,10 @@ export function createRelayServer(options) {
       return true
     }
     if (path.startsWith('/relay/assets/')) {
-      serveStatic(req, res, path.slice(1), { cache: true })
+      // The session page's scripts/styles are unhashed and updated together;
+      // revalidate every load so a deployed keyboard/rendering fix is not
+      // hidden behind a five-minute stale bundle.
+      serveStatic(req, res, path.slice(1), { cache: false })
       return true
     }
     const match = /^\/relay\/([A-Za-z0-9_-]{16,128})(\/.*)?$/.exec(path)

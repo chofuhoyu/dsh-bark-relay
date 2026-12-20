@@ -88,7 +88,9 @@ docker compose exec bark-relay npm run cli -- bootstrap
 
 ## 浏览器兼容
 
-会话网页以 iPhone Safari 为主要使用场景，同时支持桌面 Safari、Chrome、Edge 和 Firefox 的现代版本。页面使用系统字体、自包含 CSS 与原生 ES 模块，不加载 CDN 资源；适配 `viewport-fit=cover` 安全区、横屏刘海、iOS 软键盘的 visual viewport 高度和 16px 表单字号（避免聚焦自动缩放），并在从后台恢复页面时主动重建 WebSocket 与重新同步。上传使用 `fetch` 原始字节分块，支持 iPhone 相册、相机与文件选择器。
+会话网页以 iPhone Safari 为主要使用场景，同时支持桌面 Safari、Chrome、Edge 和 Firefox 的现代版本。页面使用系统字体、自包含 CSS 与原生 ES 模块，不加载 CDN 资源；适配 `viewport-fit=cover` 安全区、横屏刘海、iOS 软键盘的 visual viewport 高度与平移偏移（键盘收起后清除残留偏移）和 16px 表单字号（避免聚焦自动缩放），并在从后台恢复页面时主动重建 WebSocket 与重新同步。触摸设备上回车只换行，发送由按钮触发；桌面键盘保留 Enter 发送、Shift+Enter 换行。
+
+会话中的系统上下文注入按来源标为默认收起的弱提示，不计入用户气泡；底部可展开查看会话 TODO、待发送队列和逐条「强制插队」，运行中也可选择「排队发送」或「强制插队」。网页端用增量 DOM 更新保留输入框焦点、已展开内容和消息节点；桌面浏览器使用全宽顶栏/底栏和居中的内容列，不再把手机列夹在两侧留白之间。上传使用 `fetch` 原始字节分块，支持 iPhone 相册、相机与文件选择器，选择后立即上传，发送只等待已有的上传任务。
 
 ## License
 

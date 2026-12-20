@@ -461,11 +461,20 @@ export class RelayHub {
       safeSend(ws, { type: 'action_result', requestId: browserRequestId, ...outcome })
       return
     }
+    if (message.type === 'queue.steer') {
+      const outcome = await this.browserAction(token, 'queue.steer', browserRequestId, () => this.sendRequest(link.instance_id, 'session.queue.steer', {
+        sessionId: link.session_id, itemId: String(message.itemId ?? ''),
+      }))
+      safeSend(ws, { type: 'action_result', requestId: browserRequestId, ...outcome })
+      return
+    }
     if (message.type === 'send') {
       const outcome = await this.browserAction(token, 'send', browserRequestId, async () => {
         const text = typeof message.text === 'string' ? message.text : ''
         const uploadIds = Array.isArray(message.uploadIds) ? message.uploadIds.slice(0, 30).map(String) : []
         if (text.trim() === '' && uploadIds.length === 0) throw Object.assign(new Error('Message is empty'), { code: 'empty' })
+        const mode = message.mode === undefined || message.mode === null ? 'queue' : message.mode
+        if (mode !== 'queue' && mode !== 'steer') throw Object.assign(new Error('Invalid delivery mode'), { code: 'bad_mode' })
         const selected = uploadIds.map(id => {
           const upload = this.uploads.get(id)
           if (!upload || upload.token !== token || upload.status !== 'ready' || upload.consumed
@@ -477,7 +486,7 @@ export class RelayHub {
         const receipts = selected.map(upload => ({ receiptId: upload.receiptId, kind: upload.kind, name: upload.name, mediaType: upload.mediaType }))
         const requestId = `relay-${digest(`${token}:send:${browserRequestId}`).slice(0, 32)}`
         const result = await this.sendRequest(link.instance_id, 'session.message', {
-          sessionId: link.session_id, text, attachments: receipts, requestId,
+          sessionId: link.session_id, text, attachments: receipts, requestId, mode,
         })
         for (const upload of selected) upload.consumed = true
         this.broadcastAdmin()

@@ -65,6 +65,14 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   let res = await api('/healthz')
   assert.equal(res.status, 200)
   assert.deepEqual(await res.json(), { ok: true, service: 'dsh-bark-reminder-relay' })
+  res = await api('/relay/assets/viewport.js')
+  assert.equal(res.status, 200)
+  assert.equal(res.headers.get('cache-control'), 'no-cache')
+  assert.match(await res.text(), /computeViewportFrame/)
+  res = await api('/relay/assets/session.js')
+  assert.equal(res.status, 200)
+  assert.equal(res.headers.get('cache-control'), 'no-cache')
+  assert.match(await res.text(), /is-context/)
 
   res = await api('/admin/api/bootstrap-state')
   assert.equal((await res.json()).setupRequired, true)
@@ -141,8 +149,8 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   let attachedView = {
     sessionId: 'session-demo', title: '测试会话', revision: 1, running: false, streamingText: '',
     messages: [{ id: 'm1', seq: 1, role: 'assistant', blocks: [{ type: 'text', text: '你好' }] }],
+    queue: [], todos: [], hasMore: false, oldestSeq: 1,
     pending: [{ id: 'q1', kind: 'question', questions: [{ id: 'approach', question: '选择方法', options: [{ label: 'A' }, { label: 'B' }] }] }],
-    hasMore: false, oldestSeq: 1,
   }
   const pluginCalls = []
   let plugin
@@ -165,6 +173,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
           case 'session.attach': result = { view: attachedView }; break
           case 'session.answer': result = { ok: true, answer: message.params.payload }; break
           case 'session.message': result = { accepted: true }; break
+          case 'session.queue.steer': result = { ok: true }; break
           case 'upload.begin': result = { ok: true }; break
           case 'upload.chunk': result = { received: message.params.data.length }; break
           case 'upload.finish': result = { receiptId: 'receipt-1', attachment: { attachmentId: 'sha256:demo', name: 'note.txt', bytes: 5 }, kind: 'file', name: 'note.txt', mediaType: 'text/plain' }; break
@@ -244,6 +253,32 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(messageResult.ok, true)
   const messageCall = pluginCalls.find(call => call.method === 'session.message')
   assert.equal(messageCall.params.text, '继续')
+  assert.equal(messageCall.params.mode, 'queue')
+
+  // Busy-session delivery can explicitly steer, and a queued item can be
+  // promoted in place; invalid modes never reach the plugin.
+  browser.send({ type: 'send', requestId: 'req-message-steer', text: '强制插队', uploadIds: [], mode: 'steer' })
+  const steerSendResult = await browser.next()
+  assert.equal(steerSendResult.type, 'action_result')
+  assert.equal(steerSendResult.ok, true)
+  const steerSendCall = pluginCalls.filter(call => call.method === 'session.message').at(-1)
+  assert.equal(steerSendCall.params.mode, 'steer')
+  browser.send({ type: 'send', requestId: 'req-message-bad-mode', text: 'x', uploadIds: [], mode: 'interrupt' })
+  const badModeResult = await browser.next()
+  assert.equal(badModeResult.type, 'action_result')
+  assert.equal(badModeResult.ok, false)
+  assert.equal(badModeResult.error.code, 'bad_mode')
+  browser.send({ type: 'queue.steer', requestId: 'req-queue-steer', itemId: 'inbox-queue-1' })
+  const queueSteerResult = await browser.next()
+  assert.equal(queueSteerResult.type, 'action_result')
+  assert.equal(queueSteerResult.ok, true)
+  const queueSteerCall = pluginCalls.find(call => call.method === 'session.queue.steer')
+  assert.equal(queueSteerCall.params.sessionId, 'session-demo')
+  assert.equal(queueSteerCall.params.itemId, 'inbox-queue-1')
+  browser.send({ type: 'queue.steer', requestId: 'req-queue-steer', itemId: 'inbox-queue-1' })
+  const duplicateQueueSteer = await browser.next()
+  assert.equal(duplicateQueueSteer.ok, true)
+  assert.equal(pluginCalls.filter(call => call.method === 'session.queue.steer').length, 1)
 
   // Upload via raw chunks and send with the returned backend upload ID.
   response = await jsonPost(`/relay/${token}/uploads/init`, { name: 'note.txt', size: 5, kind: 'file', mediaType: 'text/plain' })
