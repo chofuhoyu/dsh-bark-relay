@@ -263,6 +263,13 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   const messageCall = pluginCalls.find(call => call.method === 'session.message')
   assert.equal(messageCall.params.text, '继续')
   assert.equal(messageCall.params.mode, 'queue')
+  // A browser retry with the same request id reuses the cached result and
+  // never invokes the plugin a second time.
+  browser.send({ type: 'send', requestId: 'req-message-1', text: '继续', uploadIds: [] })
+  const duplicateSend = await browser.next()
+  assert.equal(duplicateSend.type, 'action_result')
+  assert.equal(duplicateSend.ok, true)
+  assert.equal(pluginCalls.filter(call => call.method === 'session.message' && call.params.text === '继续').length, 1)
 
   // Busy-session delivery can explicitly steer, and a queued item can be
   // promoted in place; invalid modes never reach the plugin.

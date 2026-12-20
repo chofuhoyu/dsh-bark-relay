@@ -1543,14 +1543,96 @@ function startHeartbeat() {
   state.heartbeatTimer = window.setInterval(() => {
     const ws = state.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    if (Date.now() - state.lastServerAt > 70000) {
+    if (Date.now() - state.lastServerAt > 30000) {
       try { ws.close(); } catch { /* no-op */ }
       return;
     }
     if (!wsSend({ type: 'ping' })) {
       try { ws.close(); } catch { /* no-op */ }
     }
-  }, 20000);
+  }, 10000);
+}
+
+const REQUEST_TIMEOUT_MS = 15000;
+const MAX_REQUEST_RETRIES = 2;
+let requestWatchdogTimer = null;
+
+/**
+ * Keep an action alive across a transport swap (iOS can silently strand the
+ * previous socket while its readyState still reads OPEN). The same requestId
+ * and payload are replayed when the next connection is welcomed; the relay's
+ * browserAction cache and DSH prompt requestId make that idempotent.
+ */
+function registerPendingRequest(requestId, entry, payload) {
+  state.pendingRequests.set(requestId, { ...entry, payload, sentAt: Date.now(), retries: 0 });
+  ensureRequestWatchdog();
+}
+
+function ensureRequestWatchdog() {
+  if (requestWatchdogTimer) return;
+  requestWatchdogTimer = window.setInterval(() => {
+    if (state.pendingRequests.size === 0) {
+      window.clearInterval(requestWatchdogTimer);
+      requestWatchdogTimer = null;
+      return;
+    }
+    const now = Date.now();
+    let reconnect = false;
+    for (const [requestId, request] of [...state.pendingRequests.entries()]) {
+      if (!Number.isFinite(request.sentAt) || now - request.sentAt < REQUEST_TIMEOUT_MS) continue;
+      if (!request.payload || (request.retries || 0) >= MAX_REQUEST_RETRIES || state.locked) {
+        failPendingRequest(requestId, request.kind === 'send'
+          ? '发送确认超时，消息可能已经送达。请刷新页面确认，再决定是否重试。'
+          : '操作确认超时，请检查网络后重试。');
+        continue;
+      }
+      request.retries = (request.retries || 0) + 1;
+      request.sentAt = now;
+      reconnect = true;
+    }
+    if (reconnect && !state.locked) openSocket();
+  }, 1000);
+}
+
+function replayPendingRequests() {
+  if (state.locked || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+  const now = Date.now();
+  for (const request of state.pendingRequests.values()) {
+    if (!request.payload) continue;
+    if (wsSend(request.payload)) request.sentAt = now;
+  }
+}
+
+function failPendingRequest(requestId, message) {
+  const request = state.pendingRequests.get(requestId);
+  if (!request) return;
+  state.pendingRequests.delete(requestId);
+  if (request.kind === 'answer') {
+    const ui = state.pendingUi[request.pendingId];
+    if (ui) {
+      ui.submitting = false;
+      ui.choice = '';
+      ui.error = message;
+    }
+  } else if (request.kind === 'send') {
+    state.sending = false;
+    if (!state.locked) state.composerError = message;
+  } else if (request.kind === 'history') {
+    state.historyLoading = false;
+    state.historyError = message;
+  } else if (request.kind === 'queue-steer') {
+    state.queueBusyId = '';
+  }
+  renderPendingDock();
+  renderQueueDock();
+  renderHistoryBar();
+  renderAttachments();
+  syncComposerControls();
+  syncComposerNotice();
+  if (state.pendingRequests.size === 0 && requestWatchdogTimer) {
+    window.clearInterval(requestWatchdogTimer);
+    requestWatchdogTimer = null;
+  }
 }
 
 async function checkLinkStatus() {
@@ -1630,7 +1712,6 @@ function handleSocketClosed() {
   state.awaitingSync = true;
   if (state.everOpened) state.hadDisconnect = true;
   state.streaming = null;
-  failPendingRequests('连接中断，操作未完成。请等待重连后重试。');
   renderStreaming();
   updateConnectivityUI();
   checkLinkStatus().then((result) => {
@@ -1709,6 +1790,7 @@ function handleWelcome(message) {
     renderStreaming();
   }
   updateConnectivityUI();
+  replayPendingRequests();
 }
 
 function handlePresence(message) {
@@ -1835,7 +1917,7 @@ function loadOlderMessages() {
   }
   state.historyLoading = true;
   state.historyError = '';
-  state.pendingRequests.set(requestId, { kind: 'history', requestId, beforeSeq });
+  registerPendingRequest(requestId, { kind: 'history', requestId, beforeSeq }, payload);
   renderHistoryBar();
 }
 
@@ -2049,9 +2131,10 @@ function sendApproval(pid, outcome) {
   ui.submitting = true;
   ui.choice = outcome;
   ui.error = '';
-  state.pendingRequests.set(requestId, { kind: 'answer', pendingId: pid, answerKind: 'approval' });
+  const message = { type: 'answer', requestId, pendingId: pid, payload: { outcome } };
+  registerPendingRequest(requestId, { kind: 'answer', pendingId: pid, answerKind: 'approval' }, message);
   renderPendingDock();
-  const sent = wsSend({ type: 'answer', requestId, pendingId: pid, payload: { outcome } });
+  const sent = wsSend(message);
   if (!sent) {
     state.pendingRequests.delete(requestId);
     ui.submitting = false;
@@ -2108,9 +2191,10 @@ function submitQuestion(pid) {
   const requestId = makeRequestId('question');
   ui.submitting = true;
   ui.error = '';
-  state.pendingRequests.set(requestId, { kind: 'answer', pendingId: pid, answerKind: 'question' });
+  const message = { type: 'answer', requestId, pendingId: pid, payload: { answers } };
+  registerPendingRequest(requestId, { kind: 'answer', pendingId: pid, answerKind: 'question' }, message);
   renderPendingDock();
-  const sent = wsSend({ type: 'answer', requestId, pendingId: pid, payload: { answers } });
+  const sent = wsSend(message);
   if (!sent) {
     state.pendingRequests.delete(requestId);
     ui.submitting = false;
@@ -2506,8 +2590,9 @@ async function sendCurrentMessage() {
   }
   const requestId = makeRequestId('send');
   const mode = state.running && state.sendMode === 'steer' ? 'steer' : 'queue';
-  state.pendingRequests.set(requestId, { kind: 'send', requestId, mode });
-  const sent = wsSend({ type: 'send', requestId, text: state.composerText, uploadIds, mode });
+  const message = { type: 'send', requestId, text: state.composerText, uploadIds, mode };
+  registerPendingRequest(requestId, { kind: 'send', requestId, mode }, message);
+  const sent = wsSend(message);
   if (!sent) {
     state.pendingRequests.delete(requestId);
     state.sending = false;
@@ -2533,9 +2618,10 @@ function steerQueueItem(itemId) {
   }
   const requestId = makeRequestId('steer');
   state.queueBusyId = id;
-  state.pendingRequests.set(requestId, { kind: 'queue-steer', itemId: id });
+  const message = { type: 'queue.steer', requestId, itemId: id };
+  registerPendingRequest(requestId, { kind: 'queue-steer', itemId: id }, message);
   renderQueueDock();
-  if (!wsSend({ type: 'queue.steer', requestId, itemId: id })) {
+  if (!wsSend(message)) {
     state.pendingRequests.delete(requestId);
     state.queueBusyId = '';
     renderQueueDock();

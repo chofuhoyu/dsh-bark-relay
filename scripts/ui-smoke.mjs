@@ -78,6 +78,10 @@ const fakeSocket = `(() => {
     send(raw) {
       const message = JSON.parse(raw);
       (window.__sent ||= []).push(message);
+      if (message.type === 'send' && window.__dropSendResult) {
+        window.__dropSendResult = false;
+        return;
+      }
       if (message.type === 'send' || message.type === 'queue.steer') {
         window.setTimeout(() => this.emit({ type: 'action_result', requestId: message.requestId, ok: true, result: { accepted: true } }), 8);
       }
@@ -373,6 +377,37 @@ try {
   assert.equal(await evaluate(`window.__streamRow === document.querySelector('.msg-row.is-streaming')`), true)
   assert.match(await evaluate(`document.querySelector('.streaming-body').textContent`), /第二段/)
   await screenshot('desktop-streaming.png')
+
+  // A response can be lost when iOS swaps the browser socket on foreground.
+  // The pending send must be replayed on the new socket with the same request
+  // id, then clear the composer from the cached/idempotent result.
+  await evaluate(`(() => {
+    window.__dropSendResult = true;
+    window.__socketCountBeforeDrop = window.__sockets.length;
+    const input = document.querySelector('#messageInput');
+    input.value = '断线后自动确认'; input.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('#composerForm').requestSubmit();
+  })()`)
+  await sleep(40)
+  assert.equal(await evaluate(`document.querySelector('#sendBtn').disabled`), true, 'send spinner did not start')
+  assert.match(await evaluate(`document.querySelector('#sendBtn').textContent.replace(/\\s+/g, ' ').trim()`), /发送中/)
+  const firstDroppedSend = await evaluate(`window.__sent.filter(item => item.type === 'send' && item.text === '断线后自动确认').at(-1)`)
+  assert.ok(firstDroppedSend.requestId)
+  await evaluate(`document.dispatchEvent(new Event('visibilitychange'))`)
+  await sleep(100)
+  const replay = await evaluate(`({
+    sockets: window.__sockets.length,
+    sends: window.__sent.filter(item => item.type === 'send' && item.text === '断线后自动确认'),
+    input: document.querySelector('#messageInput').value,
+    inputDisabled: document.querySelector('#messageInput').disabled,
+    label: document.querySelector('#sendBtn').textContent.replace(/\\s+/g, ' ').trim()
+  })`)
+  assert.equal(replay.sockets, await evaluate(`window.__socketCountBeforeDrop + 1`), 'foreground did not replace the socket')
+  assert.equal(replay.sends.length, 2, 'pending send was not replayed exactly once')
+  assert.equal(replay.sends[1].requestId, firstDroppedSend.requestId, 'replay changed the idempotency id')
+  assert.equal(replay.input, '')
+  assert.equal(replay.inputDisabled, false, 'composer stayed locked after replay result')
+  assert.doesNotMatch(replay.label, /发送中/)
 
   // Attachments upload as soon as they are picked; sending waits for that
   // upload and never initializes a second one.
