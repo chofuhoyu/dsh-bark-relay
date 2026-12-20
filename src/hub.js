@@ -208,8 +208,21 @@ export class RelayHub {
     const instance = this.store.getInstance(instanceId)
     if (!instance) throw Object.assign(new Error('实例不存在'), { code: 'not_found' })
     if (!this.instanceOnline(instanceId)) throw Object.assign(new Error('DSH 实例当前离线'), { code: 'offline' })
-    const raw = await this.sendRequest(instanceId, 'catalog.list', {}, { timeoutMs: 30_000 })
+    let raw
+    try {
+      raw = await this.sendRequest(instanceId, 'catalog.list', {}, { timeoutMs: 30_000 })
+    } catch (error) {
+      if (error?.code === 'unknown_method') throw this.outdatedPluginError(instance)
+      throw error
+    }
     return { instanceId, label: instance.label, ...normalizeRemoteCatalog(raw) }
+  }
+
+  outdatedPluginError(instance) {
+    const version = instance.plugin_version ? `当前 ${instance.plugin_version}，` : ''
+    return Object.assign(new Error(
+      `DSH 实例「${instance.label}」的 dsh-bark 插件不支持这个操作（${version}需要 0.6.3 或更高版本）。请在 DSH 中更新 dsh-bark 插件后重试。`,
+    ), { code: 'plugin_outdated' })
   }
 
   async remoteSessionLink(instanceId, sessionId, title = '') {
@@ -234,7 +247,13 @@ export class RelayHub {
     if (!instance) throw Object.assign(new Error('实例不存在'), { code: 'not_found' })
     if (!workspaceId) throw Object.assign(new Error('请选择工作区'), { code: 'bad_request' })
     if (!this.instanceOnline(instanceId)) throw Object.assign(new Error('DSH 实例当前离线'), { code: 'offline' })
-    const created = await this.sendRequest(instanceId, 'session.create', { workspaceId }, { timeoutMs: 60_000 })
+    let created
+    try {
+      created = await this.sendRequest(instanceId, 'session.create', { workspaceId }, { timeoutMs: 60_000 })
+    } catch (error) {
+      if (error?.code === 'unknown_method') throw this.outdatedPluginError(instance)
+      throw error
+    }
     const sessionId = String(created?.sessionId ?? '')
     if (!sessionId) throw Object.assign(new Error('DSH 没有返回新会话的 ID'), { code: 'bad_response' })
     this.store.audit('session.created', {
