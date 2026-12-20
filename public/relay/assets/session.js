@@ -1522,13 +1522,15 @@ function renderApprovalCard(pending) {
     <div class="pending-subhead"><span>请求执行</span><span class="pending-tool-name">${icon('terminal', 12)}<span>${esc(toolName)}</span></span></div>
     ${reason ? `<p class="pending-reason">${esc(reason)}</p>` : ''}
     ${contextHtml}
-    <div class="pending-actions">
-      <button type="button" class="approval-btn approval-allow" data-action="approval-respond" data-pending-id="${esc(pid)}" data-outcome="allowed-once" ${disabledAttr} aria-label="允许一次">${allowContent}</button>
-      <button type="button" class="approval-btn approval-reject" data-action="approval-respond" data-pending-id="${esc(pid)}" data-outcome="rejected" ${disabledAttr} aria-label="拒绝">${rejectContent}</button>
-      <span class="pending-hint">${esc(hint)}</span>
+    <div class="pending-dock">
+      <div class="pending-actions">
+        <button type="button" class="approval-btn approval-allow" data-action="approval-respond" data-pending-id="${esc(pid)}" data-outcome="allowed-once" ${disabledAttr} aria-label="允许一次">${allowContent}</button>
+        <button type="button" class="approval-btn approval-reject" data-action="approval-respond" data-pending-id="${esc(pid)}" data-outcome="rejected" ${disabledAttr} aria-label="拒绝">${rejectContent}</button>
+        <span class="pending-hint">${esc(hint)}</span>
+      </div>
+      ${done ? `<div class="pending-submitted">${icon('checkCircle', 15)}<span>已提交，等待会话同步…</span></div>` : ''}
+      <p class="pending-error" data-pending-error role="alert">${ui.error ? `${icon('alert', 14)}<span>${esc(ui.error)}</span>` : ''}</p>
     </div>
-    ${done ? `<div class="pending-submitted">${icon('checkCircle', 15)}<span>已提交，等待会话同步…</span></div>` : ''}
-    <p class="pending-error" data-pending-error role="alert">${ui.error ? `${icon('alert', 14)}<span>${esc(ui.error)}</span>` : ''}</p>
   </section>`;
 }
 
@@ -1597,13 +1599,15 @@ function renderQuestionCard(pending, pIndex) {
       <span class="pending-tag">${icon('message', 12)}<span>需回复</span></span>
     </div>
     <div class="question-list">${blocks}</div>
-    ${done
-      ? `<div class="pending-submitted">${icon('checkCircle', 15)}<span>回答已提交，等待会话同步…</span></div>`
-      : `<div class="question-foot">
-          <span class="question-progress ${progress.ready ? 'is-ready' : ''}" data-question-progress>${icon(progress.ready ? 'checkCircle' : 'info', 14)}<span>${esc(progressText)}</span></span>
-          <button type="button" class="submit-answer-btn" data-action="submit-question" data-pending-id="${esc(pid)}" ${submitDisabled}>${submitContent}</button>
-        </div>`}
-    <p class="pending-error" data-pending-error role="alert">${ui.error ? `${icon('alert', 14)}<span>${esc(ui.error)}</span>` : ''}</p>
+    <div class="pending-dock">
+      ${done
+        ? `<div class="pending-submitted">${icon('checkCircle', 15)}<span>回答已提交，等待会话同步…</span></div>`
+        : `<div class="question-foot">
+            <span class="question-progress ${progress.ready ? 'is-ready' : ''}" data-question-progress>${icon(progress.ready ? 'checkCircle' : 'info', 14)}<span>${esc(progressText)}</span></span>
+            <button type="button" class="submit-answer-btn" data-action="submit-question" data-pending-id="${esc(pid)}" ${submitDisabled}>${submitContent}</button>
+          </div>`}
+      <p class="pending-error" data-pending-error role="alert">${ui.error ? `${icon('alert', 14)}<span>${esc(ui.error)}</span>` : ''}</p>
+    </div>
   </section>`;
 }
 
@@ -2250,8 +2254,15 @@ function syncComposerNotice() {
     if (disconnecting) notice = { tone: 'error', text: '连接中断，正在重连… 已输入的草稿会保留。' };
     else if (syncing) notice = { tone: 'info', text: '连接已恢复，正在同步会话…' };
     else if (state.wsState === 'open' && !state.awaitingSync && state.online === false) notice = { tone: '', text: 'DSH 当前离线，暂时无法发送或处理请求；草稿会保留。' };
-    else if (state.pending.length > 0) notice = { tone: '', text: '会话已被阻塞：发送与添加附件已暂停；仍可先写下草稿，点按过程延伸卡查看详情。' };
-    else if (state.composerError) notice = { tone: 'error', text: state.composerError, dismiss: true };
+    else if (state.pending.length > 0) {
+      notice = {
+        tone: '',
+        text: '会话已被阻塞：发送与添加附件已暂停，仍可先写下草稿。',
+        action: 'open-blocker',
+        pendingId: String(state.pending[0]?.id ?? ''),
+        actionLabel: state.pending.length > 1 ? `查看 ${state.pending.length} 个请求` : '查看请求',
+      };
+    } else if (state.composerError) notice = { tone: 'error', text: state.composerError, dismiss: true };
   }
   if (!notice) {
     if (el._noticeKey !== '') {
@@ -2262,13 +2273,16 @@ function syncComposerNotice() {
     }
     return;
   }
-  const noticeKey = `${notice.tone}|${notice.text}|${notice.dismiss ? '1' : '0'}`;
+  const noticeKey = `${notice.tone}|${notice.text}|${notice.dismiss ? '1' : '0'}|${notice.action ?? ''}|${notice.pendingId ?? ''}|${notice.actionLabel ?? ''}`;
   if (el._noticeKey === noticeKey) return;
   el._noticeKey = noticeKey;
   el.hidden = false;
   el.className = `composer-notice${notice.tone ? ` is-${notice.tone}` : ''}`;
   const iconName = notice.tone === 'error' ? 'alert' : notice.tone === 'info' ? 'info' : 'alert';
-  el.innerHTML = `${icon(iconName, 15)}<span>${esc(notice.text)}</span>${notice.dismiss ? `<button type="button" class="notice-close" data-action="dismiss-composer-error" aria-label="关闭提示" title="关闭提示">${icon('x', 13)}</button>` : ''}`;
+  const actionHtml = notice.action === 'open-blocker'
+    ? `<button type="button" class="notice-action" data-action="open-blocker" data-pending-id="${esc(notice.pendingId ?? '')}">${esc(notice.actionLabel ?? '查看请求')}</button>`
+    : '';
+  el.innerHTML = `${icon(iconName, 15)}<span>${esc(notice.text)}</span>${actionHtml}${notice.dismiss ? `<button type="button" class="notice-close" data-action="dismiss-composer-error" aria-label="关闭提示" title="关闭提示">${icon('x', 13)}</button>` : ''}`;
 }
 
 function updateConnectivityUI() {

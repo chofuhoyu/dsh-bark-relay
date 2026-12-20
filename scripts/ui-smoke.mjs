@@ -414,6 +414,29 @@ try {
   assert.match(blockerClosed.notice, /会话已被阻塞.*仍可先写下草稿/)
   await screenshot('desktop-blocker-conversation.png')
 
+  // The composer notice is always in view and reopens the blocked detail
+  // without scrolling the thread back to the process summary.
+  const blockerNoticeAction = await evaluate(`(() => {
+    const button = document.querySelector('#composerNotice .notice-action');
+    const rect = button?.getBoundingClientRect();
+    return {
+      exists: Boolean(button), label: button?.textContent.replace(/\\s+/g, ' ').trim() || '',
+      action: button?.dataset.action || '', pendingId: button?.dataset.pendingId || '',
+      visible: Boolean(rect && rect.width > 0 && rect.top >= 0 && rect.bottom <= innerHeight),
+    };
+  })()`)
+  assert.equal(blockerNoticeAction.exists, true)
+  assert.equal(blockerNoticeAction.action, 'open-blocker')
+  assert.equal(blockerNoticeAction.pendingId, 'approval-ui-1')
+  assert.equal(blockerNoticeAction.label, '查看请求')
+  assert.equal(blockerNoticeAction.visible, true)
+  await evaluate(`document.querySelector('#composerNotice .notice-action').click()`)
+  await sleep(60)
+  assert.equal(await evaluate(`document.querySelector('#blockerLayer').hidden`), false)
+  await evaluate(`document.querySelector('.blocker-close').click()`)
+  await sleep(60)
+  assert.equal(await evaluate(`document.querySelector('#blockerLayer').hidden`), true)
+
   await evaluate(`(() => { const input = document.querySelector('#messageInput'); input.value = '关闭后仍可继续输入文字'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`)
   const blockedDraft = await evaluate(`(() => {
     const input = document.querySelector('#messageInput');
@@ -489,6 +512,100 @@ try {
   assert.equal(mobileBlockerAfterClose.summaryVisible, true)
   assert.ok(mobileBlockerAfterClose.documentWidth <= mobileBlockerAfterClose.width)
   await screenshot('mobile-blocker-summary.png')
+
+  // A long bash invocation must not push the approval decision below the
+  // fold: the pending dock stays pinned while the tool context scrolls.
+  const longBashCommand = Array.from({ length: 60 }, (_, index) => `--flag-${index}=${'x'.repeat(24)}`).join(' ')
+  await evaluate(`(() => {
+    const tool = window.__fixture.messages.find((message) => message.id === 't5');
+    window.__savedToolArguments = tool.arguments;
+    window.__savedPending = JSON.parse(JSON.stringify(window.__fixture.pending));
+    tool.arguments = JSON.stringify({ command: ${JSON.stringify(longBashCommand)} });
+    window.__fixture.pending = [{ ...window.__fixture.pending[0], id: 'approval-ui-long' }];
+    window.__sockets[0].emit({ type: 'view', view: JSON.parse(JSON.stringify(window.__fixture)) });
+  })()`)
+  await sleep(350)
+  const mobileLongApproval = await evaluate(`(() => {
+    const body = document.querySelector('#blockerDialogBody');
+    const dock = body.querySelector('.pending-dock');
+    const measure = () => {
+      const allow = body.querySelector('.approval-allow').getBoundingClientRect();
+      const reject = body.querySelector('.approval-reject').getBoundingClientRect();
+      const dockRect = dock.getBoundingClientRect();
+      return { scrollTop: body.scrollTop, allowTop: allow.top, allowBottom: allow.bottom,
+        rejectTop: reject.top, rejectBottom: reject.bottom, dockTop: dockRect.top, dockBottom: dockRect.bottom };
+    };
+    const phases = [measure()];
+    body.scrollTop = Math.floor((body.scrollHeight - body.clientHeight) / 2);
+    phases.push(measure());
+    body.scrollTop = body.scrollHeight;
+    phases.push(measure());
+    body.scrollTop = 0;
+    phases.push(measure());
+    return { position: getComputedStyle(dock).position, viewport: innerHeight,
+      clientHeight: body.clientHeight, scrollHeight: body.scrollHeight,
+      scrollWidth: body.scrollWidth, clientWidth: body.clientWidth, phases };
+  })()`)
+  assert.equal(mobileLongApproval.position, 'sticky')
+  assert.ok(mobileLongApproval.scrollHeight > mobileLongApproval.clientHeight + 1, 'the long bash context should scroll')
+  assert.ok(mobileLongApproval.scrollWidth <= mobileLongApproval.clientWidth + 1)
+  for (const phase of mobileLongApproval.phases) {
+    assert.ok(phase.allowTop >= 0 && phase.allowBottom <= mobileLongApproval.viewport, JSON.stringify(phase))
+    assert.ok(phase.rejectTop >= 0 && phase.rejectBottom <= mobileLongApproval.viewport, JSON.stringify(phase))
+    assert.ok(phase.dockTop >= 0 && phase.dockBottom <= mobileLongApproval.viewport, JSON.stringify(phase))
+  }
+  await screenshot('mobile-blocker-long-approval.png')
+
+  // The same dock keeps the question progress and submit control in reach
+  // when several long questions overflow the detail.
+  const longQuestions = Array.from({ length: 4 }, (_, index) => ({
+    id: `long-q${index}`,
+    header: `范围 ${index + 1}`,
+    question: `第 ${index + 1} 个问题：请选择这次要处理的范围。`,
+    detail: '较长的说明文字。'.repeat(6),
+    options: [
+      { label: `选项 A：${'很长的选项说明'.repeat(2)}`, description: '选项解释。'.repeat(4) },
+      { label: '选项 B' },
+    ],
+  }))
+  await evaluate(`(() => {
+    window.__fixture.pending = [{ id: 'question-ui-long', kind: 'question', callId: 'c1', createdAt: Date.now(), questions: ${JSON.stringify(longQuestions)} }];
+    window.__sockets[0].emit({ type: 'view', view: JSON.parse(JSON.stringify(window.__fixture)) });
+  })()`)
+  await sleep(250)
+  const mobileLongQuestion = await evaluate(`(() => {
+    const body = document.querySelector('#blockerDialogBody');
+    const dock = body.querySelector('.pending-dock');
+    const measure = () => {
+      const submit = body.querySelector('[data-action="submit-question"]').getBoundingClientRect();
+      const progress = body.querySelector('[data-question-progress]').getBoundingClientRect();
+      return { scrollTop: body.scrollTop, submitTop: submit.top, submitBottom: submit.bottom,
+        progressTop: progress.top, progressBottom: progress.bottom };
+    };
+    body.scrollTop = 0;
+    const top = measure();
+    body.scrollTop = body.scrollHeight;
+    const bottom = measure();
+    return { position: getComputedStyle(dock).position, viewport: innerHeight,
+      clientHeight: body.clientHeight, scrollHeight: body.scrollHeight, top, bottom };
+  })()`)
+  assert.equal(mobileLongQuestion.position, 'sticky')
+  assert.ok(mobileLongQuestion.scrollHeight > mobileLongQuestion.clientHeight + 1, 'the long question list should scroll')
+  for (const phase of [mobileLongQuestion.top, mobileLongQuestion.bottom]) {
+    assert.ok(phase.submitTop >= 0 && phase.submitBottom <= mobileLongQuestion.viewport, JSON.stringify(phase))
+    assert.ok(phase.progressTop >= 0 && phase.progressBottom <= mobileLongQuestion.viewport, JSON.stringify(phase))
+  }
+  await screenshot('mobile-blocker-long-question.png')
+  await evaluate(`(() => {
+    const tool = window.__fixture.messages.find((message) => message.id === 't5');
+    tool.arguments = window.__savedToolArguments;
+    window.__fixture.pending = window.__savedPending;
+    window.__sockets[0].emit({ type: 'view', view: JSON.parse(JSON.stringify(window.__fixture)) });
+  })()`)
+  await sleep(80)
+  await evaluate(`document.querySelector('.blocker-close').click()`)
+  await sleep(80)
+  assert.equal(await evaluate(`document.querySelector('#blockerLayer').hidden`), true)
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
   await sleep(100)
 
