@@ -1,5 +1,5 @@
 import http from 'node:http'
-import { createReadStream, existsSync, statSync } from 'node:fs'
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -14,7 +14,7 @@ import { DISPLAY_MODES, RelayHub } from './hub.js'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 const DEFAULT_PUBLIC_DIR = resolve(__dirname, '..', 'public')
-const VERSION = '0.1.0'
+const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 const ACCOUNT_COOKIE = 'dsh_relay_session'
 const ACCOUNT_USERNAME = 'chofu'
 const ACCOUNT_IDLE_MS = 30 * 24 * 60 * 60 * 1000
