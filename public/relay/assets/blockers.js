@@ -63,7 +63,7 @@ function blockerItem(pending, anchor) {
     kind: 'blocker',
     id: `blocker:${idOf(pending.id)}`,
     pending,
-    anchorId: anchor?.id ?? null,
+    anchorId: anchor?.id ?? anchor?.message?.id ?? null,
     anchorKind: anchor?.kind ?? null,
   }
 }

@@ -424,6 +424,29 @@ try {
   assert.equal(blockedDraft.sendDisabled, true)
   await evaluate(`(() => { const input = document.querySelector('#messageInput'); input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); input.blur(); })()`)
 
+  // Switching the process display level keeps the blocker attached to the
+  // step that raised it: the matching tool row in standard, the process card
+  // in compact again.
+  await evaluate(`(() => { window.__displayMode = 'standard'; window.__sockets[0].emit({ type: 'settings', settings: { displayMode: 'standard' } }) })()`)
+  await sleep(30)
+  const standardBlocker = await evaluate(`(() => {
+    const row = document.querySelector('#messageList .msg-row.is-blocker');
+    return { previous: row?.previousElementSibling?.dataset.messageId || '', anchor: row?.dataset.anchorId || '', anchorKind: row?.dataset.anchorKind || '',
+      items: [...document.querySelectorAll('#messageList > *')].map((item) => item.dataset.messageId || item.className).slice(-10) };
+  })()`)
+  assert.equal(standardBlocker.previous, 't5', JSON.stringify(standardBlocker))
+  assert.equal(standardBlocker.anchor, 't5')
+  assert.equal(standardBlocker.anchorKind, 'message')
+  await evaluate(`(() => { window.__displayMode = 'compact'; window.__sockets[0].emit({ type: 'settings', settings: { displayMode: 'compact' } }) })()`)
+  await sleep(30)
+  const compactBlockerAgain = await evaluate(`(() => {
+    const row = document.querySelector('#messageList .msg-row.is-blocker');
+    return { previous: row?.previousElementSibling?.dataset.messageId || '', anchor: row?.dataset.anchorId || '', anchorKind: row?.dataset.anchorKind || '' };
+  })()`)
+  assert.equal(compactBlockerAgain.previous, 'process:m1')
+  assert.equal(compactBlockerAgain.anchor, 'process:m1')
+  assert.equal(compactBlockerAgain.anchorKind, 'process')
+
   // The phone layout gets the same full-viewport detail, with the summary
   // still reachable after closing and no horizontal overflow inside the dialog.
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true })

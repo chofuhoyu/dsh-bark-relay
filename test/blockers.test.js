@@ -53,13 +53,15 @@ test('a request without a call id anchors to the newest matching tool', () => {
 })
 
 test('linear transcripts place the blocker after the matching tool row', () => {
-  const toolRow = { kind: 'message', id: 't1', message: firstTool }
-  const replyRow = { kind: 'message', id: 'm2', message: messages[2] }
+  const toolRow = { kind: 'message', message: firstTool }
+  const replyRow = { kind: 'message', message: messages[2] }
   const items = [toolRow, replyRow]
   const pending = { id: 'approval-1', kind: 'approval', callId: 'call-1' }
   const enriched = appendPendingBlockers(items, [pending], messages)
 
-  assert.deepEqual(enriched.map((item) => item.id), ['t1', 'blocker:approval-1', 'm2'])
+  assert.equal(enriched[0], toolRow)
+  assert.equal(enriched[1].id, 'blocker:approval-1')
+  assert.equal(enriched[2], replyRow)
   assert.equal(enriched[1].anchorId, 't1')
   assert.equal(enriched[1].anchorKind, 'message')
 })
