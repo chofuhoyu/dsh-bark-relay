@@ -100,6 +100,14 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   const setup = await res.json()
   assert.ok(setup.csrf)
   assert.equal(setup.passkeyCount, 1)
+  assert.equal(setup.username, 'chofu')
+  assert.equal(setup.role, 'admin')
+  const cookieHeader = String(res.headers.get('set-cookie') ?? '')
+  assert.match(cookieHeader, /^dsh_relay_session=/)
+  assert.match(cookieHeader, /Path=\//)
+  assert.match(cookieHeader, /HttpOnly/)
+  assert.match(cookieHeader, /SameSite=Lax/)
+  assert.equal(app.store.getAccount('chofu')?.role, 'admin')
   assert.equal(app.store.getMeta('bootstrap_code'), undefined)
   const adminHeaders = { cookie: adminCookie, 'x-csrf-token': setup.csrf }
   const adminGet = async (path) => {
@@ -113,10 +121,16 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
     assert.equal(response.status, 200, `${path}: ${JSON.stringify(parsed)}`)
     return parsed
   }
+  const sessionApi = (path, options = {}) => api(path, {
+    ...options, headers: { cookie: adminCookie, ...(options.headers || {}) },
+  })
+  const sessionPost = (path, body = {}) => jsonPost(path, body, { cookie: adminCookie })
 
   let me = await adminGet('/admin/api/me')
   assert.equal(me.authenticated, true)
   assert.equal(me.passkeyCount, 1)
+  assert.equal(me.username, 'chofu')
+  assert.equal(me.role, 'admin')
   assert.equal('totpEnabled' in me, false)
   await assert.rejects(() => fetch(`${base}/admin/api/keys`, { method: 'POST', headers: { cookie: adminCookie, 'content-type': 'application/json' }, body: '{}' }).then(r => { if (!r.ok) throw new Error('csrf'); return r }))
 
@@ -126,8 +140,13 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
     assert.equal(response.status, 404, `${removed} should be gone`)
   }
 
+  // The shared account name is required for login.
+  res = await jsonPost('/admin/api/login/passkey/options', { username: 'someone-else' })
+  assert.equal(res.status, 401)
+  assert.equal((await res.json()).code, 'invalid-credentials')
+
   // A passkey login challenge is single-use, and the passkey counter advances.
-  res = await jsonPost('/admin/api/login/passkey/options', {})
+  res = await jsonPost('/admin/api/login/passkey/options', { username: 'chofu' })
   assert.equal(res.status, 200)
   const loginChallenge = await res.json()
   const loginAssertion = await authenticator.get(loginChallenge.options)
@@ -141,7 +160,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(res.status, 400, 'a login challenge cannot be replayed')
 
   // An unknown credential is rejected with a fresh challenge.
-  res = await jsonPost('/admin/api/login/passkey/options', {})
+  res = await jsonPost('/admin/api/login/passkey/options', { username: 'chofu' })
   const unknownChallenge = await res.json()
   const stranger = new VirtualAuthenticator({ rpID: '127.0.0.1', origin: base })
   res = await jsonPost('/admin/api/login/passkey/verify', {
@@ -168,7 +187,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   passkeys = await adminGet('/admin/api/passkeys')
   assert.ok(passkeys.passkeys.some(item => item.name === '备用通行密钥'))
 
-  res = await jsonPost('/admin/api/login/passkey/options', {})
+  res = await jsonPost('/admin/api/login/passkey/options', { username: 'chofu' })
   const secondLoginChallenge = await res.json()
   res = await jsonPost('/admin/api/login/passkey/verify', {
     flowId: secondLoginChallenge.flowId, response: await secondAuthenticator.get(secondLoginChallenge.options),
@@ -308,6 +327,24 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   const link = await plugin.request('link.ensure', { sessionId: 'session-demo', title: '测试会话' })
   assert.match(link.url, new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/relay/[A-Za-z0-9_-]+$`))
   const token = link.token
+  res = await api(`/relay/${token}/meta`)
+  assert.equal(res.status, 401, 'session metadata requires a logged-in account')
+  res = await api(`/relay/${token}`, { redirect: 'manual' })
+  assert.equal(res.status, 302)
+  assert.match(res.headers.get('location') ?? '', /^\/\?next=%2Frelay%2F/)
+  await new Promise((resolve, reject) => {
+    const unauthorized = new WebSocket(`ws://127.0.0.1:${port}/relay/${token}/ws`)
+    unauthorized.once('open', () => reject(new Error('unauthenticated session socket opened')))
+    unauthorized.once('unexpected-response', (_request, response) => {
+      assert.equal(response.statusCode, 401)
+      response.resume()
+      resolve()
+    })
+    unauthorized.once('error', () => resolve())
+  })
+  response = await sessionApi(`/relay/${token}`)
+  assert.equal(response.status, 200)
+  assert.match(await response.text(), /id="sessionApp"/)
   const normalized = await adminGet('/admin/api/links')
 
   // The passkey-protected remote controls list workspaces and sessions and can create a blank session.
@@ -332,10 +369,10 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.ok(pluginCalls.some(call => call.method === 'session.create' && call.params.workspaceId === 'ws-main'))
   assert.ok(app.store.listAudit({ type: 'session.created', limit: 10 }).some(event => event.sessionId === 'session-created'))
   // The new session link exists before any notification; opening it attaches through the same plugin.
-  response = await api(`/relay/${createdRemote.token}/meta`)
+  response = await sessionApi(`/relay/${createdRemote.token}/meta`)
   assert.equal(response.status, 200)
 
-  const browser = connectRaw(`ws://127.0.0.1:${port}/relay/${token}/ws`)
+  const browser = connectRaw(`ws://127.0.0.1:${port}/relay/${token}/ws`, { headers: { cookie: adminCookie } })
   t.after(() => { try { browser.ws.close() } catch {} })
   const welcome = await browser.next()
   assert.equal(welcome.type, 'welcome')
@@ -350,12 +387,12 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   await waitFor(() => pluginCalls.some(call => call.method === 'session.attach'), 'session.attach')
 
   // The work-steps display level is global and persisted in the relay.
-  response = await jsonPost(`/relay/${token}/preferences`, { displayMode: 'verbose' })
+  response = await sessionPost(`/relay/${token}/preferences`, { displayMode: 'verbose' })
   assert.equal(response.status, 200)
   assert.equal((await response.json()).displayMode, 'verbose')
   assert.deepEqual(await browser.next(), { type: 'settings', settings: { displayMode: 'verbose' } })
   assert.equal((await adminGet('/admin/api/settings')).settings.transcript_view, 'verbose')
-  response = await jsonPost(`/relay/${token}/preferences`, { displayMode: 'nope' })
+  response = await sessionPost(`/relay/${token}/preferences`, { displayMode: 'nope' })
   assert.equal(response.status, 422)
 
   // Answer submission is scoped to the browser's link/session.
@@ -411,12 +448,12 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(pluginCalls.filter(call => call.method === 'session.queue.steer').length, 1)
 
   // Upload via raw chunks and send with the returned backend upload ID.
-  response = await jsonPost(`/relay/${token}/uploads/init`, { name: 'note.txt', size: 5, kind: 'file', mediaType: 'text/plain' })
+  response = await sessionPost(`/relay/${token}/uploads/init`, { name: 'note.txt', size: 5, kind: 'file', mediaType: 'text/plain' })
   assert.equal(response.status, 200)
   const uploadInit = await response.json()
-  response = await api(`/relay/${token}/uploads/${uploadInit.id}?offset=0`, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: Buffer.from('hello') })
+  response = await sessionApi(`/relay/${token}/uploads/${uploadInit.id}?offset=0`, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: Buffer.from('hello') })
   assert.equal(response.status, 200)
-  response = await jsonPost(`/relay/${token}/uploads/${uploadInit.id}/finish`, {})
+  response = await sessionPost(`/relay/${token}/uploads/${uploadInit.id}/finish`, {})
   assert.equal(response.status, 200)
   assert.equal((await response.json()).id, uploadInit.id)
   browser.send({ type: 'send', requestId: 'req-message-2', text: '', uploadIds: [uploadInit.id] })
@@ -427,13 +464,13 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(attachmentMessage.params.attachments[0].receiptId, 'receipt-1')
 
   // Download is also scoped through the session link.
-  response = await api(`/relay/${token}/attachments/${encodeURIComponent('sha256:demo')}?kind=file`)
+  response = await sessionApi(`/relay/${token}/attachments/${encodeURIComponent('sha256:demo')}?kind=file`)
   assert.equal(response.status, 200)
   assert.equal(await response.text(), 'hello')
   assert.match(response.headers.get('content-disposition') ?? '', /attachment/)
 
   // Live view notifications are broadcast to all browsers on the link.
-  const browser2 = connectRaw(`ws://127.0.0.1:${port}/relay/${token}/ws`)
+  const browser2 = connectRaw(`ws://127.0.0.1:${port}/relay/${token}/ws`, { headers: { cookie: adminCookie } })
   t.after(() => { try { browser2.ws.close() } catch {} })
   await browser2.next()
   let secondInitial = await browser2.next()
@@ -467,9 +504,9 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.notEqual(rotated.token, token)
   assert.equal(rotated.generation, 2)
   await waitFor(() => browser.ws.readyState === WebSocket.CLOSED, 'old browser socket closed')
-  response = await api(`/relay/${token}/meta`)
+  response = await sessionApi(`/relay/${token}/meta`)
   assert.equal(response.status, 410)
-  response = await api(`/relay/${rotated.token}/meta`)
+  response = await sessionApi(`/relay/${rotated.token}/meta`)
   assert.equal(response.status, 200)
   assert.ok(firstCount >= 1)
 
@@ -479,7 +516,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.notEqual(reset.url, rotated.url)
   const disabled = await adminPost('/admin/api/links/disable', { token: reset.link.token })
   assert.equal(disabled.ok, true)
-  response = await api(`/relay/${reset.link.token}/meta`)
+  response = await sessionApi(`/relay/${reset.link.token}/meta`)
   assert.equal(response.status, 410)
 
   await adminPost('/admin/api/instances/rename', { id: enrolled.instanceId, label: 'Renamed workstation' })
