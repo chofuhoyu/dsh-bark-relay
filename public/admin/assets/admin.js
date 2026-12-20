@@ -7,8 +7,10 @@ const VIEW_META = {
   instances: { title: 'DSH 实例', kicker: 'INSTANCES', desc: '查看每个接入中继的 DSH 实例、插件版本与实时连接状态。重命名仅影响控制台显示。' },
   keys: { title: '连接密钥', kicker: 'ENROLLMENT KEYS', desc: '生成一次性连接密钥，让新的 DSH 实例安全接入中继。密钥明文只在创建时显示一次。' },
   links: { title: '会话链接', kicker: 'SESSION LINKS', desc: '管理发送到 Bark 通知中的会话入口。令牌等同访问凭证，默认脱敏显示；可随时重置或停用。' },
+  remote: { title: '远程会话', kicker: 'REMOTE DSH', desc: '选择在线 DSH 实例的工作区与已有会话，或在一个工作区创建全新的会话。新建会话不会携带当前上下文。' },
+  storage: { title: '实例存储', kicker: 'SESSION STORAGE', desc: '查看中继为每个 DSH 实例保存的会话快照与占用空间，并清理单个会话、单个实例或全部缓存。' },
   audit: { title: '审计日志', kicker: 'AUDIT TRAIL', desc: '追踪管理员操作、实例接入与链接变更。事件详情以 JSON 记录，便于核对与排查。' },
-  settings: { title: '设置', kicker: 'SETTINGS', desc: '管理中继公开地址、临时上传时限，以及管理员密码、二次验证与登录会话。' },
+  settings: { title: '设置', kicker: 'SETTINGS', desc: '管理中继公开地址、临时上传时限，以及管理员通行密钥与登录会话。' },
 };
 
 const AUDIT_META = {
@@ -17,6 +19,9 @@ const AUDIT_META = {
   'admin.logged_out': { label: '管理员退出登录', category: 'auth' },
   'admin.login_failed': { label: '管理员登录失败', category: 'auth', danger: true },
   'admin.setup_failed': { label: '初始化码验证失败', category: 'auth', danger: true },
+  'admin.passkey_added': { label: '添加管理员通行密钥', category: 'auth' },
+  'admin.passkey_removed': { label: '删除管理员通行密钥', category: 'auth', danger: true },
+  'admin.passkey_renamed': { label: '重命名管理员通行密钥', category: 'auth' },
   'admin.password_changed': { label: '管理员修改密码', category: 'auth' },
   'admin.session_revoked': { label: '撤销管理员会话', category: 'auth', danger: true },
   'admin.totp_enabled': { label: '启用二次验证', category: 'auth' },
@@ -35,6 +40,8 @@ const AUDIT_META = {
   'link.rotated': { label: '重置会话链接', category: 'link' },
   'link.disabled': { label: '停用会话链接', category: 'link', danger: true },
   'link.disabled_for_instance': { label: '随实例撤销停用链接', category: 'link', danger: true },
+  'session.created': { label: '远程创建 DSH 会话', category: 'link' },
+  'session_cache.cleared': { label: '清理会话缓存', category: 'system', danger: true },
   'session_page.opened': { label: '打开会话页面', category: 'link' },
   'settings.updated': { label: '更新系统设置', category: 'system' },
 };
@@ -78,13 +85,19 @@ const ICONS = {
   pause: '<path d="M8 5v14M16 5v14"/>',
   play: '<path d="m7 4 13 8-13 8V4Z"/>',
   lockOpen: '<rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 7.4-2"/>',
+  database: '<ellipse cx="12" cy="5.5" rx="7" ry="3"/><path d="M5 5.5v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6M5 11.5v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/>',
+  folder: '<path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6Z"/>',
+  messagePlus: '<path d="M4 5h16v11H9l-5 4V5Z"/><path d="M12 8.5v5M9.5 11h5"/>',
 };
 
 const state = {
   boot: null,
   authenticated: false,
   csrf: '',
-  totpEnabled: false,
+  passkeyCount: 0,
+  passkeys: null,
+  remote: { instanceId: '', workspaceId: '', catalog: null, loading: false, error: '', busySessionId: '', creatingWorkspaceId: '' },
+  storage: null,
   currentView: 'overview',
   navSeq: 0,
   viewLoading: false,
@@ -640,6 +653,91 @@ function setAuthVersion(version) {
   if (el) el.textContent = version ? `· v${version}` : '';
 }
 
+function passkeySupported() {
+  return typeof window !== 'undefined' && typeof window.PublicKeyCredential === 'function'
+    && typeof navigator !== 'undefined' && Boolean(navigator.credentials);
+}
+
+function base64UrlToBuffer(value) {
+  const normalized = String(value ?? '').replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes.buffer;
+}
+
+function bufferToBase64Url(value) {
+  const bytes = new Uint8Array(value);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function creationOptionsToPublicKey(options) {
+  return {
+    publicKey: {
+      ...options,
+      challenge: base64UrlToBuffer(options.challenge),
+      user: { ...options.user, id: base64UrlToBuffer(options.user.id) },
+      excludeCredentials: asArray(options.excludeCredentials).map((item) => ({ ...item, id: base64UrlToBuffer(item.id) })),
+    },
+  };
+}
+
+function requestOptionsToPublicKey(options) {
+  return {
+    publicKey: {
+      ...options,
+      challenge: base64UrlToBuffer(options.challenge),
+      allowCredentials: asArray(options.allowCredentials).map((item) => ({ ...item, id: base64UrlToBuffer(item.id) })),
+    },
+  };
+}
+
+function registrationCredentialJSON(credential) {
+  const response = credential.response;
+  return {
+    id: credential.id,
+    rawId: bufferToBase64Url(credential.rawId),
+    type: credential.type,
+    ...(credential.authenticatorAttachment ? { authenticatorAttachment: credential.authenticatorAttachment } : {}),
+    clientExtensionResults: credential.getClientExtensionResults?.() || {},
+    response: {
+      clientDataJSON: bufferToBase64Url(response.clientDataJSON),
+      attestationObject: bufferToBase64Url(response.attestationObject),
+      ...(typeof response.getTransports === 'function' ? { transports: response.getTransports() } : {}),
+    },
+  };
+}
+
+function assertionCredentialJSON(credential) {
+  const response = credential.response;
+  return {
+    id: credential.id,
+    rawId: bufferToBase64Url(credential.rawId),
+    type: credential.type,
+    ...(credential.authenticatorAttachment ? { authenticatorAttachment: credential.authenticatorAttachment } : {}),
+    clientExtensionResults: credential.getClientExtensionResults?.() || {},
+    response: {
+      clientDataJSON: bufferToBase64Url(response.clientDataJSON),
+      authenticatorData: bufferToBase64Url(response.authenticatorData),
+      signature: bufferToBase64Url(response.signature),
+      ...(response.userHandle ? { userHandle: bufferToBase64Url(response.userHandle) } : {}),
+    },
+  };
+}
+
+function passkeyErrorMessage(error) {
+  if (error?.name === 'NotAllowedError' || error?.name === 'AbortError') return '已取消通行密钥操作。';
+  if (error?.name === 'InvalidStateError') return '这个通行密钥已经注册过了。';
+  if (error?.name === 'SecurityError') return '当前页面地址与中继公开地址不一致，无法使用通行密钥。';
+  return error?.message || '通行密钥操作失败，请重试。';
+}
+
 function readSessionNotice() {
   try {
     const notice = sessionStorage.getItem(SESSION_NOTICE_KEY);
@@ -656,99 +754,56 @@ function renderLogin(notice = '') {
   card.innerHTML = `
     <form id="loginForm" class="auth-form" novalidate>
       <div class="auth-card-head">
-        <p class="auth-card-eyebrow">Welcome back</p>
+        <p class="auth-card-eyebrow">Passkey sign in</p>
         <h2>欢迎回来</h2>
-        <p class="auth-card-sub">使用管理员密码登录，继续管理你的中继服务。</p>
+        <p class="auth-card-sub">使用密码管理器或设备中的通行密钥登录，不需要再输入密码或动态验证码。</p>
       </div>
       <div id="loginAlert" class="form-alert" role="alert" aria-live="assertive" ${notice ? '' : 'hidden'}>${notice ? `${icon('info', 16)}<span>${esc(notice)}</span>` : ''}</div>
-      <div class="field">
-        <label class="field-label" for="loginPassword">管理员密码</label>
-        <div class="input-group">
-          <input class="input" id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="输入管理员密码" required maxlength="256" aria-describedby="loginPasswordHint">
-          <button type="button" class="reveal-btn" data-toggle-secret data-target="loginPassword" aria-label="显示密码" aria-pressed="false">${icon('eye', 18)}</button>
-        </div>
-        <p class="field-hint" id="loginPasswordHint">密码只发送到本机中继服务，不会保存在浏览器中。</p>
-      </div>
-      <div class="field">
-        <label class="field-label" for="loginTotp">二次验证码（启用后填写）</label>
-        <input class="input" id="loginTotp" name="totp" type="text" inputmode="text" autocomplete="one-time-code" maxlength="24" placeholder="6 位动态验证码或恢复码" aria-describedby="loginTotpHint" spellcheck="false">
-        <p class="field-hint" id="loginTotpHint">尚未启用二次验证时留空即可；启用后也可使用一次性恢复码。</p>
-      </div>
-      <button class="btn btn-primary btn-block btn-lg auth-submit" type="submit">
-        <span>进入控制台</span>${icon('arrowRight', 17, 'arrow')}
+      <button class="btn btn-primary btn-block btn-lg auth-submit" type="submit" id="loginPasskeyBtn">
+        ${icon('shieldCheck', 18)}<span>使用通行密钥登录</span>${icon('arrowRight', 17, 'arrow')}
       </button>
       <div class="auth-hint-box">
-        ${icon('shield', 16)}
-        <p>首次使用？请先在服务器终端获取一次性初始化码，再刷新本页完成初始化。</p>
+        ${icon('info', 16)}
+        <p>首次使用请在服务器终端执行 <code>npm run cli -- bootstrap</code>，再刷新本页用初始化码创建第一个管理员通行密钥。</p>
       </div>
     </form>
-    <p class="auth-footnote">连续尝试次数受限。若无法登录，请检查服务状态或稍后再试。</p>`;
+    <p class="auth-footnote">通行密钥由浏览器或密码管理器保存，私钥不会发送到中继服务器。连续尝试次数受限。</p>`;
   const form = $('#loginForm', card);
   form.addEventListener('submit', handleLoginSubmit);
-  const password = $('#loginPassword', card);
-  if (password) window.setTimeout(() => { try { password.focus({ preventScroll: true }); } catch { /* no-op */ } }, 60);
+  if (!passkeySupported()) setFormAlert($('#loginAlert', card), '当前浏览器不支持通行密钥（WebAuthn），请更换浏览器后重试。', 'warning');
+  const submit = $('#loginPasskeyBtn', card);
+  if (submit) window.setTimeout(() => { try { submit.focus({ preventScroll: true }); } catch { /* no-op */ } }, 60);
 }
 
 async function handleLoginSubmit(event) {
   event.preventDefault();
   const form = event.currentTarget;
   const alertBox = $('#loginAlert', form);
-  const passwordInput = $('#loginPassword', form);
-  const totpInput = $('#loginTotp', form);
   const submit = form.querySelector('button[type="submit"]');
-  const password = passwordInput.value;
-  const totp = totpInput.value.trim();
-  if (!password) {
-    setFormAlert(alertBox, '请输入管理员密码。');
-    passwordInput.focus();
-    return;
-  }
+  if (!passkeySupported()) { setFormAlert(alertBox, '当前浏览器不支持通行密钥（WebAuthn），请更换浏览器后重试。'); return; }
   setFormAlert(alertBox, '');
-  setBusy(submit, true, '正在验证…');
+  setBusy(submit, true, '等待通行密钥…');
   try {
-    const data = await api('/admin/api/login', { method: 'POST', body: { password, totp } });
-    setBusy(submit, false);
+    const options = await api('/admin/api/login/passkey/options', { method: 'POST', body: {} });
+    let credential;
+    try { credential = await navigator.credentials.get(requestOptionsToPublicKey(options.options)); }
+    catch (error) { throw new UiError(passkeyErrorMessage(error), 0, error?.name || 'passkey_cancelled'); }
+    if (!credential) throw new UiError('已取消通行密钥登录。', 0, 'passkey_cancelled');
+    const data = await api('/admin/api/login/passkey/verify', {
+      method: 'POST', body: { flowId: options.flowId, response: assertionCredentialJSON(credential) },
+    });
+    if (submit?.isConnected) setBusy(submit, false);
     history.replaceState(null, '', '/admin/');
-    enterAdmin({ csrf: data.csrf, totpEnabled: data.totpEnabled });
+    enterAdmin({ csrf: data.csrf, passkeyCount: data.passkeyCount });
   } catch (error) {
-    setBusy(submit, false);
+    if (submit?.isConnected) setBusy(submit, false);
     if (error?.status === 409 && error?.code === 'setup-required') {
       try { await boot(); } catch { /* boot renders its own error */ }
       return;
     }
     setFormAlert(alertBox, error?.message || '登录失败，请稍后重试。');
-    passwordInput.setAttribute('aria-invalid', 'true');
-    if (error?.status === 401) {
-      passwordInput.value = '';
-      if (totpInput.value.trim()) {
-        totpInput.value = '';
-      }
-      totpInput.focus();
-    } else {
-      passwordInput.focus();
-    }
+    if (submit?.isConnected) submit.focus();
   }
-}
-
-function updateSetupRules() {
-  const form = $('#setupForm');
-  if (!form) return;
-  const password = form.querySelector('[name="password"]')?.value || '';
-  const confirm = form.querySelector('[name="confirm"]')?.value || '';
-  const code = form.querySelector('[name="code"]')?.value.trim() || '';
-  const rules = {
-    length: password.length >= 12,
-    max: password.length > 0 && password.length <= 256,
-    match: confirm.length > 0 && password === confirm,
-  };
-  $all('[data-setup-rule]', form).forEach((el) => {
-    const key = el.dataset.setupRule;
-    el.classList.toggle('is-ok', Boolean(rules[key]));
-    el.classList.toggle('is-bad', (key === 'match' || key === 'length') && (key === 'match' ? confirm.length > 0 : password.length > 0) && !rules[key]);
-  });
-  const submit = form.querySelector('button[type="submit"]');
-  if (submit) submit.disabled = !(code && rules.length && rules.max && rules.match);
-  return { password, confirm, code, rules };
 }
 
 function renderSetup() {
@@ -760,41 +815,23 @@ function renderSetup() {
     <form id="setupForm" class="auth-form" novalidate>
       <div class="auth-card-head">
         <p class="auth-card-eyebrow">First-run setup</p>
-        <h2>初始化控制台</h2>
-        <p class="auth-card-sub">这是第一次启动。请设置管理员密码，完成后将自动登录控制台。</p>
+        <h2>创建管理员通行密钥</h2>
+        <p class="auth-card-sub">这是第一次启动。输入服务器终端显示的一次性初始化码，然后为管理员创建第一个通行密钥。</p>
       </div>
       <div id="setupAlert" class="form-alert" role="alert" aria-live="assertive" hidden></div>
       <div class="field">
         <label class="field-label" for="setupCode">一次性初始化码</label>
         <input class="input" id="setupCode" name="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="从服务器终端获取的初始化码" required maxlength="128">
-        <p class="field-hint">在部署主机的项目目录执行初始化命令获取，仅可使用一次。</p>
+        <p class="field-hint">在部署主机执行 <code>npm run cli -- bootstrap</code> 获取，仅可使用一次。</p>
       </div>
-      <div class="field">
-        <label class="field-label" for="setupPassword">管理员密码</label>
-        <div class="input-group">
-          <input class="input" id="setupPassword" name="password" type="password" autocomplete="new-password" placeholder="至少 12 个字符" required maxlength="256" aria-describedby="setupRulesHint">
-          <button type="button" class="reveal-btn" data-toggle-secret data-target="setupPassword" aria-label="显示密码" aria-pressed="false">${icon('eye', 18)}</button>
-        </div>
-        <ul class="auth-requirements" id="setupRulesHint" aria-label="密码要求">
-          <li class="auth-rule" data-setup-rule="length">至少 12 个字符</li>
-          <li class="auth-rule" data-setup-rule="match">两次输入一致</li>
-        </ul>
-      </div>
-      <div class="field">
-        <label class="field-label" for="setupConfirm">确认密码</label>
-        <div class="input-group">
-          <input class="input" id="setupConfirm" name="confirm" type="password" autocomplete="new-password" placeholder="再次输入管理员密码" required maxlength="256">
-          <button type="button" class="reveal-btn" data-toggle-secret data-target="setupConfirm" aria-label="显示密码" aria-pressed="false">${icon('eye', 18)}</button>
-        </div>
-      </div>
-      <button class="btn btn-primary btn-block btn-lg auth-submit" type="submit" disabled>
-        <span>创建管理员并进入</span>${icon('arrowRight', 17, 'arrow')}
+      <button class="btn btn-primary btn-block btn-lg auth-submit" type="submit">
+        ${icon('shieldCheck', 18)}<span>创建通行密钥并进入</span>${icon('arrowRight', 17, 'arrow')}
       </button>
-      <p class="auth-footnote">初始化完成后，请妥善保存密码。建议在「设置」中启用二次验证。</p>
+      <p class="auth-footnote">之后登录只使用通行密钥。通行密钥全部丢失时，可在服务器上运行 <code>npm run cli -- reset-admin</code> 重新开始。</p>
     </form>`;
   const form = $('#setupForm', card);
   form.addEventListener('submit', handleSetupSubmit);
-  updateSetupRules();
+  if (!passkeySupported()) setFormAlert($('#setupAlert', card), '当前浏览器不支持通行密钥（WebAuthn），请更换浏览器后重试。', 'warning');
   window.setTimeout(() => { try { form.querySelector('[name="code"]')?.focus({ preventScroll: true }); } catch { /* no-op */ } }, 60);
 }
 
@@ -803,23 +840,26 @@ async function handleSetupSubmit(event) {
   const form = event.currentTarget;
   const alertBox = $('#setupAlert', form);
   const submit = form.querySelector('button[type="submit"]');
-  const result = updateSetupRules();
-  if (!result) return;
-  const { password, confirm, code, rules } = result;
+  const code = String(form.querySelector('[name="code"]')?.value || '').trim();
   if (!code) { setFormAlert(alertBox, '请输入一次性初始化码。'); form.querySelector('[name="code"]')?.focus(); return; }
-  if (!rules.length) { setFormAlert(alertBox, '密码至少需要 12 个字符。'); form.querySelector('[name="password"]')?.focus(); return; }
-  if (password.length > 256) { setFormAlert(alertBox, '密码过长，请控制在 256 个字符以内。'); return; }
-  if (!rules.match) { setFormAlert(alertBox, '两次输入的密码不一致。'); form.querySelector('[name="confirm"]')?.focus(); return; }
+  if (!passkeySupported()) { setFormAlert(alertBox, '当前浏览器不支持通行密钥（WebAuthn），请更换浏览器后重试。'); return; }
   setFormAlert(alertBox, '');
-  setBusy(submit, true, '正在创建管理员…');
+  setBusy(submit, true, '等待创建通行密钥…');
   try {
-    const data = await api('/admin/api/setup', { method: 'POST', body: { code, password } });
-    setBusy(submit, false);
+    const options = await api('/admin/api/setup/passkey/options', { method: 'POST', body: { code } });
+    let credential;
+    try { credential = await navigator.credentials.create(creationOptionsToPublicKey(options.options)); }
+    catch (error) { throw new UiError(passkeyErrorMessage(error), 0, error?.name || 'passkey_cancelled'); }
+    if (!credential) throw new UiError('已取消通行密钥注册。', 0, 'passkey_cancelled');
+    const data = await api('/admin/api/setup/passkey/verify', {
+      method: 'POST', body: { flowId: options.flowId, response: registrationCredentialJSON(credential) },
+    });
+    if (submit?.isConnected) setBusy(submit, false);
     history.replaceState(null, '', '/admin/');
-    enterAdmin({ csrf: data.csrf, totpEnabled: Boolean(data.totpEnabled) });
-    showToast('管理员已创建，欢迎使用 DSH Relay。', 'success');
+    enterAdmin({ csrf: data.csrf, passkeyCount: data.passkeyCount });
+    showToast('管理员通行密钥已创建，欢迎使用 DSH Relay。', 'success');
   } catch (error) {
-    setBusy(submit, false);
+    if (submit?.isConnected) setBusy(submit, false);
     if (error?.status === 409) {
       state.boot = { ...(state.boot || {}), setupRequired: false };
       showToast('管理员已经初始化，请直接登录。', 'info');
@@ -827,7 +867,7 @@ async function handleSetupSubmit(event) {
       return;
     }
     setFormAlert(alertBox, error?.message || '初始化失败，请稍后重试。');
-    updateSetupRules();
+    if (submit?.isConnected) form.querySelector('[name="code"]')?.focus();
   }
 }
 
@@ -902,7 +942,7 @@ function enterAdmin(me) {
   state.authenticated = true;
   state.expiring = false;
   state.csrf = String(me?.csrf || '');
-  state.totpEnabled = Boolean(me?.totpEnabled);
+  state.passkeyCount = Number(me?.passkeyCount) || 0;
   if (!state.csrf) {
     expireSession('登录状态已失效，请重新登录。');
     return;
@@ -970,7 +1010,7 @@ function applyOverviewMeta(overview) {
   if (!isObj(overview)) return;
   state.overview = overview;
   state.lastUpdated = Date.now();
-  if (overview.admin && typeof overview.admin.totpEnabled === 'boolean') state.totpEnabled = overview.admin.totpEnabled;
+  if (overview.admin && typeof overview.admin.passkeyCount === 'number') state.passkeyCount = overview.admin.passkeyCount;
   if (overview.version || overview.publicUrl) {
     state.boot = { ...(state.boot || {}), version: overview.version || state.boot?.version, publicUrl: overview.publicUrl || state.boot?.publicUrl };
   }
@@ -1094,18 +1134,18 @@ function handleLiveMessage(message) {
     } else if (view === 'audit' && changed) {
       scheduleAuditLiveRefresh();
     } else if (view === 'settings' && changed) {
-      updateTotpBadgeOnly();
+      updatePasskeyBadgeOnly();
     }
   } else if (message.type === 'pong') {
     // Keepalive acknowledgement; nothing to render.
   }
 }
 
-function updateTotpBadgeOnly() {
-  const badge = $('#settingsTotpBadge');
+function updatePasskeyBadgeOnly() {
+  const badge = $('#settingsPasskeyBadge');
   if (!badge) return;
-  badge.className = `status-pill ${state.totpEnabled ? 'tone-online' : 'tone-offline'}`;
-  badge.textContent = state.totpEnabled ? '已启用' : '未启用';
+  badge.className = `status-pill ${state.passkeyCount > 0 ? 'tone-online' : 'tone-offline'}`;
+  badge.textContent = `${state.passkeyCount} 个通行密钥`;
 }
 
 function parseViewHash() {
@@ -1204,6 +1244,302 @@ function renderViewError(view, error) {
     </div>`;
 }
 
+function remoteInstances() {
+  return asArray(state.instances).length > 0 ? asArray(state.instances) : asArray(state.overview?.instances);
+}
+
+function renderRemoteWorkspaceButton(workspace, active) {
+  const count = asArray(workspace.sessions).length;
+  return `<button type="button" class="remote-workspace ${active ? 'is-active' : ''}" data-action="select-remote-workspace" data-id="${esc(workspace.id)}" aria-pressed="${active ? 'true' : 'false'}">
+    <span class="remote-workspace-icon">${icon('folder', 17)}</span>
+    <span class="remote-workspace-copy">
+      <strong>${esc(workspace.title || '未命名工作区')}</strong>
+      <span class="remote-workspace-path" title="${esc(workspace.path || '')}">${esc(workspace.path || '')}</span>
+      <span class="remote-workspace-count">${count} 个会话</span>
+    </span>
+  </button>`;
+}
+
+function renderRemoteSessionButton(session) {
+  const title = String(session.title || '').trim() || '未命名会话';
+  const bits = [];
+  if (session.running) bits.push('运行中');
+  else if (session.blank) bits.push('空白会话');
+  if (session.updatedAt) bits.push(`更新于 ${fmtShort(session.updatedAt)}`);
+  return `<button type="button" class="remote-session" data-action="open-remote-session" data-session-id="${esc(session.sessionId)}" data-title="${esc(title)}">
+    <span class="remote-session-dot ${session.running ? 'is-running' : ''}" aria-hidden="true"></span>
+    <span class="remote-session-copy">
+      <strong>${esc(title)}</strong>
+      <span>${esc(bits.join(' · ') || '已有会话')}</span>
+    </span>
+    ${icon('chevronRight', 17)}
+  </button>`;
+}
+
+function renderRemote() {
+  const meta = VIEW_META.remote;
+  const instances = remoteInstances().filter((item) => item.status !== 'revoked' || item.id === state.remote.instanceId);
+  const selectedInstance = instances.find((item) => item.id === state.remote.instanceId);
+  const catalog = state.remote.catalog;
+  const workspaces = asArray(catalog?.workspaces);
+  const otherSessions = asArray(catalog?.otherSessions);
+  let workspace = workspaces.find((item) => item.id === state.remote.workspaceId) || workspaces[0] || null;
+  if (workspace && workspace.id !== state.remote.workspaceId) state.remote.workspaceId = workspace.id;
+  const options = instances.map((item) => `<option value="${esc(item.id)}" ${item.id === state.remote.instanceId ? 'selected' : ''}>${esc(item.label || '未命名实例')}${item.online ? '' : ' · 离线'}</option>`).join('');
+  const workspaceButtons = workspaces.map((item) => renderRemoteWorkspaceButton(item, workspace?.id === item.id)).join('');
+  const sessionButtons = workspace ? asArray(workspace.sessions).map(renderRemoteSessionButton).join('') : '';
+  let body = '';
+  if (instances.length === 0) {
+    body = `<div class="empty-state"><span class="empty-icon">${icon('server', 24)}</span><h3>还没有已配对的 DSH 实例</h3><p>先在「连接密钥」中生成连接密钥，并在 DSH 的 Bark 通知设置里完成配对。</p></div>`;
+  } else if (!selectedInstance) {
+    body = `<div class="empty-state"><span class="empty-icon">${icon('server', 24)}</span><h3>请选择一个 DSH 实例</h3></div>`;
+  } else if (!selectedInstance.online) {
+    body = `<div class="empty-state"><span class="empty-icon">${icon('wifiOff', 24)}</span><h3>DSH 实例当前离线</h3><p>离线时无法读取实时的<strong>工作区与会话列表</strong>。已缓存的会话历史仍可从会话链接查看；实例重新连接后再刷新这里。</p></div>`;
+  } else if (state.remote.error) {
+    body = `<div class="empty-state"><span class="empty-icon orange">${icon('alert', 24)}</span><h3>无法读取工作区</h3><p>${esc(state.remote.error)}</p><button type="button" class="btn btn-primary btn-sm" data-action="refresh-remote">${icon('refresh', 15)}<span>重试</span></button></div>`;
+  } else if (catalog) {
+    body = `<div class="remote-layout">
+      <aside class="remote-workspaces" aria-label="工作区">
+        <div class="remote-section-head">
+          <div><p class="remote-kicker">WORKSPACES</p><h2>工作区</h2></div>
+          <span class="remote-count-pill">${workspaces.length}</span>
+        </div>
+        <div class="remote-workspace-list">
+          ${workspaceButtons || `<p class="remote-empty">这个实例还没有登记的工作区。<br>在 DSH 中添加并打开一个工作区后，再回到这里刷新。</p>`}
+        </div>
+      </aside>
+      <div class="remote-sessions-col">
+        ${workspace ? `<div class="remote-session-head">
+          <div class="remote-session-head-copy">
+            <p class="remote-kicker">SELECTED WORKSPACE</p>
+            <h2>${esc(workspace.title || '未命名工作区')}</h2>
+            <p class="remote-workspace-path" title="${esc(workspace.path || '')}">${esc(workspace.path || '')}</p>
+          </div>
+          <button type="button" class="btn btn-primary remote-create-btn" data-action="create-remote-session" data-workspace-id="${esc(workspace.id)}" data-workspace-title="${esc(workspace.title || '')}">${icon('messagePlus', 16)}<span>新建空白会话</span></button>
+        </div>
+        <div class="remote-session-list">
+          ${sessionButtons || `<div class="remote-session-empty"><strong>这个工作区还没有会话</strong><span>点击「新建空白会话」开启一个不带当前上下文的新对话。</span></div>`}
+        </div>` : `<div class="empty-state"><span class="empty-icon">${icon('folder', 24)}</span><h3>选择左侧工作区</h3><p>选中后可以查看该工作区里的会话，或新建一个空白会话。</p></div>`}
+        ${otherSessions.length ? `<div class="remote-other">
+          <div class="remote-section-head"><div><p class="remote-kicker">OTHER SESSIONS</p><h2>未归入工作区的会话</h2></div><span class="remote-count-pill">${otherSessions.length}</span></div>
+          <div class="remote-session-list">${otherSessions.map(renderRemoteSessionButton).join('')}</div>
+        </div>` : ''}
+      </div>
+    </div>`;
+  }
+  return `
+    <div class="view-head">
+      <div class="view-head-copy">
+        <p class="eyebrow">${esc(meta.kicker)}</p>
+        <h1>${esc(meta.title)}</h1>
+        <p>${esc(meta.desc)}</p>
+      </div>
+      <div class="view-actions">
+        <button type="button" class="btn btn-soft btn-sm" data-action="refresh-remote">${icon('refresh', 15)}<span>刷新目录</span></button>
+      </div>
+    </div>
+    <section class="panel remote-panel" aria-labelledby="remotePickerTitle">
+      <div class="remote-toolbar">
+        <label class="field-label" for="remoteInstance">DSH 实例</label>
+        <select class="input remote-instance-select" id="remoteInstance" ${instances.length === 0 ? 'disabled' : ''}>
+          ${options || '<option value="">没有可选的实例</option>'}
+        </select>
+        ${selectedInstance ? `<span class="remote-presence ${selectedInstance.online ? 'is-online' : ''}"><i aria-hidden="true"></i>${selectedInstance.online ? '在线 · 实时目录' : '离线'}</span>` : ''}
+      </div>
+      ${body}
+    </section>`;
+}
+
+async function selectRemoteInstanceFlow(value) {
+  if (!value) return;
+  state.remote.instanceId = value;
+  state.remote.workspaceId = '';
+  state.remote.catalog = null;
+  state.remote.error = '';
+  await loadView('remote', { skeleton: true });
+}
+
+async function selectRemoteWorkspaceFlow(value) {
+  if (!value) return;
+  state.remote.workspaceId = value;
+  renderCurrentView();
+}
+
+async function openRemoteSessionFlow(btn) {
+  const sessionId = btn.dataset.sessionId || '';
+  const instanceId = state.remote.instanceId;
+  if (!sessionId || !instanceId) return;
+  setBusy(btn, true, '正在打开…');
+  try {
+    const data = await api('/admin/api/remote/open', {
+      method: 'POST', csrf: true, body: { instanceId, sessionId, title: btn.dataset.title || '' },
+    });
+    window.location.assign(data.url);
+  } catch (error) {
+    if (btn?.isConnected) setBusy(btn, false);
+    if (!error?.isAuth) showToast(error?.message || '无法打开会话，请稍后重试。', 'error');
+  }
+}
+
+async function createRemoteSessionFlow(btn) {
+  const workspaceId = btn.dataset.workspaceId || '';
+  const title = btn.dataset.workspaceTitle || '';
+  const instanceId = state.remote.instanceId;
+  if (!workspaceId || !instanceId) return;
+  const confirmed = await confirmDialog({
+    title: '创建全新的 DSH 会话？',
+    eyebrow: '远程创建会话',
+    message: `将在工作区「<strong>${esc(title || '未命名工作区')}</strong>」中创建一个空白会话，并打开它的中继页面。`,
+    confirmText: '创建并打开',
+    warning: '新会话不会携带当前任何上下文，也不会修改现有会话。',
+  });
+  if (!confirmed) return;
+  setBusy(btn, true, '正在创建…');
+  try {
+    const data = await api('/admin/api/remote/create', {
+      method: 'POST', csrf: true, body: { instanceId, workspaceId },
+    });
+    window.location.assign(data.url);
+  } catch (error) {
+    if (btn?.isConnected) setBusy(btn, false);
+    if (!error?.isAuth) showToast(error?.message || '无法创建会话，请稍后重试。', 'error');
+  }
+}
+
+function renderStorage() {
+  if (!state.storage) return renderSkeleton('storage');
+  const meta = VIEW_META.storage;
+  const total = isObj(state.storage.total) ? state.storage.total : {};
+  const database = isObj(state.storage.database) ? state.storage.database : {};
+  const instances = asArray(state.storage.instances);
+  const cacheBytes = num(total.bytes);
+  const cacheSessions = num(total.sessions);
+  const cacheMessages = num(total.messages);
+  const cards = `
+    <section class="stats-grid storage-stats" aria-label="会话缓存用量">
+      <article class="stat-card accent-mint">
+        <span class="stat-icon">${icon('database', 19)}</span>
+        <div class="stat-content"><span class="stat-label">会话缓存占用</span><span class="stat-value">${esc(fmtBytes(cacheBytes))}</span><span class="stat-note">relay.sqlite 中的会话快照</span></div>
+      </article>
+      <article class="stat-card accent-orange">
+        <span class="stat-icon">${icon('message', 19)}</span>
+        <div class="stat-content"><span class="stat-label">已缓存会话</span><span class="stat-value">${cacheSessions}<small>个</small></span><span class="stat-note">覆盖 ${instances.filter((item) => item.sessionCount > 0).length} 个 DSH 实例</span></div>
+      </article>
+      <article class="stat-card accent-blue">
+        <span class="stat-icon">${icon('layers', 19)}</span>
+        <div class="stat-content"><span class="stat-label">已缓存消息</span><span class="stat-value">${cacheMessages}<small>条</small></span><span class="stat-note">用于加速打开与离线查看历史</span></div>
+      </article>
+      <article class="stat-card accent-gold">
+        <span class="stat-icon">${icon('server', 19)}</span>
+        <div class="stat-content"><span class="stat-label">数据库文件</span><span class="stat-value">${esc(fmtBytes(num(database.bytes)))}</span><span class="stat-note">含实例、链接、审计与设置</span></div>
+      </article>
+    </section>`;
+
+  const instanceBlocks = instances.map((instance) => {
+    const sessions = asArray(instance.sessions);
+    const stateLabel = instance.status === 'revoked' ? '已撤销' : instance.online ? '在线' : '离线';
+    const stateTone = instance.status === 'revoked' ? 'revoked' : instance.online ? 'online' : 'offline';
+    const rows = sessions.map((item) => `
+      <div class="storage-session">
+        <div class="storage-session-copy">
+          <strong>${esc(item.title || 'DSH 会话')}</strong>
+          <span class="mono">${esc(item.sessionId)}</span>
+          <span>${num(item.messageCount)} 条消息 · 更新于 ${esc(fmtShort(item.updatedAt))}${item.reachedStart ? '' : ' · 含更早记录'}</span>
+        </div>
+        <span class="storage-session-size">${esc(fmtBytes(item.bytes))}</span>
+        <button type="button" class="btn btn-outline-danger btn-sm" data-action="clear-session-cache" data-instance-id="${esc(instance.id)}" data-session-id="${esc(item.sessionId)}" data-title="${esc(item.title || 'DSH 会话')}">${icon('trash', 14)}<span>清除</span></button>
+      </div>`).join('');
+    return `
+      <section class="panel storage-instance" aria-labelledby="storage-${esc(instance.id)}">
+        <div class="storage-instance-head">
+          <div class="storage-instance-copy">
+            <div class="storage-instance-title-row">
+              <h2 id="storage-${esc(instance.id)}">${esc(instance.label || '未命名实例')}</h2>
+              <span class="status-pill tone-${stateTone}">${stateLabel}</span>
+            </div>
+            <span class="storage-instance-id mono">${esc(instance.id)}</span>
+            <span class="storage-instance-meta">最近缓存 ${instance.lastUpdatedAt ? esc(fmtShort(instance.lastUpdatedAt)) : '尚无'}</span>
+          </div>
+          <div class="storage-instance-figures">
+            <div><strong>${esc(fmtBytes(instance.bytes))}</strong><span>占用</span></div>
+            <div><strong>${num(instance.sessionCount)}</strong><span>会话</span></div>
+            <div><strong>${num(instance.messageCount)}</strong><span>消息</span></div>
+          </div>
+          <button type="button" class="btn btn-outline-danger btn-sm" data-action="clear-instance-cache" data-id="${esc(instance.id)}" data-label="${esc(instance.label || '未命名实例')}" ${sessions.length === 0 ? 'disabled' : ''}>${icon('trash', 14)}<span>清除此实例缓存</span></button>
+        </div>
+        ${rows ? `<div class="storage-session-list">${rows}</div>` : `<p class="storage-empty">这个实例还没有缓存的会话快照。</p>`}
+      </section>`;
+  }).join('');
+
+  return `
+    <div class="view-head">
+      <div class="view-head-copy">
+        <p class="eyebrow">${esc(meta.kicker)}</p>
+        <h1>${esc(meta.title)}</h1>
+        <p>${esc(meta.desc)}</p>
+      </div>
+      <div class="view-actions">
+        <button type="button" class="btn btn-outline-danger btn-sm" data-action="clear-all-cache" ${cacheSessions === 0 ? 'disabled' : ''}>${icon('trash', 15)}<span>清除全部缓存</span></button>
+      </div>
+    </div>
+    ${cards}
+    <div class="settings-note storage-note">${icon('info', 16)}<p>中继会把每个会话的最新视图与已加载的分页消息保存在服务器 SQLite 中，打开会话时先显示缓存，再在实例在线时实时校正；实例离线时仍可查看已缓存的会话历史。清除缓存不会删除 DSH 中的原始会话，下一次在线同步会重新写入。</p></div>
+    <div class="storage-instance-list">
+      ${instanceBlocks || `<div class="panel"><div class="empty-state"><span class="empty-icon">${icon('database', 24)}</span><h3>还没有已配对的 DSH 实例</h3><p>完成实例配对后，这里会按实例显示会话缓存的占用。</p></div></div>`}
+    </div>`;
+}
+
+async function clearStorageCacheFlow(btn, body, dialog) {
+  const confirmed = await confirmDialog(dialog);
+  if (!confirmed) return;
+  setBusy(btn, true, '正在清理…');
+  try {
+    const data = await api('/admin/api/storage/clear', { method: 'POST', csrf: true, body });
+    showToast(`已清理 ${num(data.removed)} 个会话缓存，释放 ${fmtBytes(num(data.bytes))}。`, 'success');
+    await loadView('storage', { skeleton: false, quiet: true });
+  } catch (error) {
+    if (btn?.isConnected) setBusy(btn, false);
+    if (!error?.isAuth) showToast(error?.message || '清理缓存失败，请稍后重试。', 'error');
+  }
+}
+
+async function clearInstanceCacheFlow(btn) {
+  const instanceId = btn.dataset.id || '';
+  const label = btn.dataset.label || '此实例';
+  if (!instanceId) return;
+  await clearStorageCacheFlow(btn, { instanceId }, {
+    title: '清除这个实例的会话缓存？',
+    eyebrow: '清理实例存储',
+    message: `将删除实例「<strong>${esc(label)}</strong>」在服务器上的全部会话缓存快照。`,
+    confirmText: '清除实例缓存',
+    warning: '不会删除 DSH 中的原始会话；实例在线并再次打开会话时会重新缓存。',
+  });
+}
+
+async function clearSessionCacheFlow(btn) {
+  const instanceId = btn.dataset.instanceId || '';
+  const sessionId = btn.dataset.sessionId || '';
+  const title = btn.dataset.title || '这个会话';
+  if (!instanceId || !sessionId) return;
+  await clearStorageCacheFlow(btn, { instanceId, sessionId }, {
+    title: '清除这个会话的缓存？',
+    eyebrow: '清理会话缓存',
+    message: `将删除「<strong>${esc(title)}</strong>」的服务器缓存快照。`,
+    confirmText: '清除会话缓存',
+    warning: 'DSH 中的原始会话不会受影响；实例在线时下次打开该会话会重新写入缓存。',
+  });
+}
+
+async function clearAllCacheFlow(btn) {
+  await clearStorageCacheFlow(btn, { all: true }, {
+    title: '清除全部会话缓存？',
+    eyebrow: '清理全部存储',
+    message: '将删除所有 DSH 实例的会话缓存快照，释放服务器上的相应空间。',
+    confirmText: '清除全部缓存',
+    warning: '不会影响 DSH 的原始会话、实例配对或会话链接；离线期间将无法查看已清理的历史缓存。',
+  });
+}
+
 function renderCurrentView() {
   const root = $('#viewRoot');
   if (!root || !state.authenticated) return;
@@ -1217,9 +1553,11 @@ function renderCurrentView() {
   }
   switch (state.currentView) {
     case 'overview': root.innerHTML = renderOverview(); break;
+    case 'remote': root.innerHTML = renderRemote(); break;
     case 'instances': root.innerHTML = renderInstances(); break;
     case 'keys': root.innerHTML = renderKeys(); break;
     case 'links': root.innerHTML = renderLinks(); break;
+    case 'storage': root.innerHTML = renderStorage(); break;
     case 'audit': root.innerHTML = renderAudit(); break;
     case 'settings': root.innerHTML = renderSettings(); break;
     default: root.innerHTML = renderViewError('overview', '未知页面'); break;
@@ -1259,17 +1597,49 @@ async function loadView(view = state.currentView, { skeleton = true, quiet = fal
       state.links = Array.isArray(data.links) ? data.links : [];
       applyOverviewMeta(overview);
       if (Array.isArray(overview.instances)) state.instances = overview.instances;
+    } else if (view === 'remote') {
+      const overview = await api('/admin/api/overview');
+      if (seq !== state.navSeq || state.currentView !== view) return true;
+      applyOverviewMeta(overview);
+      if (Array.isArray(overview.instances)) state.instances = overview.instances;
+      const instances = asArray(state.instances);
+      if (!instances.some((item) => item.id === state.remote.instanceId)) {
+        state.remote.instanceId = (instances.find((item) => item.online) || instances[0] || {}).id || '';
+        state.remote.workspaceId = '';
+      }
+      state.remote.catalog = null;
+      state.remote.error = '';
+      const chosen = instances.find((item) => item.id === state.remote.instanceId);
+      if (chosen && chosen.online) {
+        try {
+          const catalog = await api(`/admin/api/remote/catalog?instanceId=${encodeURIComponent(chosen.id)}`);
+          if (seq !== state.navSeq || state.currentView !== view) return true;
+          state.remote.catalog = catalog;
+        } catch (error) {
+          if (error?.isAuth) return false;
+          if (seq !== state.navSeq || state.currentView !== view) return true;
+          state.remote.error = error?.message || '无法读取工作区与会话。';
+        }
+      } else if (chosen) {
+        state.remote.error = '这个 DSH 实例当前离线，无法读取工作区和会话。请等待它重新连接后刷新。';
+      }
+    } else if (view === 'storage') {
+      const [storage, overview] = await Promise.all([api('/admin/api/storage'), api('/admin/api/overview')]);
+      if (seq !== state.navSeq || state.currentView !== view) return true;
+      state.storage = storage;
+      applyOverviewMeta(overview);
     } else if (view === 'settings') {
-      const [settings, sessions, overview] = await Promise.all([
-        api('/admin/api/settings'), api('/admin/api/sessions'), api('/admin/api/overview'),
+      const [settings, sessions, overview, passkeys] = await Promise.all([
+        api('/admin/api/settings'), api('/admin/api/sessions'), api('/admin/api/overview'), api('/admin/api/passkeys'),
       ]);
       if (seq !== state.navSeq || state.currentView !== view) return true;
       state.settingsData = {
         settings: isObj(settings.settings) ? settings.settings : {},
         sessions: Array.isArray(sessions.sessions) ? sessions.sessions : [],
       };
+      state.passkeys = Array.isArray(passkeys.passkeys) ? passkeys.passkeys : [];
+      state.passkeyCount = state.passkeys.length;
       applyOverviewMeta(overview);
-      state.totpEnabled = Boolean(overview.admin?.totpEnabled ?? state.totpEnabled);
     } else if (view === 'audit') {
       if (skeleton) {
         state.audit.loading = true;
@@ -2309,7 +2679,7 @@ function overviewFingerprint(overview) {
       links: asArray(overview?.links).map((l) => [l.token, l.title, l.generation, l.disabled_at, l.updated_at, l.instance_status, l.instanceOnline, l.browsers, l.last_access_at]),
       rooms: asArray(overview?.activeRooms).map((r) => [r.token, r.browserClients, r.online]),
       uploads: asArray(overview?.uploads).length,
-      totp: overview?.admin?.totpEnabled,
+      passkeys: overview?.admin?.passkeyCount,
     });
   } catch { return ''; }
 }
@@ -2507,28 +2877,8 @@ function renderAudit() {
 }
 
 /* --------------------------------------------------------------------------
-   Settings, admin sessions, password, TOTP
+   Settings, admin sessions, passkeys
    -------------------------------------------------------------------------- */
-
-let activeRecoveryCodes = [];
-let passwordUiSeq = 0;
-
-function updatePasswordFormRules(form) {
-  if (!form) return;
-  const next = form.querySelector('[name="newPassword"]')?.value || '';
-  const confirm = form.querySelector('[name="confirmPassword"]')?.value || '';
-  const current = form.querySelector('[name="currentPassword"]')?.value || '';
-  const rules = {
-    length: next.length >= 12 && next.length <= 256,
-    match: confirm.length > 0 && next === confirm,
-  };
-  $all('[data-password-rule]', form).forEach((el) => {
-    const key = el.dataset.passwordRule;
-    el.classList.toggle('is-ok', Boolean(rules[key]));
-    el.classList.toggle('is-bad', (key === 'length' ? next.length > 0 : confirm.length > 0) && !rules[key]);
-  });
-  return { current, next, confirm, rules };
-}
 
 function renderSettings() {
   if (!state.settingsData) return renderSkeleton('settings');
@@ -2539,7 +2889,23 @@ function renderSettings() {
   const sys = isObj(ov.system) ? ov.system : {};
   const db = isObj(sys.database) ? sys.database : {};
   const dbHealthy = db.exists !== false && num(db.bytes) > 0;
-  const totpEnabled = Boolean(state.totpEnabled);
+  const passkeys = asArray(state.passkeys);
+  const passkeyCount = Number(state.passkeyCount) || passkeys.length;
+  const passkeyRows = passkeys.map((item) => {
+    const id = String(item.id || '');
+    const name = String(item.name || '通行密钥');
+    const bits = [`创建于 ${fmtShort(item.createdAt)}`];
+    if (validDate(item.lastUsedAt)) bits.push(`最近使用 ${fmtShort(item.lastUsedAt)}`);
+    bits.push(item.backedUp ? '可同步' : '仅此设备');
+    return `<div class="passkey-row">
+      <span class="passkey-icon">${icon('shieldCheck', 18)}</span>
+      <div class="passkey-copy">
+        <strong>${esc(name)}</strong>
+        <span class="passkey-meta">${esc(bits.join(' · '))}</span>
+      </div>
+      <button type="button" class="btn btn-outline-danger btn-sm" data-action="delete-passkey" data-id="${esc(id)}" data-name="${esc(name)}">${icon('trash', 14)}<span>删除</span></button>
+    </div>`;
+  }).join('');
   const heapUsed = num(sys.heapUsedBytes);
   const heapTotal = num(sys.heapTotalBytes);
   const publicUrl = String(settings.public_url ?? ov.publicUrl ?? '');
@@ -2582,7 +2948,7 @@ function renderSettings() {
         <p>${esc(meta.desc)}</p>
       </div>
       <div class="view-actions">
-        <span id="settingsTotpBadge" class="status-pill ${totpEnabled ? 'tone-online' : 'tone-offline'}">${totpEnabled ? '二次验证已启用' : '二次验证未启用'}</span>
+        <span id="settingsPasskeyBadge" class="status-pill ${passkeyCount > 0 ? 'tone-online' : 'tone-offline'}">${passkeyCount} 个通行密钥</span>
       </div>
     </div>
 
@@ -2666,91 +3032,23 @@ function renderSettings() {
     </div>
 
     <div class="settings-grid">
-      <section class="panel settings-panel" aria-labelledby="passwordTitle">
+      <section class="panel settings-panel" aria-labelledby="passkeysTitle">
         <div class="panel-head">
           <div class="panel-heading">
-            <span class="panel-kicker">ADMIN CREDENTIALS</span>
-            <h2 class="panel-title" id="passwordTitle">修改管理员密码</h2>
-            <p class="panel-sub">更新后，除当前会话外的其他管理员登录会话都会立即失效。</p>
+            <span class="panel-kicker">PASSKEY CREDENTIALS</span>
+            <h2 class="panel-title" id="passkeysTitle">管理员通行密钥</h2>
+            <p class="panel-sub">登录控制台时使用浏览器或密码管理器中的通行密钥；密码和一次性动态验证码已不再使用。</p>
           </div>
+          <button type="button" class="btn btn-primary btn-sm" data-action="add-passkey">${icon('plus', 15)}<span>添加通行密钥</span></button>
         </div>
         <div class="panel-body">
-          <form class="settings-form form-stack" data-form="password" id="passwordForm" novalidate>
-            <div class="form-alert" data-form-alert="password" role="alert" hidden></div>
-            <div class="field">
-              <label class="field-label" for="currentPassword">当前密码</label>
-              <div class="input-group">
-                <input class="input" id="currentPassword" name="currentPassword" type="password" autocomplete="current-password" placeholder="输入当前管理员密码" required maxlength="256">
-                <button type="button" class="reveal-btn" data-toggle-secret data-target="currentPassword" aria-label="显示当前密码" aria-pressed="false">${icon('eye', 18)}</button>
-              </div>
-            </div>
-            <div class="field">
-              <label class="field-label" for="newPassword">新密码</label>
-              <div class="input-group">
-                <input class="input" id="newPassword" name="newPassword" type="password" autocomplete="new-password" placeholder="至少 12 个字符" required maxlength="256" aria-describedby="passwordRules">
-                <button type="button" class="reveal-btn" data-toggle-secret data-target="newPassword" aria-label="显示新密码" aria-pressed="false">${icon('eye', 18)}</button>
-              </div>
-              <div class="password-rules" id="passwordRules" aria-label="新密码要求">
-                <span class="auth-rule" data-password-rule="length">至少 12 个字符（最多 256 个）</span>
-                <span class="auth-rule" data-password-rule="match">两次输入的新密码一致</span>
-              </div>
-            </div>
-            <div class="field">
-              <label class="field-label" for="confirmPassword">确认新密码</label>
-              <div class="input-group">
-                <input class="input" id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" placeholder="再次输入新密码" required maxlength="256">
-                <button type="button" class="reveal-btn" data-toggle-secret data-target="confirmPassword" aria-label="显示确认密码" aria-pressed="false">${icon('eye', 18)}</button>
-              </div>
-            </div>
-            <div class="form-actions">
-              <button type="submit" class="btn btn-primary">${icon('lock', 16)}<span>更新密码</span></button>
-              <span class="field-hint">修改密码后你会保持登录，其他设备会被退出。</span>
-            </div>
-          </form>
-        </div>
-      </section>
-
-      <section class="panel settings-panel" aria-labelledby="totpTitle">
-        <div class="panel-head">
-          <div class="panel-heading">
-            <span class="panel-kicker">TWO-FACTOR AUTHENTICATION</span>
-            <h2 class="panel-title" id="totpTitle">二次验证（TOTP）</h2>
-            <p class="panel-sub">为管理员登录增加一层动态验证码保护。</p>
+          <div class="passkey-list">
+            ${passkeyRows || `<div class="empty-state"><span class="empty-icon">${icon('shield', 24)}</span><h3>尚未登记通行密钥</h3><p>请在服务器终端执行 <code>npm run cli -- reset-admin</code> 后重新初始化管理员。</p></div>`}
           </div>
-        </div>
-        <div class="panel-body">
-          <div class="totp-state-box ${totpEnabled ? '' : 'is-off'}">
-            <span class="totp-state-icon">${icon(totpEnabled ? 'shieldCheck' : 'shield', 19)}</span>
-            <div class="totp-state-copy">
-              <strong>${totpEnabled ? '二次验证已启用' : '尚未启用二次验证'}</strong>
-              <p>${totpEnabled ? '登录时除管理员密码外，还需要输入验证器中的 6 位动态验证码。请妥善保管你的恢复码。' : '启用后，登录控制台需要额外输入验证器生成的 6 位动态验证码。支持任意兼容 TOTP 的验证器应用。'}</p>
-            </div>
+          <div class="auth-hint-box" style="margin-top:14px">
+            ${icon('shield', 16)}
+            <p>至少保留一个管理员通行密钥。全部丢失时，在服务器上执行 <code>npm run cli -- reset-admin</code> 重新开始。</p>
           </div>
-          ${totpEnabled ? `
-            <form class="totp-disable-form" data-form="totp-disable" novalidate>
-              <div class="form-alert" data-form-alert="totp-disable" role="alert" hidden></div>
-              <div class="form-grid">
-                <div class="field">
-                  <label class="field-label" for="totpDisablePassword">管理员密码</label>
-                  <div class="input-group">
-                    <input class="input" id="totpDisablePassword" name="password" type="password" autocomplete="current-password" placeholder="输入当前密码" required maxlength="256">
-                    <button type="button" class="reveal-btn" data-toggle-secret data-target="totpDisablePassword" aria-label="显示密码" aria-pressed="false">${icon('eye', 18)}</button>
-                  </div>
-                </div>
-                <div class="field">
-                  <label class="field-label" for="totpDisableCode">6 位动态验证码</label>
-                  <input class="input" id="totpDisableCode" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="000000" maxlength="6" pattern="[0-9]*" required>
-                </div>
-              </div>
-              <div class="form-actions">
-                <button type="submit" class="btn btn-outline-danger btn-sm">${icon('lockOpen', 15)}<span>关闭二次验证</span></button>
-                <span class="field-hint">关闭后只需密码即可登录，请确认你仍能保障密码安全。</span>
-              </div>
-            </form>` : `
-            <div class="form-actions">
-              <button type="button" class="btn btn-primary" data-action="start-totp" id="startTotpBtn">${icon('shieldCheck', 16)}<span>开始设置二次验证</span></button>
-              <span class="field-hint">需要手机或桌面验证器应用。</span>
-            </div>`}
         </div>
       </section>
     </div>
@@ -2770,136 +3068,49 @@ function renderSettings() {
     </section>`;
 }
 
-function openTotpWizard(data) {
-  const secret = String(data?.secret ?? '');
-  const qrRaw = typeof data?.qr === 'string' ? data.qr.trim() : '';
-  const qr = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(qrRaw) ? qrRaw : '';
-  openModal({
-    title: '设置二次验证',
-    eyebrow: '两步验证 · TOTP WIZARD',
-    size: 'lg',
-    dismissible: true,
-    initialFocus: '#totpEnableCode',
-    body: `
-      <p class="totp-wizard-intro">使用任意兼容 TOTP 的验证器应用（例如 1Password、Microsoft Authenticator 或 Google Authenticator）扫描右侧二维码，或手动输入密钥。</p>
-      <div class="totp-grid">
-        <div>
-          <div class="qr-card">
-            ${qr ? `<img src="${esc(qr)}" width="240" height="240" alt="用于添加 DSH Relay 管理员二次验证的二维码" loading="lazy">` : `<div class="qr-fallback">${icon('alert', 22)}<span>二维码暂时无法显示，请使用右侧密钥手动添加。</span></div>`}
-          </div>
-          <p class="qr-caption">扫描二维码添加「DSH Relay」</p>
-        </div>
-        <div class="totp-steps">
-          <div>
-            <strong><span class="totp-step-num">1</span>扫描二维码</strong>
-            <p class="field-hint" style="margin-top:5px">在验证器应用中选择「添加账户」，扫描左侧二维码。</p>
-          </div>
-          <div>
-            <strong><span class="totp-step-num">2</span>或手动输入密钥</strong>
-            <div class="totp-secret-line">
-              <code>${esc(secret)}</code>
-              <button type="button" class="inline-icon-btn" data-copy="${esc(secret)}" aria-label="复制 TOTP 密钥" title="复制 TOTP 密钥">${icon('copy', 15)}</button>
-            </div>
-            <p class="field-hint" style="margin-top:5px">账户名填写 admin，类型为基于时间（TOTP），6 位数字、30 秒周期。</p>
-          </div>
-          <div>
-            <strong><span class="totp-step-num">3</span>输入 6 位验证码完成启用</strong>
-            <form data-form="totp-enable" id="totpEnableForm" class="form-stack" style="gap:10px;margin-top:8px" novalidate>
-              <div class="form-alert" data-form-alert="totp-enable" role="alert" hidden></div>
-              <input class="input totp-code-input" id="totpEnableCode" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" aria-label="验证器中的 6 位验证码" spellcheck="false">
-              <button type="submit" class="btn btn-primary btn-block">${icon('shieldCheck', 16)}<span>验证并启用</span></button>
-            </form>
-          </div>
-        </div>
-      </div>`,
-    footer: `<span class="field-hint" style="margin-right:auto">启用后会一次性展示 10 个恢复码。</span><button type="button" class="btn btn-ghost" data-action="close-modal">稍后再设置</button>`,
-  });
-}
-
-function openRecoveryCodes(codes) {
-  activeRecoveryCodes = asArray(codes).map((code) => String(code));
-  openModal({
-    title: '保存二次验证恢复码',
-    eyebrow: '二次验证已启用 · 仅显示一次',
-    size: 'lg',
-    keepLastFocus: true,
-    body: `
-      <p class="recovery-intro">二次验证已启用。以下 <strong>${activeRecoveryCodes.length} 个恢复码</strong>仅显示这一次，每个恢复码可在无法使用验证器时替代动态验证码登录一次。请立即保存到安全的位置。</p>
-      <div class="recovery-grid">${activeRecoveryCodes.map((code) => `<span class="recovery-code">${esc(code)}</span>`).join('')}</div>
-      <div class="one-time-note">${icon('alert', 17)}<span>关闭此窗口后将无法再次查看这些恢复码。请勿截图发送给他人；如果怀疑泄露，请立即更换二次验证设置。</span></div>
-      <div class="modal-actions-row">
-        <button type="button" class="btn btn-soft btn-sm" data-action="copy-recovery-codes">${icon('copy', 14)}<span>复制全部恢复码</span></button>
-        <button type="button" class="btn btn-soft btn-sm" data-action="download-recovery-codes">${icon('download', 14)}<span>下载 TXT</span></button>
-      </div>`,
-    footer: `<button type="button" class="btn btn-primary" data-action="close-modal">${icon('check', 16)}<span>我已保存，完成</span></button>`,
-    onClose: () => { activeRecoveryCodes = []; },
-  });
-}
-
-async function startTotpSetup(btn) {
-  setBusy(btn, true, '正在生成…');
-  try {
-    const data = await api('/admin/api/totp/setup', { method: 'POST', csrf: true, body: {} });
-    if (btn?.isConnected) setBusy(btn, false);
-    openTotpWizard(data);
-  } catch (error) {
-    if (btn?.isConnected) setBusy(btn, false);
-    if (!error?.isAuth) showToast(error?.message || '无法开始设置二次验证，请稍后重试。', 'error');
-  }
-}
-
-async function submitTotpEnable(form) {
-  const alertBox = form.querySelector('[data-form-alert]');
-  const input = form.querySelector('[name="code"]');
-  const submit = form.querySelector('button[type="submit"]');
-  const code = String(input?.value || '').replace(/\s+/g, '');
-  if (!/^\d{6}$/.test(code)) {
-    setFormAlert(alertBox, '请输入验证器中的 6 位数字验证码。');
-    input?.focus();
+async function addPasskeyFlow(btn) {
+  if (!passkeySupported()) {
+    showToast('当前浏览器不支持通行密钥（WebAuthn）。', 'error');
     return;
   }
-  setFormAlert(alertBox, '');
-  setBusy(submit, true, '正在验证…');
+  setBusy(btn, true, '等待通行密钥…');
   try {
-    const data = await api('/admin/api/totp/enable', { method: 'POST', csrf: true, body: { code } });
-    state.totpEnabled = true;
-    if (state.me) state.me.totpEnabled = true;
-    activeRecoveryCodes = [];
-    openRecoveryCodes(data.recoveryCodes);
-    updateTotpBadgeOnly();
-    loadView('settings', { skeleton: false, quiet: true });
+    const options = await api('/admin/api/passkeys/options', { method: 'POST', csrf: true, body: {} });
+    let credential;
+    try { credential = await navigator.credentials.create(creationOptionsToPublicKey(options.options)); }
+    catch (error) { throw new UiError(passkeyErrorMessage(error), 0, error?.name || 'passkey_cancelled'); }
+    if (!credential) throw new UiError('已取消通行密钥注册。', 0, 'passkey_cancelled');
+    await api('/admin/api/passkeys', {
+      method: 'POST', csrf: true, body: { flowId: options.flowId, response: registrationCredentialJSON(credential) },
+    });
+    showToast('已添加新的管理员通行密钥。', 'success');
+    await loadView('settings', { skeleton: false, quiet: true });
   } catch (error) {
-    if (submit?.isConnected) setBusy(submit, false);
-    if (!error?.isAuth) {
-      setFormAlert(alertBox, error?.message || '验证失败，请检查验证码后重试。');
-      if (input) { input.focus(); input.select?.(); }
-    }
+    if (btn?.isConnected) setBusy(btn, false);
+    if (!error?.isAuth) showToast(error?.message || '无法添加通行密钥，请稍后重试。', 'error');
   }
 }
 
-async function submitTotpDisable(form) {
-  const alertBox = form.querySelector('[data-form-alert]');
-  const passwordInput = form.querySelector('[name="password"]');
-  const codeInput = form.querySelector('[name="code"]');
-  const submit = form.querySelector('button[type="submit"]');
-  const password = String(passwordInput?.value || '');
-  const code = String(codeInput?.value || '').replace(/\s+/g, '');
-  if (!password) { setFormAlert(alertBox, '请输入当前管理员密码。'); passwordInput?.focus(); return; }
-  if (!/^\d{6}$/.test(code)) { setFormAlert(alertBox, '请输入验证器中的 6 位动态验证码。'); codeInput?.focus(); return; }
-  setFormAlert(alertBox, '');
-  setBusy(submit, true, '正在关闭…');
+async function deletePasskeyFlow(btn) {
+  const id = btn.dataset.id || '';
+  const name = btn.dataset.name || '此通行密钥';
+  if (!id) return;
+  const confirmed = await confirmDialog({
+    title: '删除管理员通行密钥？',
+    eyebrow: '删除通行密钥',
+    message: `将删除通行密钥「<strong>${esc(name)}</strong>」。删除后，对应密码管理器或设备不能再用它登录控制台。`,
+    confirmText: '删除通行密钥',
+    warning: '请确认仍有另一个可用的管理员通行密钥，避免把自己锁在控制台之外。',
+  });
+  if (!confirmed) return;
+  setBusy(btn, true, '正在删除…');
   try {
-    await api('/admin/api/totp/disable', { method: 'POST', csrf: true, body: { password, code } });
-    state.totpEnabled = false;
-    showToast('二次验证已关闭', 'success');
+    await api('/admin/api/passkeys/delete', { method: 'POST', csrf: true, body: { id } });
+    showToast('管理员通行密钥已删除。', 'success');
     await loadView('settings', { skeleton: false, quiet: true });
   } catch (error) {
-    if (submit?.isConnected) setBusy(submit, false);
-    if (!error?.isAuth) {
-      setFormAlert(alertBox, error?.message || '关闭失败，请检查密码与验证码。');
-      if (error?.status === 401) { if (passwordInput) { passwordInput.value = ''; passwordInput.focus(); } }
-      else if (codeInput) { codeInput.focus(); codeInput.select?.(); }
-    }
+    if (btn?.isConnected) setBusy(btn, false);
+    if (!error?.isAuth) showToast(error?.message || '删除通行密钥失败，请稍后重试。', 'error');
   }
 }
 
@@ -2947,36 +3158,6 @@ async function submitSettings(form) {
   }
 }
 
-async function submitPassword(form) {
-  const alertBox = form.querySelector('[data-form-alert]');
-  const submit = form.querySelector('button[type="submit"]');
-  const stateValues = updatePasswordFormRules(form);
-  if (!stateValues) return;
-  const { current, next, confirm, rules } = stateValues;
-  setFormAlert(alertBox, '');
-  if (!current) { setFormAlert(alertBox, '请输入当前管理员密码。'); form.querySelector('[name="currentPassword"]')?.focus(); return; }
-  if (next.length < 12) { setFormAlert(alertBox, '新密码至少需要 12 个字符。'); form.querySelector('[name="newPassword"]')?.focus(); return; }
-  if (next.length > 256) { setFormAlert(alertBox, '新密码过长，请控制在 256 个字符以内。'); return; }
-  if (!rules.match) { setFormAlert(alertBox, '两次输入的新密码不一致。'); form.querySelector('[name="confirmPassword"]')?.focus(); return; }
-  if (next === current) { setFormAlert(alertBox, '新密码不能与当前密码相同。'); form.querySelector('[name="newPassword"]')?.focus(); return; }
-  setBusy(submit, true, '正在更新…');
-  try {
-    await api('/admin/api/password', { method: 'POST', csrf: true, body: { currentPassword: current, newPassword: next } });
-    showToast('管理员密码已更新，其他会话已退出。', 'success');
-    await loadView('settings', { skeleton: false, quiet: true });
-  } catch (error) {
-    if (submit?.isConnected) setBusy(submit, false);
-    if (error?.isAuth) return;
-    const message = error?.message || '密码更新失败，请稍后重试。';
-    if (alertBox?.isConnected) setFormAlert(alertBox, message);
-    else showToast(message, 'error');
-    if (error?.status === 401 && error?.code === 'invalid-password') {
-      const cur = form.querySelector('[name="currentPassword"]');
-      if (cur) { cur.value = ''; cur.focus(); }
-    }
-  }
-}
-
 async function revokeSessionFlow(btn) {
   const id = btn.dataset.id || '';
   const isCurrent = btn.dataset.current === 'true';
@@ -2984,7 +3165,7 @@ async function revokeSessionFlow(btn) {
   const confirmed = await confirmDialog(isCurrent ? {
     title: '退出当前管理员会话？',
     eyebrow: '退出当前会话',
-    message: '退出后，当前浏览器会立即返回登录页面，需要重新输入管理员密码。',
+    message: '退出后，当前浏览器会立即返回登录页面，需要使用通行密钥重新登录。',
     confirmText: '退出当前会话',
     warning: '本页面上尚未保存的输入将会丢失。',
   } : {
@@ -2992,7 +3173,7 @@ async function revokeSessionFlow(btn) {
     eyebrow: '撤销会话',
     message: `将撤销管理员会话 <span class="mono">${esc(shortId(id, 12))}</span>${session?.ip ? `（IP ${esc(session.ip)}）` : ''}。`,
     confirmText: '确认撤销',
-    warning: '对应浏览器会立即退出登录，需要重新验证密码后才能进入控制台。',
+    warning: '对应浏览器会立即退出登录，需要使用通行密钥重新登录后才能进入控制台。',
   });
   if (!confirmed) return;
   setBusy(btn, true, isCurrent ? '正在退出…' : '撤销中…');
@@ -3058,19 +3239,6 @@ async function logoutFlow() {
    Event wiring
    -------------------------------------------------------------------------- */
 
-function toggleSecretInput(btn) {
-  const targetId = btn.dataset.target || '';
-  const input = document.getElementById(targetId);
-  if (!input) return;
-  const show = input.type === 'password';
-  input.type = show ? 'text' : 'password';
-  btn.classList.toggle('is-on', show);
-  btn.setAttribute('aria-pressed', String(show));
-  btn.setAttribute('aria-label', show ? '隐藏密码' : '显示密码');
-  btn.title = show ? '隐藏密码' : '显示密码';
-  btn.innerHTML = icon(show ? 'eyeOff' : 'eye', 18);
-}
-
 function toggleAuditRow(btn) {
   const id = btn.dataset.id || '';
   const entry = btn.closest('.audit-entry');
@@ -3107,13 +3275,6 @@ async function onDelegatedClick(event) {
   if (copyTrigger) {
     event.preventDefault();
     await copyText(copyTrigger.dataset.copy || '', copyTrigger);
-    return;
-  }
-
-  const secretToggle = target.closest('[data-toggle-secret]');
-  if (secretToggle) {
-    event.preventDefault();
-    toggleSecretInput(secretToggle);
     return;
   }
 
@@ -3216,31 +3377,39 @@ async function onDelegatedClick(event) {
       renderCurrentView();
       await fetchAuditOnly({ quiet: true, clearExpanded: true });
       break;
-    case 'start-totp':
-      await startTotpSetup(actionEl);
-      break;
     case 'revoke-session':
       await revokeSessionFlow(actionEl);
       break;
     case 'revoke-other-sessions':
       await revokeOtherSessionsFlow(actionEl);
       break;
-    case 'copy-recovery-codes':
-      if (activeRecoveryCodes.length) await copyText(activeRecoveryCodes.join('\n'), actionEl);
+    case 'add-passkey':
+      await addPasskeyFlow(actionEl);
       break;
-    case 'download-recovery-codes': {
-      if (!activeRecoveryCodes.length) break;
-      const body = [
-        'DSH Relay 二次验证恢复码',
-        `生成时间：${fmtFull(Date.now())}`,
-        '每个恢复码只能使用一次，请妥善保存，不要分享给他人。',
-        '',
-        ...activeRecoveryCodes,
-        '',
-      ].join('\n');
-      if (downloadText('dsh-relay-recovery-codes.txt', body)) showToast('恢复码文件已生成下载', 'success', { duration: 2800 });
+    case 'delete-passkey':
+      await deletePasskeyFlow(actionEl);
       break;
-    }
+    case 'refresh-remote':
+      await loadView('remote', { skeleton: false, quiet: false });
+      break;
+    case 'select-remote-workspace':
+      await selectRemoteWorkspaceFlow(actionEl.dataset.id || '');
+      break;
+    case 'open-remote-session':
+      await openRemoteSessionFlow(actionEl);
+      break;
+    case 'create-remote-session':
+      await createRemoteSessionFlow(actionEl);
+      break;
+    case 'clear-session-cache':
+      await clearSessionCacheFlow(actionEl);
+      break;
+    case 'clear-instance-cache':
+      await clearInstanceCacheFlow(actionEl);
+      break;
+    case 'clear-all-cache':
+      await clearAllCacheFlow(actionEl);
+      break;
     default:
       break;
   }
@@ -3263,9 +3432,6 @@ async function onDelegatedSubmit(event) {
     case 'rename-instance': await submitRenameInstance(form); break;
     case 'create-key': await submitCreateKey(form); break;
     case 'settings': await submitSettings(form); break;
-    case 'password': await submitPassword(form); break;
-    case 'totp-enable': await submitTotpEnable(form); break;
-    case 'totp-disable': await submitTotpDisable(form); break;
     default: break;
   }
 }
@@ -3294,15 +3460,8 @@ function onDelegatedInput(event) {
     }, 340);
     return;
   }
-  if (target.id === 'totpEnableCode' || target.id === 'totpDisableCode') {
-    const cleaned = target.value.replace(/\D+/g, '').slice(0, 6);
-    if (target.value !== cleaned) target.value = cleaned;
-    return;
-  }
   const renameForm = target.closest('form[data-form="rename-instance"]');
   if (renameForm) { updateRenameFormState(renameForm); return; }
-  if (target.closest('#passwordForm')) { updatePasswordFormRules(target.form); return; }
-  if (target.closest('#setupForm')) { updateSetupRules(); return; }
 }
 
 function onDelegatedChange(event) {
@@ -3313,6 +3472,8 @@ function onDelegatedChange(event) {
     state.audit.expanded.clear();
     if (auditDebounce) { window.clearTimeout(auditDebounce); auditDebounce = null; }
     fetchAuditOnly({ quiet: true, clearExpanded: true });
+  } else if (target.id === 'remoteInstance' && target instanceof HTMLSelectElement) {
+    void selectRemoteInstanceFlow(target.value);
   }
 }
 

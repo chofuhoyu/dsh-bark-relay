@@ -2,12 +2,12 @@ import http from 'node:http'
 import { createReadStream, existsSync, statSync } from 'node:fs'
 import { extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { Algorithm, hash as argonHash, verify as argonVerify } from '@node-rs/argon2'
-import QRCode from 'qrcode'
+import {
+  generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse,
+} from '@simplewebauthn/server'
 import { WebSocketServer } from 'ws'
 import {
-  decryptText, digest, encryptText, ensureDataDir, generateInstanceKeyPair, generateRecoveryCodes,
-  generateTotpSecret, loadMasterKey, normalizeCode, randomToken, randomUUID, safeEqual, totpUri, verifyTotp, verifyTotpCounter,
+  ensureDataDir, normalizeCode, randomToken, randomUUID, safeEqual,
 } from './crypto.js'
 import { Store } from './db.js'
 import { DISPLAY_MODES, RelayHub } from './hub.js'
@@ -19,6 +19,9 @@ const ADMIN_COOKIE = 'dsh_relay_admin'
 const ADMIN_IDLE_MS = 2 * 60 * 60 * 1000
 const ADMIN_ABSOLUTE_MS = 12 * 60 * 60 * 1000
 const JSON_LIMIT = 1024 * 1024
+const PASSKEY_FLOW_TTL_MS = 5 * 60_000
+const PASSKEY_FLOW_LIMIT = 200
+const MAX_ADMIN_PASSKEYS = 20
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -147,12 +150,6 @@ function socketUpgradeError(socket, status, message) {
   socket.destroy()
 }
 
-function validatePassword(password) {
-  if (typeof password !== 'string' || password.length < 12) return '密码至少需要 12 个字符'
-  if (password.length > 256) return '密码过长'
-  return null
-}
-
 function normalizePublicUrl(value) {
   let url
   try { url = new URL(String(value).trim()) } catch { return null }
@@ -175,11 +172,11 @@ export function createRelayServer(options) {
   const dataDir = resolve(options.dataDir)
   ensureDataDir(dataDir)
   const publicDir = resolve(options.publicDir ?? DEFAULT_PUBLIC_DIR)
-  const masterKey = loadMasterKey(dataDir)
   const store = new Store(dataDir)
   const startedAt = Date.now()
   const loginAttempts = new Map()
   const enrollAttempts = new Map()
+  const passkeyFlows = new Map()
   const adminWss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 })
   const browserWss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 })
   const pluginWss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 })
@@ -209,6 +206,7 @@ export function createRelayServer(options) {
       instanceOnline: onlineSet.has(link.instance_id),
     }))
     const active = links.filter(link => link.disabled_at === null && link.instanceOnline)
+    const cache = store.sessionCacheStats()
     let db = { path: '', bytes: 0, exists: false }
     try { db = store.databaseInfo() } catch {}
     const mem = process.memoryUsage()
@@ -231,11 +229,12 @@ export function createRelayServer(options) {
         uploadsActive: runtime.uploads.filter(item => item.status === 'uploading').length,
         pluginsOnline: instances.filter(item => item.online).length,
         adminSessions: store.listAdminSessions().length,
+        cachedSessions: cache.sessions, cachedMessages: cache.messages, cachedBytes: cache.bytes,
       },
       instances, links,
       activeRooms: runtime.activeRooms.map(room => ({ ...room, url: `${hub.publicBase()}/relay/${room.token}` })),
       uploads: runtime.uploads,
-      admin: { totpEnabled: store.getAdmin()?.totp_enabled === 1 },
+      admin: { passkeyCount: store.countAdminPasskeys() },
     }
     return overview
   }
@@ -243,6 +242,47 @@ export function createRelayServer(options) {
   const hub = new RelayHub({ store, getAdminOverview: adminOverview })
   if (hub.snapshotRuntime().onlinePlugins === undefined) {
     // Kept for clarity: online counts are computed from activeRooms below.
+  }
+
+  function storageOverview() {
+    const rows = store.listSessionSnapshots()
+    const grouped = new Map()
+    for (const row of rows) {
+      let group = grouped.get(row.instance_id)
+      if (!group) {
+        group = { sessions: [], bytes: 0, messageCount: 0, lastUpdatedAt: null }
+        grouped.set(row.instance_id, group)
+      }
+      group.sessions.push({
+        sessionId: row.session_id,
+        title: row.title || 'DSH 会话',
+        bytes: Number(row.bytes) || 0,
+        messageCount: Number(row.message_count) || 0,
+        oldestSeq: row.oldest_seq === null || row.oldest_seq === undefined ? null : Number(row.oldest_seq),
+        reachedStart: row.reached_start === 1,
+        updatedAt: row.updated_at,
+      })
+      group.bytes += Number(row.bytes) || 0
+      group.messageCount += Number(row.message_count) || 0
+      group.lastUpdatedAt = Math.max(group.lastUpdatedAt ?? 0, Number(row.updated_at) || 0) || null
+    }
+    const instances = store.listInstances().map(instance => {
+      const group = grouped.get(instance.id) ?? { sessions: [], bytes: 0, messageCount: 0, lastUpdatedAt: null }
+      return {
+        id: instance.id,
+        label: instance.label,
+        status: instance.status,
+        online: hub.instanceOnline(instance.id),
+        sessionCount: group.sessions.length,
+        messageCount: group.messageCount,
+        bytes: group.bytes,
+        lastUpdatedAt: group.lastUpdatedAt,
+        sessions: group.sessions.sort((left, right) => (right.updatedAt || 0) - (left.updatedAt || 0)),
+      }
+    }).sort((left, right) => right.bytes - left.bytes || String(left.label).localeCompare(String(right.label)))
+    let db = { path: '', bytes: 0, exists: false }
+    try { db = store.databaseInfo() } catch {}
+    return { total: store.sessionCacheStats(), database: db, instances }
   }
 
   function adminSessionFromRequest(req, { touch = true } = {}) {
@@ -281,79 +321,247 @@ export function createRelayServer(options) {
     return session
   }
 
+  function passkeySite(req) {
+    const originHeader = typeof req?.headers?.origin === 'string' ? req.headers.origin : ''
+    if (originHeader && checkOrigin(req)) {
+      try {
+        const url = new URL(originHeader)
+        if (url.protocol === 'https:' || url.protocol === 'http:') return { origin: url.origin, rpID: url.hostname }
+      } catch {}
+    }
+    const value = normalizePublicUrl(store.getSetting('public_url'))
+    if (!value) return null
+    try {
+      const url = new URL(value)
+      return { origin: url.origin, rpID: url.hostname }
+    } catch { return null }
+  }
+
+  function passkeyTransports(row) {
+    try {
+      const value = JSON.parse(row.transports)
+      return Array.isArray(value) ? value.filter(item => typeof item === 'string') : []
+    } catch { return [] }
+  }
+
+  function publicPasskey(row) {
+    return {
+      id: row.id,
+      name: row.name,
+      transports: passkeyTransports(row),
+      aaguid: row.aaguid,
+      deviceType: row.device_type,
+      backedUp: row.backed_up === 1,
+      createdAt: row.created_at,
+      lastUsedAt: row.last_used_at,
+    }
+  }
+
+  function rememberPasskeyFlow(kind, challenge, site) {
+    const now = Date.now()
+    for (const [id, flow] of passkeyFlows) if (flow.expiresAt <= now) passkeyFlows.delete(id)
+    while (passkeyFlows.size >= PASSKEY_FLOW_LIMIT) passkeyFlows.delete(passkeyFlows.keys().next().value)
+    const flowId = randomToken(18)
+    passkeyFlows.set(flowId, { kind, challenge, expiresAt: now + PASSKEY_FLOW_TTL_MS, site })
+    return flowId
+  }
+
+  function takePasskeyFlow(flowId, kind) {
+    const id = String(flowId ?? '')
+    const flow = passkeyFlows.get(id)
+    passkeyFlows.delete(id)
+    if (!flow || flow.kind !== kind || flow.expiresAt <= Date.now()) return undefined
+    return flow
+  }
+
+  function authGate(ip) {
+    let attempt = loginAttempts.get(ip)
+    if (!attempt || Date.now() > attempt.resetAt) {
+      attempt = { count: 0, resetAt: Date.now() + 15 * 60_000 }
+      loginAttempts.set(ip, attempt)
+    }
+    return attempt
+  }
+
+  function noteLoginFailure(ip, reason) {
+    authGate(ip).count += 1
+    store.audit('admin.login_failed', { actor: 'anonymous', detail: { ip, reason } })
+  }
+
+  async function registrationOptions(site) {
+    if (!site) throw Object.assign(new Error('无法确定当前访问地址，无法创建通行密钥'), { code: 'invalid_public_url' })
+    return await generateRegistrationOptions({
+      rpName: 'DSH Relay',
+      rpID: site.rpID,
+      userName: 'admin',
+      userDisplayName: 'DSH Relay 管理员',
+      userID: Buffer.from(store.getOrCreateAdminUserId(), 'utf8'),
+      timeout: 120_000,
+      attestationType: 'none',
+      excludeCredentials: store.listAdminPasskeys().map(row => ({
+        id: row.id, transports: passkeyTransports(row),
+      })),
+      authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+    })
+  }
+
+  async function authenticationOptions(site) {
+    if (!site) throw Object.assign(new Error('无法确定当前访问地址，无法使用通行密钥'), { code: 'invalid_public_url' })
+    return await generateAuthenticationOptions({
+      rpID: site.rpID,
+      timeout: 120_000,
+      allowCredentials: store.listAdminPasskeys().map(row => ({
+        id: row.id, transports: passkeyTransports(row),
+      })),
+      userVerification: 'required',
+    })
+  }
+
+  async function verifyRegistration(response, challenge, { name, site }) {
+    if (!site) throw Object.assign(new Error('无法确定当前访问地址，无法验证通行密钥'), { code: 'invalid_public_url' })
+    const verification = await verifyRegistrationResponse({
+      response, expectedChallenge: challenge, expectedOrigin: site.origin, expectedRPID: site.rpID,
+    })
+    if (!verification.verified || !verification.registrationInfo) {
+      throw Object.assign(new Error('通行密钥验证失败，请重试'), { code: 'verification_failed' })
+    }
+    const info = verification.registrationInfo
+    const credential = info.credential
+    if (!credential?.id || !credential.publicKey) {
+      throw Object.assign(new Error('通行密钥数据不完整'), { code: 'verification_failed' })
+    }
+    const transports = Array.isArray(credential.transports)
+      ? credential.transports
+      : Array.isArray(response?.response?.transports) ? response.response.transports : []
+    const saved = store.addAdminPasskey({
+      id: credential.id,
+      publicKey: Buffer.from(credential.publicKey).toString('base64url'),
+      counter: credential.counter,
+      transports,
+      aaguid: info.aaguid,
+      name,
+      deviceType: info.credentialDeviceType,
+      backedUp: info.credentialBackedUp,
+    })
+    return { passkey: saved, deviceType: info.credentialDeviceType, backedUp: info.credentialBackedUp }
+  }
+
   async function handleAdminApi(req, res, url) {
     const path = url.pathname
     const method = req.method ?? 'GET'
 
     if (path === '/admin/api/bootstrap-state' && method === 'GET') {
-      const admin = store.getAdmin()
       const session = adminSessionFromRequest(req, { touch: false })
       return json(res, 200, {
-        setupRequired: !admin, authenticated: Boolean(session),
+        setupRequired: !store.hasAdminPasskeys(), authenticated: Boolean(session),
+        passkeyCount: store.countAdminPasskeys(),
         publicUrl: hub.publicBase(), version: VERSION,
       })
     }
 
-    if (path === '/admin/api/setup' && method === 'POST') {
-      if (store.getAdmin()) return json(res, 409, { code: 'already-setup', message: '管理员已经初始化' })
+    if (path === '/admin/api/setup/passkey/options' && method === 'POST') {
+      if (store.hasAdminPasskeys()) return json(res, 409, { code: 'already-setup', message: '管理员已经初始化' })
       if (!checkOrigin(req)) return json(res, 403, { code: 'origin', message: '来源校验失败' })
+      const ip = clientIp(req)
+      if (authGate(ip).count >= 12) return json(res, 429, { code: 'rate_limited', message: '尝试过于频繁，请稍后再试' })
       const body = await readJson(req)
       const code = normalizeCode(body.code)
       const expected = normalizeCode(store.getMeta('bootstrap_code'))
       if (!expected || !safeEqual(code, expected)) {
-        store.audit('admin.setup_failed', { actor: 'anonymous', detail: { ip: clientIp(req) } })
+        authGate(ip).count += 1
+        store.audit('admin.setup_failed', { actor: 'anonymous', detail: { ip } })
         return json(res, 403, { code: 'invalid-code', message: '初始化码不正确' })
       }
-      const problem = validatePassword(body.password)
-      if (problem) return json(res, 422, { code: 'invalid-password', message: problem })
-      const passwordHash = await argonHash(String(body.password), { algorithm: Algorithm.Argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 })
-      store.createAdmin(passwordHash)
-      const csrf = randomToken(24)
-      const session = store.createAdminSession({ csrf, ip: clientIp(req), userAgent: req.headers['user-agent'], idleMs: ADMIN_IDLE_MS, absoluteMs: ADMIN_ABSOLUTE_MS })
-      store.audit('admin.created', { actor: 'admin', detail: { ip: clientIp(req) } })
-      hub.broadcastAdmin()
-      return json(res, 200, { ok: true, csrf: session.csrf, totpEnabled: false }, { 'set-cookie': makeCookie(session.token, secureCookies()) })
+      try {
+        const site = passkeySite(req)
+        const options = await registrationOptions(site)
+        const flowId = rememberPasskeyFlow('setup', options.challenge, site)
+        return json(res, 200, { flowId, options })
+      } catch (error) {
+        return json(res, 500, errorPayload(error))
+      }
     }
 
-    if (path === '/admin/api/login' && method === 'POST') {
-      const ip = clientIp(req)
-      const attempt = loginAttempts.get(ip) ?? { count: 0, resetAt: Date.now() + 15 * 60_000 }
-      if (Date.now() > attempt.resetAt) { attempt.count = 0; attempt.resetAt = Date.now() + 15 * 60_000 }
-      if (attempt.count >= 12) return json(res, 429, { code: 'rate_limited', message: '尝试过于频繁，请稍后再试' })
+    if (path === '/admin/api/setup/passkey/verify' && method === 'POST') {
+      if (store.hasAdminPasskeys()) return json(res, 409, { code: 'already-setup', message: '管理员已经初始化' })
       if (!checkOrigin(req)) return json(res, 403, { code: 'origin', message: '来源校验失败' })
-      const admin = store.getAdmin()
-      if (!admin) return json(res, 409, { code: 'setup-required', message: '请先完成初始化' })
       const body = await readJson(req)
-      let valid = false
-      try { valid = await argonVerify(admin.password_hash, String(body.password ?? '')) } catch { valid = false }
-      let secondFactor = valid
-      if (valid && admin.totp_enabled === 1) {
-        const secret = decryptText(masterKey, admin.totp_secret)
-        const counter = secret ? verifyTotpCounter(secret, body.totp) : null
-        if (counter !== null) {
-          const lastStep = Number(store.getMeta('totp_last_step') ?? '-1')
-          if (counter > lastStep) {
-            store.setMeta('totp_last_step', String(counter))
-            secondFactor = true
-          } else {
-            secondFactor = false
-          }
-        } else {
-          const codeHash = digest(normalizeCode(body.totp))
-          secondFactor = store.consumeRecoveryCode(codeHash)
-        }
+      const flow = takePasskeyFlow(body.flowId, 'setup')
+      if (!flow) return json(res, 400, { code: 'invalid-flow', message: '注册请求已过期，请重新开始' })
+      const ip = clientIp(req)
+      try {
+        await verifyRegistration(body.response, flow.challenge, { name: '管理员通行密钥', site: flow.site })
+      } catch (error) {
+        store.audit('admin.setup_failed', { actor: 'anonymous', detail: { ip } })
+        return json(res, 400, { code: error.code ?? 'verification_failed', message: error.message ?? '通行密钥验证失败，请重试' })
       }
-      if (!valid || !secondFactor) {
-        attempt.count += 1
-        loginAttempts.set(ip, attempt)
-        store.audit('admin.login_failed', { actor: 'anonymous', detail: { ip, reason: valid ? 'totp' : 'password' } })
-        return json(res, 401, { code: 'invalid-credentials', message: admin.totp_enabled ? '密码或二次验证码不正确' : '密码不正确' })
+      const csrf = randomToken(24)
+      const session = store.createAdminSession({ csrf, ip, userAgent: req.headers['user-agent'], idleMs: ADMIN_IDLE_MS, absoluteMs: ADMIN_ABSOLUTE_MS })
+      store.audit('admin.created', { actor: 'admin', detail: { ip } })
+      loginAttempts.delete(ip)
+      hub.broadcastAdmin()
+      return json(res, 200, {
+        ok: true, csrf: session.csrf, passkeyCount: store.countAdminPasskeys(),
+      }, { 'set-cookie': makeCookie(session.token, secureCookies()) })
+    }
+
+    if (path === '/admin/api/login/passkey/options' && method === 'POST') {
+      const ip = clientIp(req)
+      if (authGate(ip).count >= 12) return json(res, 429, { code: 'rate_limited', message: '尝试过于频繁，请稍后再试' })
+      if (!checkOrigin(req)) return json(res, 403, { code: 'origin', message: '来源校验失败' })
+      if (!store.hasAdminPasskeys()) return json(res, 409, { code: 'setup-required', message: '请先完成初始化' })
+      try {
+        const site = passkeySite(req)
+        const options = await authenticationOptions(site)
+        const flowId = rememberPasskeyFlow('login', options.challenge, site)
+        return json(res, 200, { flowId, options })
+      } catch (error) {
+        return json(res, 500, errorPayload(error))
       }
+    }
+
+    if (path === '/admin/api/login/passkey/verify' && method === 'POST') {
+      const ip = clientIp(req)
+      if (authGate(ip).count >= 12) return json(res, 429, { code: 'rate_limited', message: '尝试过于频繁，请稍后再试' })
+      if (!checkOrigin(req)) return json(res, 403, { code: 'origin', message: '来源校验失败' })
+      if (!store.hasAdminPasskeys()) return json(res, 409, { code: 'setup-required', message: '请先完成初始化' })
+      const body = await readJson(req)
+      const flow = takePasskeyFlow(body.flowId, 'login')
+      if (!flow) return json(res, 400, { code: 'invalid-flow', message: '登录请求已过期，请重新尝试' })
+      const response = body.response
+      const row = response && typeof response.id === 'string' ? store.getAdminPasskey(response.id) : undefined
+      if (!row) {
+        noteLoginFailure(ip, 'passkey')
+        return json(res, 401, { code: 'invalid-credentials', message: '通行密钥无效或尚未注册' })
+      }
+      const site = flow.site
+      let verification
+      try {
+        verification = await verifyAuthenticationResponse({
+          response,
+          expectedChallenge: flow.challenge,
+          expectedOrigin: site?.origin ?? '',
+          expectedRPID: site?.rpID ?? '',
+          credential: {
+            id: row.id,
+            publicKey: Buffer.from(row.public_key, 'base64url'),
+            counter: Number(row.counter) || 0,
+            transports: passkeyTransports(row),
+          },
+        })
+      } catch { verification = { verified: false } }
+      if (!verification.verified) {
+        noteLoginFailure(ip, 'passkey')
+        return json(res, 401, { code: 'invalid-credentials', message: '通行密钥验证失败，请重试' })
+      }
+      store.updateAdminPasskeyUsage(row.id, { counter: verification.authenticationInfo.newCounter })
       loginAttempts.delete(ip)
       const csrf = randomToken(24)
       const session = store.createAdminSession({ csrf, ip, userAgent: req.headers['user-agent'], idleMs: ADMIN_IDLE_MS, absoluteMs: ADMIN_ABSOLUTE_MS })
-      store.audit('admin.logged_in', { actor: 'admin', detail: { ip } })
-      return json(res, 200, { ok: true, csrf: session.csrf, totpEnabled: admin.totp_enabled === 1 }, { 'set-cookie': makeCookie(session.token, secureCookies()) })
+      store.audit('admin.logged_in', { actor: 'admin', detail: { ip, passkeyId: row.id } })
+      return json(res, 200, {
+        ok: true, csrf: session.csrf, passkeyCount: store.countAdminPasskeys(),
+      }, { 'set-cookie': makeCookie(session.token, secureCookies()) })
     }
 
     if (path === '/admin/api/logout' && method === 'POST') {
@@ -368,8 +576,9 @@ export function createRelayServer(options) {
     if (path === '/admin/api/me' && method === 'GET') {
       const session = requireAdmin(req, res)
       if (!session) return
-      const admin = store.getAdmin()
-      return json(res, 200, { authenticated: true, csrf: session.csrf, totpEnabled: admin?.totp_enabled === 1 })
+      return json(res, 200, {
+        authenticated: true, csrf: session.csrf, passkeyCount: store.countAdminPasskeys(),
+      })
     }
 
     if (path === '/admin/api/overview' && method === 'GET') {
@@ -541,62 +750,122 @@ export function createRelayServer(options) {
       } })
     }
 
-    if (path === '/admin/api/password' && method === 'POST') {
-      const session = requireAdmin(req, res, { csrf: true }); if (!session) return
-      const body = await readJson(req)
-      const admin = store.getAdmin()
-      let valid = false
-      try { valid = await argonVerify(admin.password_hash, String(body.currentPassword ?? '')) } catch {}
-      if (!valid) return json(res, 401, { code: 'invalid-password', message: '当前密码不正确' })
-      const problem = validatePassword(body.newPassword)
-      if (problem) return json(res, 422, { code: 'invalid-password', message: problem })
-      const passwordHash = await argonHash(String(body.newPassword), { algorithm: Algorithm.Argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 })
-      store.updateAdmin({ password_hash: passwordHash })
-      store.deleteOtherAdminSessions(session.token_hash)
-      store.audit('admin.password_changed', { actor: 'admin' })
-      hub.broadcastAdmin()
-      return json(res, 200, { ok: true })
+    if (path === '/admin/api/storage' && method === 'GET') {
+      if (!requireAdmin(req, res)) return
+      return json(res, 200, storageOverview())
     }
 
-    if (path === '/admin/api/totp/setup' && method === 'POST') {
-      const session = requireAdmin(req, res, { csrf: true }); if (!session) return
-      const admin = store.getAdmin(); if (!admin) return
-      if (admin.totp_enabled === 1) return json(res, 409, { code: 'already-enabled', message: '二次验证已经启用，如需更换请先关闭' })
-      const secret = generateTotpSecret()
-      store.setMeta('totp_pending', encryptText(masterKey, secret))
-      const uri = totpUri(secret, 'admin', 'DSH Relay')
-      const qr = await QRCode.toDataURL(uri, { margin: 1, width: 240, color: { dark: '#0f172a', light: '#ffffff' } })
-      return json(res, 200, { secret, uri, qr })
-    }
-    if (path === '/admin/api/totp/enable' && method === 'POST') {
+    if (path === '/admin/api/storage/clear' && method === 'POST') {
       const session = requireAdmin(req, res, { csrf: true }); if (!session) return
       const body = await readJson(req)
-      const secret = decryptText(masterKey, store.getMeta('totp_pending'))
-      if (!secret) return json(res, 409, { code: 'no-pending', message: '请先开始设置二次验证' })
-      if (!verifyTotp(secret, body.code)) return json(res, 422, { code: 'invalid-code', message: '验证码不正确，请校准时间后重试' })
-      const codes = generateRecoveryCodes(10)
-      store.updateAdmin({ totp_secret: encryptText(masterKey, secret), totp_enabled: 1, totp_recovery: JSON.stringify(codes.map(code => digest(normalizeCode(code)))) })
-      const usedStep = verifyTotpCounter(secret, body.code)
-      if (usedStep !== null) store.setMeta('totp_last_step', String(usedStep))
-      store.deleteMeta('totp_pending')
-      store.audit('admin.totp_enabled', { actor: 'admin' })
+      const all = body.all === true
+      const instanceId = body.instanceId === undefined || body.instanceId === null ? null : String(body.instanceId)
+      const sessionId = body.sessionId === undefined || body.sessionId === null ? null : String(body.sessionId)
+      if (!all && !instanceId) return json(res, 422, { code: 'invalid-scope', message: '请指定要清理的实例或会话缓存' })
+      if (instanceId && !store.getInstance(instanceId)) return json(res, 404, { code: 'not_found', message: '实例不存在' })
+      if (sessionId && !instanceId) return json(res, 422, { code: 'invalid-scope', message: '清理单个会话缓存时需要提供实例' })
+      const result = store.clearSessionSnapshots(all ? {} : { instanceId, sessionId })
+      store.audit('session_cache.cleared', {
+        actor: 'admin', instanceId: all ? null : instanceId, sessionId: sessionId ?? null,
+        detail: { all, removed: result.removed, bytes: result.bytes },
+      })
       hub.broadcastAdmin()
-      return json(res, 200, { ok: true, recoveryCodes: codes })
+      return json(res, 200, { ok: true, removed: result.removed, bytes: result.bytes })
     }
-    if (path === '/admin/api/totp/disable' && method === 'POST') {
+
+    if (path === '/admin/api/remote/catalog' && method === 'GET') {
+      if (!requireAdmin(req, res)) return
+      const instanceId = String(url.searchParams.get('instanceId') ?? '')
+      if (!instanceId) return json(res, 422, { code: 'bad_request', message: '请选择 DSH 实例' })
+      try {
+        return json(res, 200, { ok: true, ...await hub.remoteCatalog(instanceId) })
+      } catch (error) {
+        return json(res, bodyErrorStatus(error), errorPayload(error))
+      }
+    }
+
+    if (path === '/admin/api/remote/open' && method === 'POST') {
       const session = requireAdmin(req, res, { csrf: true }); if (!session) return
       const body = await readJson(req)
-      const admin = store.getAdmin()
-      let valid = false
-      try { valid = await argonVerify(admin.password_hash, String(body.password ?? '')) } catch {}
-      const secret = decryptText(masterKey, admin.totp_secret)
-      const second = valid && secret ? verifyTotp(secret, body.code) : false
-      if (!valid || !second) return json(res, 401, { code: 'invalid-credentials', message: '密码或验证码不正确' })
-      store.updateAdmin({ totp_secret: null, totp_enabled: 0, totp_recovery: null })
-      store.deleteMeta('totp_last_step')
-      store.audit('admin.totp_disabled', { actor: 'admin' })
+      try {
+        const link = await hub.remoteSessionLink(String(body.instanceId ?? ''), String(body.sessionId ?? ''), String(body.title ?? ''))
+        return json(res, 200, { ok: true, ...link })
+      } catch (error) {
+        return json(res, bodyErrorStatus(error), errorPayload(error))
+      }
+    }
+
+    if (path === '/admin/api/remote/create' && method === 'POST') {
+      const session = requireAdmin(req, res, { csrf: true }); if (!session) return
+      const body = await readJson(req)
+      try {
+        const result = await hub.createRemoteSession(String(body.instanceId ?? ''), String(body.workspaceId ?? ''))
+        return json(res, 200, { ok: true, ...result })
+      } catch (error) {
+        return json(res, bodyErrorStatus(error), errorPayload(error))
+      }
+    }
+
+    if (path === '/admin/api/passkeys' && method === 'GET') {
+      if (!requireAdmin(req, res)) return
+      return json(res, 200, { passkeys: store.listAdminPasskeys().map(publicPasskey) })
+    }
+
+    if (path === '/admin/api/passkeys/options' && method === 'POST') {
+      const session = requireAdmin(req, res, { csrf: true }); if (!session) return
+      if (store.countAdminPasskeys() >= MAX_ADMIN_PASSKEYS) {
+        return json(res, 409, { code: 'too-many-passkeys', message: '通行密钥数量已达上限' })
+      }
+      try {
+        const site = passkeySite(req)
+        const options = await registrationOptions(site)
+        const flowId = rememberPasskeyFlow('register', options.challenge, site)
+        return json(res, 200, { flowId, options })
+      } catch (error) {
+        return json(res, 500, errorPayload(error))
+      }
+    }
+
+    if (path === '/admin/api/passkeys' && method === 'POST') {
+      const session = requireAdmin(req, res, { csrf: true }); if (!session) return
+      const body = await readJson(req)
+      const flow = takePasskeyFlow(body.flowId, 'register')
+      if (!flow) return json(res, 400, { code: 'invalid-flow', message: '注册请求已过期，请重新开始' })
+      const name = cleanLabel(body.name) ?? `通行密钥 ${store.countAdminPasskeys() + 1}`
+      try {
+        const { passkey } = await verifyRegistration(body.response, flow.challenge, { name, site: flow.site })
+        store.audit('admin.passkey_added', { actor: 'admin', detail: { id: passkey.id, name } })
+        hub.broadcastAdmin()
+        return json(res, 200, { ok: true, passkeys: store.listAdminPasskeys().map(publicPasskey) })
+      } catch (error) {
+        return json(res, 400, { code: error.code ?? 'verification_failed', message: error.message ?? '通行密钥验证失败，请重试' })
+      }
+    }
+
+    if (path === '/admin/api/passkeys/rename' && method === 'POST') {
+      const session = requireAdmin(req, res, { csrf: true }); if (!session) return
+      const body = await readJson(req)
+      const name = cleanLabel(body.name, 80)
+      if (!name) return json(res, 422, { code: 'invalid-name', message: '请输入通行密钥名称' })
+      const row = store.getAdminPasskey(String(body.id ?? ''))
+      if (!row) return json(res, 404, { code: 'not_found', message: '通行密钥不存在' })
+      store.renameAdminPasskey(row.id, name)
+      store.audit('admin.passkey_renamed', { actor: 'admin', detail: { id: row.id, name } })
+      return json(res, 200, { ok: true, passkeys: store.listAdminPasskeys().map(publicPasskey) })
+    }
+
+    if (path === '/admin/api/passkeys/delete' && method === 'POST') {
+      const session = requireAdmin(req, res, { csrf: true }); if (!session) return
+      const body = await readJson(req)
+      const row = store.getAdminPasskey(String(body.id ?? ''))
+      if (!row) return json(res, 404, { code: 'not_found', message: '通行密钥不存在' })
+      if (store.countAdminPasskeys() <= 1) {
+        return json(res, 409, { code: 'last-passkey', message: '至少保留一个登录通行密钥；全部丢失时请在服务器上执行 reset-admin' })
+      }
+      store.deleteAdminPasskey(row.id)
+      store.audit('admin.passkey_removed', { actor: 'admin', detail: { id: row.id, name: row.name } })
       hub.broadcastAdmin()
-      return json(res, 200, { ok: true })
+      return json(res, 200, { ok: true, passkeys: store.listAdminPasskeys().map(publicPasskey) })
     }
 
     return json(res, 404, { code: 'not_found', message: 'API 不存在' })
@@ -891,6 +1160,7 @@ export function createRelayServer(options) {
       wss.close()
     }
     await new Promise(resolveClose => server.close(() => resolveClose()))
+    hub.flushSnapshots()
     store.close()
   }
 
@@ -905,7 +1175,7 @@ export function createRelayServer(options) {
     })
   }
 
-  return { server, hub, store, masterKey, close, listen, publicDir, adminWss, browserWss, pluginWss }
+  return { server, hub, store, close, listen, publicDir, adminWss, browserWss, pluginWss }
 }
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
@@ -917,8 +1187,8 @@ if (isMain) {
   })
   app.listen().then(({ port }) => {
     console.log(JSON.stringify({ at: new Date().toISOString(), kind: 'startup', port, version: VERSION }))
-    if (!app.store.getAdmin()) {
-      console.log(JSON.stringify({ at: new Date().toISOString(), kind: 'bootstrap', message: 'Administrator not initialized. Run `npm run cli -- bootstrap` inside the relay container to obtain the one-time setup code.' }))
+    if (!app.store.hasAdminPasskeys()) {
+      console.log(JSON.stringify({ at: new Date().toISOString(), kind: 'bootstrap', message: 'Administrator has no passkey yet. Run `npm run cli -- bootstrap` inside the relay container to obtain the one-time setup code.' }))
     }
   }).catch((error) => { console.error(error); process.exitCode = 1 })
   const shutdown = () => { app.close().finally(() => process.exit(0)); setTimeout(() => process.exit(0), 5000).unref() }

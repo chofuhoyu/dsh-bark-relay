@@ -10,29 +10,28 @@ const publicBase = (store.getSetting('public_url') || 'https://bark.ryohai.fun')
 
 try {
   if (command === 'bootstrap') {
-    if (store.getAdmin()) {
+    if (store.hasAdminPasskeys()) {
       console.log('Administrator is already initialized. Use "reset-admin" only for recovery.')
     } else {
       console.log(`Open ${publicBase}/ and enter this one-time setup code:`)
       console.log(`  ${store.getMeta('bootstrap_code')}`)
-      console.log('The code becomes invalid after the administrator is created.')
+      console.log('The code becomes invalid after the first admin passkey is registered.')
     }
   } else if (command === 'reset-admin') {
     const code = store.resetAdminForBootstrap()
-    console.log('Administrator credentials and all admin sessions were reset.')
+    console.log('Admin passkeys and all admin sessions were reset.')
     console.log(`Open ${publicBase}/ and enter this one-time setup code:`)
     console.log(`  ${code}`)
-    console.log('Existing DSH instances and session links were not changed.')
+    console.log('Existing DSH instances, session links, and cached session history were not changed.')
   } else if (command === 'check-code') {
     const code = store.getMeta('bootstrap_code')
     if (!code) console.log('No bootstrap code is pending.')
     else console.log(normalizeCode(code))
   } else if (command === 'status') {
-    const admin = store.getAdmin()
     const instances = store.listInstances()
     const links = store.listLinks()
     console.log(JSON.stringify({
-      initialized: Boolean(admin), totpEnabled: admin?.totp_enabled === 1,
+      initialized: store.hasAdminPasskeys(), adminPasskeys: store.countAdminPasskeys(),
       instances: instances.length, linkedSessions: links.length,
       database: store.databaseInfo(),
     }, null, 2))

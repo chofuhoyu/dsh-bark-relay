@@ -1,5 +1,6 @@
 import { WebSocket } from 'ws'
 import { digest, randomToken, randomUUID, verifyInstanceChallenge } from './crypto.js'
+import { cachedHistoryFromRow, cachedViewFromRow } from './session-cache.js'
 
 const OPEN = WebSocket.OPEN
 const PROTOCOL = 1
@@ -26,6 +27,53 @@ function cleanError(error) {
   return { code: error.code ?? 'error', message: error.message ?? String(error) }
 }
 
+function textField(value, max = 300) {
+  return typeof value === 'string' ? value.slice(0, max) : ''
+}
+
+function normalizeRemoteSession(value) {
+  if (!value || typeof value !== 'object') return null
+  const sessionId = textField(value.sessionId, 200)
+  if (!sessionId) return null
+  return {
+    sessionId,
+    title: textField(value.title, 300),
+    updatedAt: Number.isFinite(Number(value.updatedAt)) ? Number(value.updatedAt) : 0,
+    running: value.running === true,
+    blank: value.blank === true,
+    agentAvailable: value.agentAvailable === true,
+  }
+}
+
+export function normalizeRemoteCatalog(value) {
+  const workspaces = []
+  for (const workspace of Array.isArray(value?.workspaces) ? value.workspaces : []) {
+    if (workspaces.length >= 200) break
+    if (!workspace || typeof workspace !== 'object') continue
+    const id = textField(workspace.id, 200)
+    if (!id) continue
+    const sessions = []
+    for (const session of Array.isArray(workspace.sessions) ? workspace.sessions : []) {
+      if (sessions.length >= 300) break
+      const normalized = normalizeRemoteSession(session)
+      if (normalized) sessions.push(normalized)
+    }
+    workspaces.push({
+      id,
+      title: textField(workspace.title, 300) || textField(workspace.path, 300),
+      path: textField(workspace.path, 2000),
+      sessions,
+    })
+  }
+  const otherSessions = []
+  for (const session of Array.isArray(value?.otherSessions) ? value.otherSessions : []) {
+    if (otherSessions.length >= 200) break
+    const normalized = normalizeRemoteSession(session)
+    if (normalized) otherSessions.push(normalized)
+  }
+  return { workspaces, otherSessions }
+}
+
 /**
  * Live relay state. DSH instances own outbound WebSockets, browsers attach to
  * sessions through bearer links, and HTTP operations are translated into RPC
@@ -43,6 +91,43 @@ export class RelayHub {
     this.browserResults = new Map()
     this._adminTimer = null
     this._roomPrepare = new Map()
+    this.snapshotTimers = new Map()
+  }
+
+  snapshotKey(instanceId, sessionId) {
+    return `${instanceId}\u0000${sessionId}`
+  }
+
+  scheduleSnapshotSave(instanceId, sessionId, view) {
+    if (!view) return
+    const key = this.snapshotKey(instanceId, sessionId)
+    const pending = this.snapshotTimers.get(key)
+    if (pending) clearTimeout(pending.timer)
+    const timer = setTimeout(() => {
+      this.snapshotTimers.delete(key)
+      try { this.store.saveSessionView(instanceId, sessionId, view) } catch {}
+    }, 250)
+    timer.unref?.()
+    this.snapshotTimers.set(key, { timer, view, instanceId, sessionId })
+  }
+
+  saveSnapshotNow(instanceId, sessionId, view) {
+    if (!view) return
+    const key = this.snapshotKey(instanceId, sessionId)
+    const pending = this.snapshotTimers.get(key)
+    if (pending) { clearTimeout(pending.timer); this.snapshotTimers.delete(key) }
+    try { this.store.saveSessionView(instanceId, sessionId, view) } catch {}
+  }
+
+  flushSnapshots(instanceId = null) {
+    for (const [key, pending] of [...this.snapshotTimers.entries()]) {
+      if (instanceId !== null && pending.instanceId !== instanceId) continue
+      clearTimeout(pending.timer)
+      this.snapshotTimers.delete(key)
+      if (this.store && this.store.db) {
+        try { this.store.saveSessionView(pending.instanceId, pending.sessionId, pending.view) } catch {}
+      }
+    }
   }
 
   publicBase() {
@@ -117,6 +202,46 @@ export class RelayHub {
 
   getInstanceConnection(instanceId) {
     return this.instances.get(instanceId)
+  }
+
+  async remoteCatalog(instanceId) {
+    const instance = this.store.getInstance(instanceId)
+    if (!instance) throw Object.assign(new Error('实例不存在'), { code: 'not_found' })
+    if (!this.instanceOnline(instanceId)) throw Object.assign(new Error('DSH 实例当前离线'), { code: 'offline' })
+    const raw = await this.sendRequest(instanceId, 'catalog.list', {}, { timeoutMs: 30_000 })
+    return { instanceId, label: instance.label, ...normalizeRemoteCatalog(raw) }
+  }
+
+  async remoteSessionLink(instanceId, sessionId, title = '') {
+    const instance = this.store.getInstance(instanceId)
+    if (!instance) throw Object.assign(new Error('实例不存在'), { code: 'not_found' })
+    const sid = String(sessionId ?? '')
+    if (!sid) throw Object.assign(new Error('缺少会话 ID'), { code: 'bad_request' })
+    const link = this.store.ensureLink(instanceId, sid, textField(title, 300))
+    if (link.disabled_at !== null) {
+      throw Object.assign(new Error('这个会话的链接已被停用；请先在会话链接中重置它'), { code: 'link_disabled' })
+    }
+    const payload = this.linkPayload(link)
+    this.notifyInstance(instanceId, 'link.changed', {
+      sessionId: sid, url: payload.url, token: payload.token, generation: payload.generation, disabled: false,
+    })
+    this.broadcastAdmin()
+    return payload
+  }
+
+  async createRemoteSession(instanceId, workspaceId) {
+    const instance = this.store.getInstance(instanceId)
+    if (!instance) throw Object.assign(new Error('实例不存在'), { code: 'not_found' })
+    if (!workspaceId) throw Object.assign(new Error('请选择工作区'), { code: 'bad_request' })
+    if (!this.instanceOnline(instanceId)) throw Object.assign(new Error('DSH 实例当前离线'), { code: 'offline' })
+    const created = await this.sendRequest(instanceId, 'session.create', { workspaceId }, { timeoutMs: 60_000 })
+    const sessionId = String(created?.sessionId ?? '')
+    if (!sessionId) throw Object.assign(new Error('DSH 没有返回新会话的 ID'), { code: 'bad_response' })
+    this.store.audit('session.created', {
+      actor: 'admin', instanceId, sessionId, detail: { workspaceId },
+    })
+    const link = await this.remoteSessionLink(instanceId, sessionId, created?.title ?? '')
+    return { sessionId, title: created?.title ?? '', ...link }
   }
 
   notifyInstance(instanceId, method, params) {
@@ -274,6 +399,7 @@ export class RelayHub {
     if (state.stage !== 'ready' || !state.instanceId) return
     const current = this.instances.get(state.instanceId)
     if (current?.ws !== ws) return
+    this.flushSnapshots(state.instanceId)
     this.instances.delete(state.instanceId)
     for (const pending of state.pending.values()) {
       clearTimeout(pending.timer)
@@ -356,6 +482,9 @@ export class RelayHub {
     if (method === 'session.view' || method === 'session.streaming' || method === 'session.history_error') {
       const sessionId = String(params.sessionId ?? '')
       if (!sessionId) return
+      if (method === 'session.view' && params.view) {
+        this.scheduleSnapshotSave(state.instanceId, sessionId, params.view)
+      }
       const link = this.store.getLinkByPair(state.instanceId, sessionId)
       if (!link || link.disabled_at !== null) return
       const clients = this.rooms.get(link.token)
@@ -402,6 +531,9 @@ export class RelayHub {
     } else {
       this.prepareRoom(token).catch(error => safeSend(ws, { type: 'error', code: error.code ?? 'attach_failed', message: error.message }))
     }
+    const snapshot = this.store.getSessionSnapshot(link.instance_id, link.session_id)
+    const cached = cachedViewFromRow(snapshot)
+    if (cached) safeSend(ws, { type: 'view', view: cached })
     ws.on('message', (raw) => {
       this.handleBrowserMessage(ws, token, raw).catch((error) => {
         safeSend(ws, { type: 'error', code: error.code ?? 'error', message: error.message })
@@ -421,6 +553,7 @@ export class RelayHub {
       const view = result?.view
       if (view) {
         if (view.title) this.store.markLinkAccess(token, String(view.title), Date.now())
+        this.saveSnapshotNow(link.instance_id, link.session_id, view)
         for (const client of this.rooms.get(token) ?? []) {
           safeSend(client, { type: 'presence', online: true })
           safeSend(client, { type: 'view', view })
@@ -461,9 +594,19 @@ export class RelayHub {
       ? message.requestId : randomUUID()
     if (message.type === 'history.more') {
       try {
+        const cached = cachedHistoryFromRow(
+          this.store.getSessionSnapshot(link.instance_id, link.session_id),
+          Number(message.beforeSeq) || undefined,
+          60,
+        )
+        if (cached) {
+          safeSend(ws, { type: 'history', requestId: browserRequestId, ...cached })
+          return
+        }
         const page = await this.sendRequest(link.instance_id, 'session.history', {
           sessionId: link.session_id, beforeSeq: Number(message.beforeSeq) || undefined, limit: 60,
         })
+        this.store.saveSessionHistory(link.instance_id, link.session_id, page)
         safeSend(ws, { type: 'history', requestId: browserRequestId, ...page })
       } catch (error) {
         safeSend(ws, { type: 'action_result', requestId: browserRequestId, ok: false, error: cleanError(error) })
