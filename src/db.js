@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { digest, generateBootstrapCode, randomToken } from './crypto.js'
+import { snapshotFromHistory, snapshotFromView } from './session-cache.js'
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -14,14 +15,17 @@ CREATE TABLE IF NOT EXISTS meta (
   value TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS admins (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
-  password_hash TEXT NOT NULL,
-  totp_secret TEXT,
-  totp_enabled INTEGER NOT NULL DEFAULT 0,
-  totp_recovery TEXT,
+CREATE TABLE IF NOT EXISTS admin_passkeys (
+  id TEXT PRIMARY KEY,
+  public_key TEXT NOT NULL,
+  counter INTEGER NOT NULL DEFAULT 0,
+  transports TEXT NOT NULL DEFAULT '[]',
+  aaguid TEXT NOT NULL DEFAULT '',
+  name TEXT NOT NULL,
+  device_type TEXT NOT NULL DEFAULT '',
+  backed_up INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  last_used_at INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS admin_sessions (
@@ -91,8 +95,23 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS session_snapshots (
+  instance_id TEXT NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  view_json TEXT NOT NULL,
+  messages_json TEXT NOT NULL,
+  message_count INTEGER NOT NULL DEFAULT 0,
+  oldest_seq INTEGER,
+  reached_start INTEGER NOT NULL DEFAULT 0,
+  bytes INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (instance_id, session_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_events(at DESC);
 CREATE INDEX IF NOT EXISTS idx_session_links_instance ON session_links(instance_id);
+CREATE INDEX IF NOT EXISTS idx_session_snapshots_instance ON session_snapshots(instance_id);
 `
 
 export class Store {
@@ -102,7 +121,8 @@ export class Store {
     this.dbPath = join(dataDir, 'relay.sqlite')
     this.db = new DatabaseSync(this.dbPath)
     this.db.exec(SCHEMA)
-    if (this.getMeta('bootstrap_code') === undefined && !this.getAdmin()) {
+    this.migrateAuthStorage()
+    if (this.getMeta('bootstrap_code') === undefined && !this.hasAdminPasskeys()) {
       this.setMeta('bootstrap_code', generateBootstrapCode())
     }
     // Carry a user who picked the old two-state "detailed" card before the
@@ -137,40 +157,70 @@ export class Store {
     this.db.prepare('DELETE FROM meta WHERE key = ?').run(key)
   }
 
-  getAdmin() {
-    return this.db.prepare('SELECT * FROM admins WHERE id = 1').get()
-  }
-
-  createAdmin(passwordHash, now = Date.now()) {
-    this.db.prepare(`INSERT INTO admins(id, password_hash, totp_enabled, created_at, updated_at)
-      VALUES (1, ?, 0, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET password_hash = excluded.password_hash, updated_at = excluded.updated_at`).run(passwordHash, now, now)
-    this.deleteMeta('bootstrap_code')
-    this.deleteMeta('totp_last_step')
-    return this.getAdmin()
-  }
-
-  updateAdmin(fields) {
-    const current = this.getAdmin()
-    if (!current) throw new Error('Admin is not configured')
-    const next = {
-      password_hash: fields.password_hash ?? current.password_hash,
-      totp_secret: fields.totp_secret === undefined ? current.totp_secret : fields.totp_secret,
-      totp_enabled: fields.totp_enabled === undefined ? current.totp_enabled : (fields.totp_enabled ? 1 : 0),
-      totp_recovery: fields.totp_recovery === undefined ? current.totp_recovery : fields.totp_recovery,
-      updated_at: Date.now(),
+  migrateAuthStorage() {
+    const legacy = this.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'admins'").get()
+    if (legacy) {
+      this.db.exec('DROP TABLE admins')
+      this.db.exec('DELETE FROM admin_sessions')
+      this.db.prepare("DELETE FROM meta WHERE key IN ('totp_pending','totp_last_step')").run()
     }
-    this.db.prepare(`UPDATE admins SET password_hash = ?, totp_secret = ?, totp_enabled = ?, totp_recovery = ?, updated_at = ? WHERE id = 1`)
-      .run(next.password_hash, next.totp_secret, next.totp_enabled, next.totp_recovery, next.updated_at)
-    return this.getAdmin()
+    if (this.hasAdminPasskeys() && this.getMeta('bootstrap_code') !== undefined) this.deleteMeta('bootstrap_code')
+  }
+
+  hasAdminPasskeys() {
+    return this.db.prepare('SELECT 1 AS ok FROM admin_passkeys LIMIT 1').get()?.ok === 1
+  }
+
+  countAdminPasskeys() {
+    return Number(this.db.prepare('SELECT COUNT(*) AS count FROM admin_passkeys').get().count)
+  }
+
+  listAdminPasskeys() {
+    return this.db.prepare('SELECT * FROM admin_passkeys ORDER BY created_at ASC, id ASC').all()
+  }
+
+  getAdminPasskey(id) {
+    return this.db.prepare('SELECT * FROM admin_passkeys WHERE id = ?').get(String(id ?? ''))
+  }
+
+  addAdminPasskey({ id, publicKey, counter = 0, transports = [], aaguid = '', name = '通行密钥', deviceType = '', backedUp = false, now = Date.now() }) {
+    this.db.prepare(`INSERT INTO admin_passkeys(id, public_key, counter, transports, aaguid, name, device_type, backed_up, created_at, last_used_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`)
+      .run(String(id), String(publicKey), Number(counter) || 0, JSON.stringify(Array.isArray(transports) ? transports : []),
+        String(aaguid ?? ''), String(name), String(deviceType ?? ''), backedUp ? 1 : 0, now)
+    this.deleteMeta('bootstrap_code')
+    return this.getAdminPasskey(id)
+  }
+
+  updateAdminPasskeyUsage(id, { counter = 0, now = Date.now() } = {}) {
+    const result = this.db.prepare('UPDATE admin_passkeys SET counter = ?, last_used_at = ? WHERE id = ?').run(Number(counter) || 0, now, String(id))
+    return result.changes > 0
+  }
+
+  renameAdminPasskey(id, name) {
+    const result = this.db.prepare('UPDATE admin_passkeys SET name = ? WHERE id = ?').run(String(name), String(id))
+    return result.changes > 0
+  }
+
+  deleteAdminPasskey(id) {
+    const result = this.db.prepare('DELETE FROM admin_passkeys WHERE id = ?').run(String(id))
+    return result.changes > 0
+  }
+
+  getOrCreateAdminUserId() {
+    let userId = this.getMeta('admin_user_id')
+    if (!userId) {
+      userId = randomToken(18)
+      this.setMeta('admin_user_id', userId)
+    }
+    return userId
   }
 
   resetAdminForBootstrap() {
-    this.db.exec('DELETE FROM admins; DELETE FROM admin_sessions;')
+    this.db.exec('DELETE FROM admin_passkeys; DELETE FROM admin_sessions;')
+    this.db.prepare("DELETE FROM meta WHERE key IN ('admin_user_id','bootstrap_code','totp_pending','totp_last_step')").run()
     const code = generateBootstrapCode()
     this.setMeta('bootstrap_code', code)
-    this.deleteMeta('totp_last_step')
-    this.db.prepare("DELETE FROM meta WHERE key IN ('totp_pending','totp_recovery')").run()
     return code
   }
 
@@ -283,26 +333,6 @@ export class Store {
     }
   }
 
-  /** Atomically consume one unused recovery-code hash while an admin session is being created. */
-  consumeRecoveryCode(codeHash) {
-    this.db.exec('BEGIN IMMEDIATE')
-    try {
-      const admin = this.getAdmin()
-      if (!admin || admin.totp_enabled !== 1) { this.db.exec('ROLLBACK'); return false }
-      let codes = []
-      try { codes = JSON.parse(admin.totp_recovery || '[]') } catch {}
-      const index = codes.findIndex(item => item === codeHash)
-      if (index < 0) { this.db.exec('ROLLBACK'); return false }
-      codes.splice(index, 1)
-      this.db.prepare('UPDATE admins SET totp_recovery = ?, updated_at = ? WHERE id = 1').run(JSON.stringify(codes), Date.now())
-      this.db.exec('COMMIT')
-      return true
-    } catch {
-      try { this.db.exec('ROLLBACK') } catch {}
-      return false
-    }
-  }
-
   getInstance(id) {
     return this.db.prepare('SELECT * FROM instances WHERE id = ?').get(id)
   }
@@ -409,6 +439,67 @@ export class Store {
     if (!row || row.disabled_at !== null) return
     if (title && title !== row.title) this.db.prepare('UPDATE session_links SET title = ?, last_access_at = ? WHERE token = ?').run(title, now, token)
     else this.db.prepare('UPDATE session_links SET last_access_at = ? WHERE token = ?').run(now, token)
+  }
+
+  getSessionSnapshot(instanceId, sessionId) {
+    return this.db.prepare('SELECT * FROM session_snapshots WHERE instance_id = ? AND session_id = ?').get(String(instanceId), String(sessionId))
+  }
+
+  saveSessionView(instanceId, sessionId, view, now = Date.now()) {
+    const id = String(instanceId ?? '')
+    const sid = String(sessionId ?? '')
+    if (!id || !sid || !view || typeof view !== 'object') return false
+    const previous = this.getSessionSnapshot(id, sid)
+    const snapshot = snapshotFromView(previous, view, now)
+    this.db.prepare(`INSERT INTO session_snapshots(
+        instance_id, session_id, title, view_json, messages_json, message_count, oldest_seq, reached_start, bytes, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(instance_id, session_id) DO UPDATE SET
+        title = excluded.title, view_json = excluded.view_json, messages_json = excluded.messages_json,
+        message_count = excluded.message_count, oldest_seq = excluded.oldest_seq,
+        reached_start = excluded.reached_start, bytes = excluded.bytes, updated_at = excluded.updated_at`)
+      .run(id, sid, snapshot.title, snapshot.viewJson, snapshot.messagesJson, snapshot.messageCount,
+        snapshot.oldestSeq, snapshot.reachedStart ? 1 : 0, snapshot.bytes, snapshot.updatedAt)
+    return true
+  }
+
+  saveSessionHistory(instanceId, sessionId, page, now = Date.now()) {
+    const previous = this.getSessionSnapshot(instanceId, sessionId)
+    if (!previous) return false
+    const snapshot = snapshotFromHistory(previous, page, now)
+    if (!snapshot) return false
+    this.db.prepare(`UPDATE session_snapshots SET messages_json = ?, message_count = ?, oldest_seq = ?,
+        reached_start = ?, bytes = ?, updated_at = ? WHERE instance_id = ? AND session_id = ?`)
+      .run(snapshot.messagesJson, snapshot.messageCount, snapshot.oldestSeq, snapshot.reachedStart ? 1 : 0,
+        snapshot.bytes, snapshot.updatedAt, previous.instance_id, previous.session_id)
+    return true
+  }
+
+  sessionCacheStats() {
+    const row = this.db.prepare(`SELECT COUNT(*) AS sessions, COALESCE(SUM(message_count), 0) AS messages,
+        COALESCE(SUM(bytes), 0) AS bytes, MAX(updated_at) AS updated_at FROM session_snapshots`).get()
+    return {
+      sessions: Number(row.sessions), messages: Number(row.messages),
+      bytes: Number(row.bytes), updatedAt: row.updated_at ?? null,
+    }
+  }
+
+  listSessionSnapshots() {
+    return this.db.prepare(`SELECT instance_id, session_id, title, message_count, oldest_seq, reached_start, bytes, updated_at
+      FROM session_snapshots ORDER BY updated_at DESC`).all()
+  }
+
+  clearSessionSnapshots({ instanceId = null, sessionId = null } = {}) {
+    let where = ''
+    const args = []
+    if (instanceId !== null && instanceId !== undefined) { where += ' WHERE instance_id = ?'; args.push(String(instanceId)) }
+    if (sessionId !== null && sessionId !== undefined) {
+      where += where === '' ? ' WHERE ' : ' AND '
+      where += 'session_id = ?'; args.push(String(sessionId))
+    }
+    const rows = this.db.prepare(`SELECT bytes FROM session_snapshots${where}`).all(...args)
+    const result = this.db.prepare(`DELETE FROM session_snapshots${where}`).run(...args)
+    return { removed: Number(result.changes), bytes: rows.reduce((sum, row) => sum + Number(row.bytes || 0), 0) }
   }
 
   getSetting(key) {

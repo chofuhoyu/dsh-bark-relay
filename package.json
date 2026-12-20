@@ -12,11 +12,11 @@
     "start": "node src/server.js",
     "test": "node --test test/*.test.js",
     "test:ui": "node scripts/ui-smoke.mjs",
+    "test:admin-ui": "node scripts/admin-ui-check.mjs",
     "cli": "node src/cli.js"
   },
   "dependencies": {
-    "@node-rs/argon2": "^2.2.2",
-    "qrcode": "^1.5.4",
+    "@simplewebauthn/server": "^14.2.1",
     "ws": "^8.23.4"
   }
 }

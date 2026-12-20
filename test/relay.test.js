@@ -6,8 +6,9 @@ import { join } from 'node:path'
 import { WebSocket } from 'ws'
 import { createRelayServer } from '../src/server.js'
 import {
-  generateInstanceKeyPair, signInstanceChallenge, totpCode,
+  generateInstanceKeyPair, signInstanceChallenge,
 } from '../src/crypto.js'
+import { VirtualAuthenticator } from './webauthn.js'
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -61,6 +62,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   const jsonPost = (path, body, headers = {}) => api(path, {
     method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
   })
+  let response
 
   let res = await api('/healthz')
   assert.equal(res.status, 200)
@@ -75,18 +77,30 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.match(await res.text(), /is-context/)
 
   res = await api('/admin/api/bootstrap-state')
-  assert.equal((await res.json()).setupRequired, true)
-  res = await jsonPost('/admin/api/setup', { code: 'WRONG-CODE', password: 'correct horse battery staple' })
-  assert.equal(res.status, 403)
+  const initialBoot = await res.json()
+  assert.equal(initialBoot.setupRequired, true)
+  assert.equal(initialBoot.passkeyCount, 0)
 
   const setupCode = app.store.getMeta('bootstrap_code')
-  res = await jsonPost('/admin/api/setup', { code: setupCode, password: 'short' })
-  assert.equal(res.status, 422)
+  res = await jsonPost('/admin/api/setup/passkey/options', { code: 'WRONG-CODE' })
+  assert.equal(res.status, 403)
   res = await jsonPost('/admin/api/setup', { code: setupCode, password: 'correct horse battery staple' })
+  assert.equal(res.status, 404)
+  res = await jsonPost('/admin/api/setup/passkey/options', { code: setupCode })
+  assert.equal(res.status, 200)
+  const setupOptions = await res.json()
+  assert.equal(setupOptions.options.rp.id, '127.0.0.1')
+  assert.ok(Array.isArray(setupOptions.options.excludeCredentials))
+  const authenticator = new VirtualAuthenticator({ rpID: '127.0.0.1', origin: base })
+  res = await jsonPost('/admin/api/setup/passkey/verify', {
+    flowId: setupOptions.flowId, response: await authenticator.create(setupOptions.options),
+  })
   assert.equal(res.status, 200)
   const adminCookie = cookiePair(res)
   const setup = await res.json()
   assert.ok(setup.csrf)
+  assert.equal(setup.passkeyCount, 1)
+  assert.equal(app.store.getMeta('bootstrap_code'), undefined)
   const adminHeaders = { cookie: adminCookie, 'x-csrf-token': setup.csrf }
   const adminGet = async (path) => {
     const response = await api(path, { headers: { cookie: adminCookie } })
@@ -102,34 +116,89 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
 
   let me = await adminGet('/admin/api/me')
   assert.equal(me.authenticated, true)
-  assert.equal(me.totpEnabled, false)
+  assert.equal(me.passkeyCount, 1)
+  assert.equal('totpEnabled' in me, false)
   await assert.rejects(() => fetch(`${base}/admin/api/keys`, { method: 'POST', headers: { cookie: adminCookie, 'content-type': 'application/json' }, body: '{}' }).then(r => { if (!r.ok) throw new Error('csrf'); return r }))
 
-  // TOTP can be enabled then verified; recovery codes are returned once.
-  let response = await jsonPost('/admin/api/totp/setup', {}, adminHeaders)
-  assert.equal(response.status, 200)
-  const totpSetup = await response.json()
-  assert.ok(totpSetup.qr.startsWith('data:image/png;base64,'))
-  response = await jsonPost('/admin/api/totp/enable', { code: '000000' }, adminHeaders)
-  assert.equal(response.status, 422)
-  response = await jsonPost('/admin/api/totp/enable', { code: totpCode(totpSetup.secret) }, adminHeaders)
-  assert.equal(response.status, 200)
-  const recovery = await response.json()
-  assert.equal(recovery.recoveryCodes.length, 10)
+  // Password and TOTP endpoints are removed with the one-time-code scheme.
+  for (const removed of ['/admin/api/setup', '/admin/api/login', '/admin/api/password', '/admin/api/totp/setup', '/admin/api/totp/enable', '/admin/api/totp/disable']) {
+    const response = await jsonPost(removed, {}, adminHeaders)
+    assert.equal(response.status, 404, `${removed} should be gone`)
+  }
 
-  // A second login requires the second factor and uses a fresh session.
-  res = await jsonPost('/admin/api/login', { password: 'correct horse battery staple' })
-  assert.equal(res.status, 401)
-  res = await jsonPost('/admin/api/login', { password: 'correct horse battery staple', totp: totpCode(totpSetup.secret, Date.now() + 30_000) })
+  // A passkey login challenge is single-use, and the passkey counter advances.
+  res = await jsonPost('/admin/api/login/passkey/options', {})
   assert.equal(res.status, 200)
-  const secondCookie = cookiePair(res)
+  const loginChallenge = await res.json()
+  const loginAssertion = await authenticator.get(loginChallenge.options)
+  res = await jsonPost('/admin/api/login/passkey/verify', { flowId: loginChallenge.flowId, response: loginAssertion })
+  assert.equal(res.status, 200)
   const second = await res.json()
+  const secondCookie = cookiePair(res)
   assert.notEqual(secondCookie, adminCookie)
   assert.ok(second.csrf)
-  // The same TOTP counter cannot be replayed for a second login.
-  res = await jsonPost('/admin/api/login', { password: 'correct horse battery staple', totp: totpCode(totpSetup.secret, Date.now() + 30_000) })
+  res = await jsonPost('/admin/api/login/passkey/verify', { flowId: loginChallenge.flowId, response: loginAssertion })
+  assert.equal(res.status, 400, 'a login challenge cannot be replayed')
+
+  // An unknown credential is rejected with a fresh challenge.
+  res = await jsonPost('/admin/api/login/passkey/options', {})
+  const unknownChallenge = await res.json()
+  const stranger = new VirtualAuthenticator({ rpID: '127.0.0.1', origin: base })
+  res = await jsonPost('/admin/api/login/passkey/verify', {
+    flowId: unknownChallenge.flowId, response: await stranger.get(unknownChallenge.options),
+  })
   assert.equal(res.status, 401)
-  await adminPost('/admin/api/totp/disable', { password: 'correct horse battery staple', code: totpCode(totpSetup.secret) })
+
+  // Add a second passkey through the authenticated settings API and use it.
+  res = await jsonPost('/admin/api/passkeys/options', {}, adminHeaders)
+  assert.equal(res.status, 200)
+  const addOptions = await res.json()
+  const secondAuthenticator = new VirtualAuthenticator({ rpID: '127.0.0.1', origin: base })
+  res = await jsonPost('/admin/api/passkeys', {
+    flowId: addOptions.flowId, response: await secondAuthenticator.create(addOptions.options),
+  }, adminHeaders)
+  assert.equal(res.status, 200)
+  assert.equal((await res.json()).passkeys.length, 2)
+  let passkeys = await adminGet('/admin/api/passkeys')
+  assert.equal(passkeys.passkeys.length, 2)
+  assert.ok(passkeys.passkeys.every(item => item.lastUsedAt === null || typeof item.lastUsedAt === 'number'))
+  await adminPost('/admin/api/passkeys/rename', {
+    id: authenticator.credentialId, name: '备用通行密钥',
+  })
+  passkeys = await adminGet('/admin/api/passkeys')
+  assert.ok(passkeys.passkeys.some(item => item.name === '备用通行密钥'))
+
+  res = await jsonPost('/admin/api/login/passkey/options', {})
+  const secondLoginChallenge = await res.json()
+  res = await jsonPost('/admin/api/login/passkey/verify', {
+    flowId: secondLoginChallenge.flowId, response: await secondAuthenticator.get(secondLoginChallenge.options),
+  })
+  assert.equal(res.status, 200)
+
+  const deleted = await adminPost('/admin/api/passkeys/delete', { id: secondAuthenticator.credentialId })
+  assert.equal(deleted.passkeys.length, 1)
+  res = await jsonPost('/admin/api/passkeys/delete', { id: authenticator.credentialId }, adminHeaders)
+  assert.equal(res.status, 409)
+  assert.equal((await res.json()).code, 'last-passkey')
+
+  // A legacy password admin database is migrated to the passkey-only flow.
+  const legacyDir = mkdtempSync(join(tmpdir(), 'dsh-relay-legacy-'))
+  try {
+    const { DatabaseSync } = await import('node:sqlite')
+    const raw = new DatabaseSync(join(legacyDir, 'relay.sqlite'))
+    raw.exec(`CREATE TABLE admins (
+      id INTEGER PRIMARY KEY CHECK (id = 1), password_hash TEXT NOT NULL, totp_secret TEXT,
+      totp_enabled INTEGER NOT NULL DEFAULT 0, totp_recovery TEXT,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
+    raw.prepare('INSERT INTO admins VALUES (1, ?, NULL, 0, NULL, 1, 1)').run('legacy-hash')
+    raw.close()
+    const migrated = createRelayServer({ dataDir: legacyDir })
+    assert.equal(migrated.store.hasAdminPasskeys(), false)
+    assert.ok(migrated.store.getMeta('bootstrap_code'))
+    assert.equal(migrated.store.listAdminSessions().length, 0)
+    assert.equal(migrated.store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'admins'").get(), undefined)
+    await migrated.close()
+  } finally { rmSync(legacyDir, { recursive: true, force: true }) }
 
   const createdKey = await adminPost('/admin/api/keys', { label: 'Test workstation', ttlMinutes: 15 })
   assert.match(createdKey.key.secret, /^dshk_/)
@@ -188,6 +257,11 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
           case 'upload.chunk': result = { received: message.params.data.length }; break
           case 'upload.finish': result = { receiptId: 'receipt-1', attachment: { attachmentId: 'sha256:demo', name: 'note.txt', bytes: 5 }, kind: 'file', name: 'note.txt', mediaType: 'text/plain' }; break
           case 'session.history': result = { messages: [], hasMore: false }; break
+          case 'catalog.list': result = { workspaces: [{ id: 'ws-main', title: '主工作区', path: '/work/main', sessions: [
+            { sessionId: 'session-demo', title: '测试会话', updatedAt: 2000, running: true, blank: false, agentAvailable: true },
+            { sessionId: 'session-other', title: '', updatedAt: 1000, running: false, blank: false, agentAvailable: false },
+          ] }, { id: 'ws-empty', title: '空工作区', path: '/work/empty', sessions: [] }], otherSessions: [] }; break
+          case 'session.create': result = { sessionId: 'session-created', title: '新建会话' }; break
           case 'attachment.open': result = { streamId: 'stream-1', totalBytes: 5, kind: 'file', mediaType: 'application/octet-stream', name: 'note.txt', chunkSize: 4 }; break
           case 'attachment.read': {
             const offset = Number(message.params.offset) || 0
@@ -235,6 +309,31 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.match(link.url, new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/relay/[A-Za-z0-9_-]+$`))
   const token = link.token
   const normalized = await adminGet('/admin/api/links')
+
+  // The passkey-protected remote controls list workspaces and sessions and can create a blank session.
+  res = await api(`/admin/api/remote/catalog?instanceId=${enrolled.instanceId}`)
+  assert.equal(res.status, 401)
+  const remoteCatalog = await adminGet(`/admin/api/remote/catalog?instanceId=${enrolled.instanceId}`)
+  assert.equal(remoteCatalog.instanceId, enrolled.instanceId)
+  assert.equal(remoteCatalog.workspaces.length, 2)
+  assert.equal(remoteCatalog.workspaces[0].id, 'ws-main')
+  assert.deepEqual(remoteCatalog.workspaces[0].sessions.map(item => item.sessionId), ['session-demo', 'session-other'])
+  assert.equal(remoteCatalog.workspaces[0].sessions[0].title, '测试会话')
+  assert.equal(remoteCatalog.workspaces[0].sessions[0].running, true)
+  assert.equal(remoteCatalog.workspaces[1].sessions.length, 0)
+  const opened = await adminPost('/admin/api/remote/open', { instanceId: enrolled.instanceId, sessionId: 'session-demo', title: '测试会话' })
+  assert.equal(opened.url, link.url)
+  assert.equal(opened.token, token)
+  const createdRemote = await adminPost('/admin/api/remote/create', { instanceId: enrolled.instanceId, workspaceId: 'ws-main' })
+  assert.equal(createdRemote.sessionId, 'session-created')
+  assert.match(createdRemote.url, /\/relay\/[A-Za-z0-9_-]+$/)
+  assert.notEqual(createdRemote.token, token)
+  assert.ok(app.store.getLinkByPair(enrolled.instanceId, 'session-created'))
+  assert.ok(pluginCalls.some(call => call.method === 'session.create' && call.params.workspaceId === 'ws-main'))
+  assert.ok(app.store.listAudit({ type: 'session.created', limit: 10 }).some(event => event.sessionId === 'session-created'))
+  // The new session link exists before any notification; opening it attaches through the same plugin.
+  response = await api(`/relay/${createdRemote.token}/meta`)
+  assert.equal(response.status, 200)
 
   const browser = connectRaw(`ws://127.0.0.1:${port}/relay/${token}/ws`)
   t.after(() => { try { browser.ws.close() } catch {} })
@@ -344,9 +443,22 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   const live = await browser2.next()
   assert.equal(live.type, 'view')
   assert.equal(live.view.title, '新标题')
+  await waitFor(() => {
+    const row = app.store.getSessionSnapshot(enrolled.instanceId, 'session-demo')
+    if (!row) return false
+    try { return JSON.parse(row.view_json).title === '新标题' } catch { return false }
+  }, 'debounced session snapshot save')
+  const storage = await adminGet('/admin/api/storage')
+  assert.ok(storage.total.bytes > 0)
+  assert.ok(storage.total.messages >= 1)
+  const storageInstance = storage.instances.find(item => item.id === enrolled.instanceId)
+  assert.ok(storageInstance.sessionCount >= 1)
+  assert.equal(storageInstance.bytes, storageInstance.sessions.reduce((sum, item) => sum + item.bytes, 0))
+  assert.ok(storageInstance.sessions.some(item => item.title === '新标题'))
+  assert.equal((await api('/admin/api/storage')).status, 401)
   overview = await adminGet('/admin/api/overview')
   assert.ok(overview.counts.browserConnections >= 2)
-  assert.ok(overview.counts.sessionsOnline === 1)
+  assert.ok(overview.counts.sessionsOnline >= 1)
   assert.equal(normalized.links.length, 1)
 
   // Reset invalidates the old token immediately, closes pages, and keeps the mapping.
@@ -394,11 +506,42 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.ok(audit.events.some(event => event.type === 'link.rotated'))
   assert.ok(audit.events.every(event => typeof event.detail === 'object'))
 
-  // A wrong current password fails and a valid change logs other sessions out.
-  response = await jsonPost('/admin/api/password', { currentPassword: 'wrong', newPassword: 'another long password' }, adminHeaders)
-  assert.equal(response.status, 401)
-  response = await jsonPost('/admin/api/password', { currentPassword: 'correct horse battery staple', newPassword: 'another long password' }, adminHeaders)
+  // A revoked instance cannot be introspected for its workspace catalog any more.
+  response = await api(`/admin/api/remote/catalog?instanceId=${enrolled.instanceId}`, { headers: { cookie: adminCookie } })
+  assert.equal(response.status, 503)
+
+  // The per-instance storage view and its scoped clearing actions cover all cache.
+  const beforeClear = await adminGet('/admin/api/storage')
+  assert.ok(beforeClear.total.bytes > 0)
+  const cleared = await adminPost('/admin/api/storage/clear', { all: true })
+  assert.ok(cleared.removed >= 1)
+  const afterClear = await adminGet('/admin/api/storage')
+  assert.equal(afterClear.total.bytes, 0)
+  assert.equal(afterClear.total.sessions, 0)
+  audit = await adminGet('/admin/api/audit?search=session_cache&limit=100')
+  assert.ok(audit.events.some(event => event.type === 'session_cache.cleared'))
+  audit = await adminGet('/admin/api/audit?type=admin.logged_in&limit=100')
+  assert.ok(audit.events.length > 0)
+  assert.ok(audit.events.every(event => typeof event.detail === 'object'))
+})
+
+test('passkey registration follows the browser origin for local first-run setup', async (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'dsh-relay-origin-test-'))
+  const app = createRelayServer({ dataDir })
+  const { port } = await app.listen(0, 'localhost')
+  const base = `http://localhost:${port}`
+  t.after(async () => { await app.close(); rmSync(dataDir, { recursive: true, force: true }) })
+  const post = (path, body) => fetch(`${base}${path}`, {
+    method: 'POST', headers: { 'content-type': 'application/json', origin: base }, body: JSON.stringify(body),
+  })
+  let response = await post('/admin/api/setup/passkey/options', { code: app.store.getMeta('bootstrap_code') })
   assert.equal(response.status, 200)
-  res = await jsonPost('/admin/api/login', { password: 'another long password' })
-  assert.equal(res.status, 200)
+  const options = await response.json()
+  assert.equal(options.options.rp.id, 'localhost', 'default public_url must not force the production RP ID for local setup')
+  const authenticator = new VirtualAuthenticator({ rpID: 'localhost', origin: base })
+  response = await post('/admin/api/setup/passkey/verify', {
+    flowId: options.flowId, response: await authenticator.create(options.options),
+  })
+  assert.equal(response.status, 200)
+  assert.equal(app.store.countAdminPasskeys(), 1)
 })

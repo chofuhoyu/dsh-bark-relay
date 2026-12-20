@@ -1,0 +1,212 @@
+/**
+ * Optional browser smoke for the admin console: registers the first admin
+ * passkey through the real UI (Chrome virtual authenticator), signs out,
+ * signs back in, opens the remote workspace view, creates a blank session,
+ * and renders the storage panel.
+ */
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { WebSocket as NodeWebSocket } from 'ws'
+import { createRelayServer } from '../src/server.js'
+import { generateInstanceKeyPair, signInstanceChallenge } from '../src/crypto.js'
+
+const CHROME_CANDIDATES = [
+  process.env.CHROME_PATH,
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+  '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
+]
+
+async function until(evaluate, expression, label, timeout = 20_000) {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    if (await evaluate(`Boolean(${expression})`)) return
+    await sleep(80)
+  }
+  throw new Error(`Timed out waiting for ${label}`)
+}
+
+const browserPath = CHROME_CANDIDATES.find(path => path && existsSync(path))
+if (!browserPath) {
+  console.log('admin UI check skipped: no Chrome or Edge found')
+  process.exit(0)
+}
+
+const dataDir = await mkdtemp(join(tmpdir(), 'dsh-relay-admin-ui-'))
+const app = createRelayServer({ dataDir })
+const { port } = await app.listen(0, 'localhost')
+const base = `http://localhost:${port}`
+app.store.setSetting('public_url', base)
+
+// A paired instance exists before the admin logs in, so the remote view has
+// something real to list once the passkey flow finishes.
+const enrollment = app.store.createEnrollmentKey({ label: 'UI 测试实例', ttlMs: 60_000 })
+const keyPair = generateInstanceKeyPair()
+let enrollResponse = await fetch(`${base}/relay/_api/enroll`, {
+  method: 'POST', headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ code: enrollment.secret, publicKey: keyPair.publicKey, pluginVersion: '0.7.0' }),
+})
+const enrolled = await enrollResponse.json()
+assert.equal(enrollResponse.status, 200)
+
+let viewFixture = {
+  sessionId: 'ui-session', title: 'UI 会话', revision: 1, running: false,
+  streamingText: '', streamingReasoningText: '', messages: [], queue: [], todos: [], stats: {},
+  pending: [], hasMore: false, oldestSeq: null,
+}
+const plugin = new NodeWebSocket(`${base.replace(/^http/, 'ws')}/relay/_plugin/ws`)
+plugin.on('message', async (raw) => {
+  const message = JSON.parse(raw.toString())
+  if (message.type === 'challenge') {
+    plugin.send(JSON.stringify({
+      type: 'auth', instanceId: enrolled.instanceId,
+      signature: signInstanceChallenge(keyPair.privateKey, `dsh-bark-relay:1:${message.challenge}`),
+      pluginVersion: '0.7.0', dshVersion: 'test',
+    }))
+  } else if (message.type === 'request') {
+    let result
+    let error = null
+    try {
+      if (message.method === 'catalog.list') {
+        result = {
+          workspaces: [{
+            id: 'ws-ui', title: 'UI 工作区', path: '/work/ui',
+            sessions: [{ sessionId: 'ui-session', title: 'UI 会话', updatedAt: Date.now(), running: false, blank: false, agentAvailable: true }],
+          }],
+          otherSessions: [],
+        }
+      } else if (message.method === 'session.attach') {
+        result = { view: viewFixture }
+      } else if (message.method === 'session.create') {
+        result = { sessionId: 'ui-created', title: '新会话' }
+      } else if (message.method === 'session.history') {
+        result = { messages: [], hasMore: false }
+      } else {
+        throw Object.assign(new Error(`unexpected ${message.method}`), { code: 'unexpected' })
+      }
+    } catch (caught) { error = caught }
+    plugin.send(JSON.stringify({ type: 'response', id: message.id, ...(error ? { ok: false, error: { code: error.code || 'error', message: error.message } } : { ok: true, result }) }))
+  }
+})
+await new Promise((resolve, reject) => { plugin.once('open', resolve); plugin.once('error', reject) })
+for (let i = 0; i < 200 && !app.hub.instanceOnline(enrolled.instanceId); i += 1) await sleep(20)
+assert.equal(app.hub.instanceOnline(enrolled.instanceId), true)
+
+const profileDir = await mkdtemp(join(tmpdir(), 'dsh-relay-admin-chrome-'))
+const browser = spawn(browserPath, ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run',
+  '--no-default-browser-check', `--user-data-dir=${profileDir}`, '--remote-debugging-port=0', 'about:blank'], { stdio: 'ignore' })
+let cdp
+try {
+  let debugPort
+  for (let i = 0; i < 100; i += 1) {
+    try {
+      debugPort = Number((await readFile(join(profileDir, 'DevToolsActivePort'), 'utf8')).split('\n')[0])
+      if (debugPort) break
+    } catch {}
+    await sleep(100)
+  }
+  assert.ok(debugPort, 'browser DevTools port did not open')
+  let target
+  for (let i = 0; i < 50; i += 1) {
+    const list = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()
+    target = list.find(item => item.type === 'page')
+    if (target) break
+    await sleep(100)
+  }
+  assert.ok(target?.webSocketDebuggerUrl, 'no browser page target')
+  const ws = new NodeWebSocket(target.webSocketDebuggerUrl)
+  await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject) })
+  let seq = 0
+  const pending = new Map()
+  const pageErrors = []
+  ws.on('message', (raw) => {
+    const msg = JSON.parse(raw.toString())
+    if (msg.id) {
+      const waiter = pending.get(msg.id)
+      if (waiter) { pending.delete(msg.id); msg.error ? waiter.reject(new Error(msg.error.message)) : waiter.resolve(msg.result) }
+    } else if (msg.method === 'Runtime.exceptionThrown') {
+      pageErrors.push(msg.params.exceptionDetails?.exception?.description || msg.params.exceptionDetails?.text || 'exception')
+    }
+  })
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++seq
+    pending.set(id, { resolve, reject })
+    ws.send(JSON.stringify({ id, method, params }))
+  })
+  cdp = { ws, send }
+  const evaluate = async (expression, { userGesture = false } = {}) => {
+    const result = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture })
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text)
+    return result.result?.value
+  }
+  await send('Page.enable')
+  await send('Runtime.enable')
+  await send('WebAuthn.enable')
+  const virtualAuthenticator = await send('WebAuthn.addVirtualAuthenticator', {
+    options: {
+      protocol: 'ctap2', transport: 'internal', hasResidentKey: true,
+      hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true,
+    },
+  })
+  assert.ok(virtualAuthenticator.authenticatorId)
+
+  await send('Page.navigate', { url: `${base}/` })
+  await until(evaluate, "document.querySelector('#setupForm')", 'first-run setup form')
+  const setupCode = app.store.getMeta('bootstrap_code')
+  await evaluate(`(() => {
+    const input = document.querySelector('#setupCode');
+    input.value = ${JSON.stringify(setupCode)};
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('#setupForm button[type=submit]').click();
+  })()`, { userGesture: true })
+  try {
+    await until(evaluate, "!document.querySelector('#appShell').hidden", 'admin app after passkey registration')
+  } catch (error) {
+    console.log('setup alert:', await evaluate("document.querySelector('#setupAlert')?.innerText || ''"))
+    console.log('page errors:', pageErrors)
+    throw error
+  }
+  assert.equal(await evaluate('document.querySelector("#authView").hidden'), true)
+  assert.equal(app.store.countAdminPasskeys(), 1)
+
+  await evaluate("location.hash = '#remote'")
+  await until(evaluate, "document.querySelector('.remote-workspace')", 'remote workspace list')
+  assert.match(await evaluate("document.querySelector('.remote-workspace').innerText"), /UI 工作区/)
+  assert.match(await evaluate("document.querySelector('.remote-session').innerText"), /UI 会话/)
+  await evaluate("document.querySelector('[data-action=\"create-remote-session\"]').click()")
+  await until(evaluate, "document.querySelector('[data-confirm-ok]')", 'create-session confirmation')
+  await evaluate("document.querySelector('[data-confirm-ok]').click()")
+  await until(evaluate, "location.pathname.startsWith('/relay/')", 'new session relay page', 15_000)
+  assert.equal(app.store.getLinkByPair(enrolled.instanceId, 'ui-created') !== undefined, true)
+  await until(evaluate, "document.querySelector('#sessionApp')?.dataset.presence === 'online'", 'new session page online state')
+
+  await send('Page.navigate', { url: `${base}/admin/#storage` })
+  await until(evaluate, "document.querySelector('.storage-instance')", 'storage panel')
+  assert.match(await evaluate("document.querySelector('.storage-instance').innerText"), /UI 测试实例/)
+
+  // A signed-out browser still logs in with the passkey the virtual authenticator kept.
+  await send('Network.enable')
+  await send('Network.clearBrowserCookies')
+  await send('Page.navigate', { url: `${base}/admin/` })
+  await until(evaluate, "document.querySelector('#loginForm')", 'passkey login form')
+  await evaluate("document.querySelector('#loginForm button[type=submit]').click()", { userGesture: true })
+  await until(evaluate, "!document.querySelector('#appShell').hidden", 'admin app after passkey login')
+
+  const errors = pageErrors.filter(error => !String(error).includes('favicon'))
+  assert.deepEqual(errors, [], 'admin UI should not raise uncaught errors')
+  await send('WebAuthn.removeVirtualAuthenticator', { authenticatorId: virtualAuthenticator.authenticatorId })
+  console.log('admin ui check ok')
+} finally {
+  try { cdp?.ws?.close() } catch {}
+  try { plugin.close() } catch {}
+  try { browser.kill('SIGKILL') } catch {}
+  await app.close()
+  await rm(dataDir, { recursive: true, force: true })
+  await rm(profileDir, { recursive: true, force: true })
+}

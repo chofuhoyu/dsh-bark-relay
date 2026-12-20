@@ -1027,6 +1027,10 @@ function canInteract() {
   return !state.locked && state.wsState === 'open' && !state.awaitingSync && state.viewLoaded && state.online === true;
 }
 
+function canLoadHistory() {
+  return !state.locked && state.wsState === 'open' && state.viewLoaded && state.hasMore === true;
+}
+
 function prefersReducedMotion() {
   try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { return false; }
 }
@@ -1337,9 +1341,10 @@ function renderHistoryBar() {
     bar._lastHtml = '';
     return;
   }
-  const disabled = !canInteract() || state.historyLoading;
+  const canLoad = canLoadHistory();
+  const disabled = !canLoad || state.historyLoading;
   const disabledAttr = disabled ? 'disabled' : '';
-  const hint = !disabled ? '' : !canInteract() ? ' title="等待会话上线并可交互后再试"' : '';
+  const hint = !disabled ? '' : !canLoad ? ' title="当前没有可继续加载的缓存或连接尚未就绪"' : '';
   const html = `<button type="button" class="load-older-btn" id="loadOlderBtn" data-action="load-older" ${disabledAttr}${hint}>${state.historyLoading
     ? `<span class="spinner spinner-sm" aria-hidden="true"></span><span>正在加载更早消息…</span>`
     : `${icon('chevronUp', 14)}<span>加载更早消息</span>`}</button>${state.historyError ? `<p class="history-error" role="alert">${esc(state.historyError)}</p>` : ''}`;
@@ -2708,8 +2713,7 @@ function handleView(view) {
   }
 
   state.viewLoaded = true;
-  state.online = true;
-  state.awaitingSync = false;
+  if (view.cached !== true) state.awaitingSync = false;
   state.hadDisconnect = false;
   state.reconnectAttempt = 0;
   updateHeader();
@@ -2730,8 +2734,8 @@ function handleView(view) {
 
 function loadOlderMessages() {
   if (state.historyLoading || state.locked) return;
-  if (!canInteract()) {
-    showToast(state.online === false ? 'DSH 当前离线，暂时无法加载更早消息。' : '连接尚未就绪，请稍候再试。', 'info');
+  if (state.wsState !== 'open' || !state.viewLoaded) {
+    showToast('连接尚未就绪，请稍候再试。', 'info');
     return;
   }
   if (!state.hasMore || state.messagesMap.size >= MAX_DISPLAY_MESSAGES) return;
