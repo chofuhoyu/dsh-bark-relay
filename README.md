@@ -1,6 +1,6 @@
-# dsh-bark-reminder-relay
+# dsh-bark-relay
 
-`dsh-bark-reminder-relay` 是 [dsh-bark-reminder](https://github.com/chofuhoyu/dsh-bark-reminder) 的交互式中继后端。它让 Bark 通知携带一条属于 DSH 会话的固定链接：打开链接即可查看实时会话、处理审批与提问（包括 DSH 原生跳过），并继续向 AI 发送文字、图片和文件。
+`dsh-bark-relay` 是 [dsh-bark](https://github.com/chofuhoyu/dsh-bark) 的交互式中继后端。它让 Bark 通知携带一条属于 DSH 会话的固定链接：打开链接即可查看实时会话、处理审批与提问（包括 DSH 原生跳过），并继续向 AI 发送文字、图片和文件。
 
 - 一个 DSH 会话对应一条固定链接：`https://bark.ryohai.fun/relay/<会话令牌>`
 - 每个 DSH profile 是一个独立实例，自带 Ed25519 身份；中继只保存公钥
@@ -18,7 +18,7 @@ npm run cli -- bootstrap   # 在 data/ 中创建首个一次性初始化码
 npm start                  # http://localhost:8787
 ```
 
-首次打开 `/` 输入初始化码并设置管理员密码（至少 12 个字符）。打开管理后台 →「连接密钥」，填写实例名生成一次性 `dshk_…` 密钥，再在 DSH 的「设置 → Bark 提醒 → 中继连接」中输入中继地址与该密钥。实例名称只在这里填写一次：它属于连接密钥，并在接入后成为 DSH 实例的名称；之后可在管理后台重命名并同步回插件。
+首次打开 `/` 输入初始化码并设置管理员密码（至少 12 个字符）。打开管理后台 →「连接密钥」，填写实例名生成一次性 `dshk_…` 密钥，再在 DSH 的「设置 → Bark 通知 → 中继连接」中输入中继地址与该密钥。实例名称只在这里填写一次：它属于连接密钥，并在接入后成为 DSH 实例的名称；之后可在管理后台重命名并同步回插件。
 
 环境变量：
 
@@ -52,6 +52,8 @@ npm test
 docker build -t ccr.ccs.tencentyun.com/ryohai/dsh-bark-reminder-relay:<tag> .
 docker push ccr.ccs.tencentyun.com/ryohai/dsh-bark-reminder-relay:<tag>
 ```
+
+镜像名和现有部署仍沿用 `dsh-bark-reminder-relay`，不随 GitHub 仓库改名。
 
 容器内以 `node` 用户运行，数据位于 `/data`。应把它挂载到持久卷。
 

@@ -988,7 +988,7 @@ function renderEmptyAndSkeleton() {
       empty.innerHTML = `<span class="empty-thread-icon is-muted">${icon('wifiOff', 27)}</span><h2>DSH 暂时离线</h2><p>实例重新上线后，会话记录和待处理请求会自动出现在这里。</p>`;
     } else {
       const hint = state.online === true
-        ? '在下方写下第一条消息，或等待 DSH 发来新的提醒。'
+        ? '在下方写下第一条消息，或等待 DSH 发来新的通知。'
         : '当前没有可显示的历史消息，实例上线后这里会恢复实时更新。';
       empty.innerHTML = `<span class="empty-thread-icon">${icon('message', 27)}</span><h2>还没有消息</h2><p>${esc(hint)}</p>`;
     }
@@ -2826,15 +2826,15 @@ function lockSession(kind, reason = '') {
   failPendingRequests('会话链接已失效，操作已停止。');
   closeLightbox();
   const reasonMap = {
-    link_rotated: '这张会话链接已被管理员重置，旧令牌已作废。请使用重置后的新链接，或等待新的 Bark 提醒。',
-    link_disabled: '管理员已停用这张会话链接。如需继续访问，请联系管理员或等待新的提醒。',
+    link_rotated: '这张会话链接已被管理员重置，旧令牌已作废。请使用重置后的新链接，或等待新的 Bark 通知。',
+    link_disabled: '管理员已停用这张会话链接。如需继续访问，请联系管理员或等待新的通知。',
     instance_revoked: '所属的 DSH 实例已被管理员撤销，会话入口已停用。',
-    link_unavailable: '这张会话链接已无法访问，可能已被停用、重置或过期。请等待新的 Bark 提醒。',
+    link_unavailable: '这张会话链接已无法访问，可能已被停用、重置或过期。请等待新的 Bark 通知。',
   };
   let message;
-  if (lockKind === 'invalid') message = '这张会话链接无效或已过期。请确认链接是否完整，或等待新的 Bark 提醒。';
+  if (lockKind === 'invalid') message = '这张会话链接无效或已过期。请确认链接是否完整，或等待新的 Bark 通知。';
   else if (reasonMap[state.locked.reason]) message = reasonMap[state.locked.reason];
-  else message = '这张会话链接已无法继续使用。请等待新的 Bark 提醒，或联系中继管理员。';
+  else message = '这张会话链接已无法继续使用。请等待新的 Bark 通知，或联系中继管理员。';
   const lockMessage = $('#lockMessage');
   if (lockMessage) lockMessage.textContent = message;
   const overlay = $('#lockOverlay');

@@ -791,7 +791,7 @@ export function createRelayServer(options) {
     res.on('finish', () => logAccess(req, res.statusCode, started))
     try {
       if (url.pathname === '/healthz') {
-        json(res, 200, { ok: true, service: 'dsh-bark-reminder-relay' })
+        json(res, 200, { ok: true, service: 'dsh-bark-relay' })
         return
       }
       if (url.pathname === '/' || url.pathname === '/admin' || url.pathname === '/admin/') {

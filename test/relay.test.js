@@ -64,7 +64,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
 
   let res = await api('/healthz')
   assert.equal(res.status, 200)
-  assert.deepEqual(await res.json(), { ok: true, service: 'dsh-bark-reminder-relay' })
+  assert.deepEqual(await res.json(), { ok: true, service: 'dsh-bark-relay' })
   res = await api('/relay/assets/viewport.js')
   assert.equal(res.status, 200)
   assert.equal(res.headers.get('cache-control'), 'no-cache')

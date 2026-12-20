@@ -1,9 +1,9 @@
 {
-  "name": "dsh-bark-reminder-relay",
+  "name": "dsh-bark-relay",
   "version": "0.2.11",
   "private": true,
   "type": "module",
-  "description": "Interactive session relay and admin console for dsh-bark-reminder",
+  "description": "Interactive session relay and admin console for dsh-bark",
   "license": "MIT",
   "engines": {
     "node": ">=24.0.0"

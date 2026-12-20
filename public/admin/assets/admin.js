@@ -1548,7 +1548,7 @@ function renderOverview() {
           <div class="quick-steps">
             <div class="quick-step"><b>1</b><span>生成一次性连接密钥，并设置有效时长。</span></div>
             <div class="quick-step"><b>2</b><span>在 DSH 插件中填入中继地址与连接密钥，完成接入。</span></div>
-            <div class="quick-step"><b>3</b><span>收到 Bark 提醒后打开会话链接，实时审批与回复。</span></div>
+            <div class="quick-step"><b>3</b><span>收到 Bark 通知后打开会话链接，实时审批与回复。</span></div>
           </div>
           <div class="quick-actions">
             <a href="#keys" class="btn btn-primary btn-sm">生成连接密钥 ${icon('arrowRight', 14)}</a>
@@ -2048,7 +2048,7 @@ function renderLinksTable(links) {
       return `<div class="empty-state">
         <span class="empty-icon">${icon('link', 25)}</span>
         <h3>还没有会话链接</h3>
-        <p>当在线的 DSH 会话触发 Bark 提醒时，中继会为它创建会话链接。先确认已有 DSH 实例成功接入。</p>
+        <p>当在线的 DSH 会话触发 Bark 通知时，中继会为它创建会话链接。先确认已有 DSH 实例成功接入。</p>
         <a class="btn btn-primary btn-sm" href="#instances">${icon('server', 15)}<span>查看 DSH 实例</span></a>
       </div>`;
     }
@@ -2254,7 +2254,7 @@ async function resetLinkFlow(btn) {
     eyebrow: '重置令牌',
     message: `将立即更换「<strong>${esc(title)}</strong>」的访问令牌，并生成一条全新的会话链接。`,
     confirmText: '重置并生成新链接',
-    warning: '旧链接会立刻失效，所有打开旧链接的浏览器页面会被断开。你需要把新链接重新发送给接收提醒的设备。',
+    warning: '旧链接会立刻失效，所有打开旧链接的浏览器页面会被断开。你需要把新链接重新发送给接收通知的设备。',
   });
   if (!confirmed) return;
   setBusy(btn, true, '重置中…');
