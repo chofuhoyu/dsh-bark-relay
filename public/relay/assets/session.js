@@ -2698,6 +2698,11 @@ function usesExplicitSend() {
   }
 }
 
+function isTextEntry(target) {
+  return target instanceof HTMLTextAreaElement
+    || (target instanceof HTMLInputElement && !['file', 'checkbox', 'radio', 'button', 'submit'].includes(target.type));
+}
+
 function handleDocumentKeydown(event) {
   if (event.key === 'Escape') {
     const lightbox = $('#lightbox');
@@ -2740,16 +2745,12 @@ function wireEvents() {
     window.setTimeout(scheduleViewportSync, 520);
   });
   window.addEventListener('resize', scheduleViewportSync, { passive: true });
-  window.addEventListener('scroll', scheduleViewportSync, { passive: true });
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', scheduleViewportSync, { passive: true });
-    window.visualViewport.addEventListener('scroll', scheduleViewportSync, { passive: true });
   }
   const resyncAfterFocusMove = (event) => {
     const target = event.target;
-    const textEntry = target instanceof HTMLTextAreaElement
-      || (target instanceof HTMLInputElement && !['file', 'checkbox', 'radio', 'button', 'submit'].includes(target.type));
-    if (!textEntry) return;
+    if (!isTextEntry(target)) return;
     window.setTimeout(scheduleViewportSync, 60);
     window.setTimeout(scheduleViewportSync, 240);
     window.setTimeout(scheduleViewportSync, 520);
@@ -2774,6 +2775,7 @@ function wireEvents() {
 }
 
 let viewportFrame = 0;
+const appliedViewport = { height: undefined, keyboard: undefined, ready: false };
 function scheduleViewportSync() {
   if (viewportFrame) return;
   viewportFrame = window.requestAnimationFrame(() => {
@@ -2783,25 +2785,38 @@ function scheduleViewportSync() {
 }
 
 /**
- * iOS Safari shrinks and pans its visual viewport for the software keyboard.
- * Pin the fixed app to that visible rectangle (height plus top offset) so the
- * composer sits above the keyboard without the page scrolling the conversation
- * out of view. Pinch zoom keeps its previous geometry.
+ * Safari on iOS overlays the keyboard without shrinking the layout viewport,
+ * then scrolls the page up to reveal the focused field. While a text control
+ * is focused, pin the document root to the keyboard-free visual height so the
+ * page has no overflow to scroll. Releasing the pinned height on blur also
+ * clears Safari's stale visual-viewport state after dismissal. Pinch zoom
+ * leaves the previous geometry untouched.
  */
 function syncViewportHeight() {
   const vv = window.visualViewport;
   const frame = computeViewportFrame({
-    height: vv?.height,
-    offsetTop: vv?.offsetTop,
+    visualHeight: vv?.height,
     layoutHeight: window.innerHeight,
     fallbackHeight: window.innerHeight,
     scale: vv?.scale ?? 1,
+    editableFocused: isTextEntry(document.activeElement),
   });
   if (!frame) return;
-  const rootStyle = document.documentElement.style;
-  rootStyle.setProperty('--app-height', `${frame.height}px`);
-  rootStyle.setProperty('--app-top', `${frame.top}px`);
-  document.documentElement.classList.toggle('keyboard-open', frame.keyboard);
+  const root = document.documentElement;
+  if (!appliedViewport.ready) {
+    // Older builds wrote --app-top. Clear it once during this page's lifetime.
+    root.style.removeProperty('--app-top');
+    appliedViewport.ready = true;
+  }
+  if (appliedViewport.height !== frame.height) {
+    if (frame.height === null) root.style.removeProperty('--app-height');
+    else root.style.setProperty('--app-height', `${frame.height}px`);
+    appliedViewport.height = frame.height;
+  }
+  if (appliedViewport.keyboard !== frame.keyboard) {
+    root.classList.toggle('keyboard-open', frame.keyboard);
+    appliedViewport.keyboard = frame.keyboard;
+  }
 }
 
 function init() {

@@ -269,6 +269,39 @@ try {
   assert.equal(desktop.dockRight, desktop.viewport)
   await screenshot('desktop.png')
 
+  // The lightbox close control is an SVG centered geometrically inside its
+  // circular button, not a font glyph whose baseline drifts.
+  await evaluate(`(() => {
+    const probe = document.createElement('button');
+    probe.className = 'image-button';
+    probe.dataset.action = 'open-lightbox';
+    probe.dataset.src = location.pathname + '/attachments/demo?kind=image';
+    probe.dataset.alt = '关闭按钮居中验证';
+    probe.hidden = true;
+    document.body.append(probe);
+    probe.click();
+    probe.remove();
+  })()`)
+  await sleep(30)
+  const closeGeometry = await evaluate(`(() => {
+    const button = document.querySelector('.lightbox-close');
+    const icon = button.querySelector('svg');
+    const b = button.getBoundingClientRect();
+    const i = icon.getBoundingClientRect();
+    return { visible: !document.querySelector('#lightbox').hidden,
+      dx: Math.abs((b.left + b.width / 2) - (i.left + i.width / 2)),
+      dy: Math.abs((b.top + b.height / 2) - (i.top + i.height / 2)),
+      buttonWidth: b.width, iconWidth: i.width, iconHeight: i.height };
+  })()`)
+  assert.equal(closeGeometry.visible, true)
+  assert.ok(closeGeometry.dx <= 0.6 && closeGeometry.dy <= 0.6, `close icon off center: ${JSON.stringify(closeGeometry)}`)
+  assert.equal(Math.round(closeGeometry.buttonWidth), 39)
+  assert.equal(Math.round(closeGeometry.iconWidth), 18)
+  assert.equal(Math.round(closeGeometry.iconHeight), 18)
+  await screenshot('desktop-lightbox.png')
+  await evaluate(`document.querySelector('.lightbox-close').click()`)
+  assert.equal(await evaluate(`document.querySelector('#lightbox').hidden`), true)
+
   // A queued row can be forced ahead; the busy state clears when the view
   // moves it from next-turn to steering.
   await evaluate(`document.querySelector('.queue-steer-btn').click()`)
@@ -377,25 +410,36 @@ try {
   await sleep(50)
   assert.equal(await evaluate(`window.__sent.filter(item => item.type === 'send').at(-1).text`), '桌面回车发送')
 
-  // iPhone-sized layout: fixed app geometry follows height/top variables without
-  // scrolling the composer out of view. The geometry function itself is tested
-  // separately in test/viewport.test.js.
+  // iPhone-sized layout: pinning the document root to the keyboard-free visual
+  // height leaves no scroll range for Safari to push the composer out of view.
+  // The geometry function itself is tested separately in test/viewport.test.js.
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true })
-  await evaluate(`(() => { document.documentElement.style.setProperty('--app-height', '500px'); document.documentElement.style.setProperty('--app-top', '280px'); document.documentElement.classList.add('keyboard-open'); window.scrollTo(0, 0); })()`)
+  await evaluate(`(() => { document.documentElement.style.setProperty('--app-height', '500px'); document.documentElement.classList.add('keyboard-open'); window.scrollTo(0, 0); })()`)
   await sleep(60)
   const mobile = await evaluate(`(() => {
     const app = document.querySelector('#sessionApp').getBoundingClientRect();
     const dock = document.querySelector('.bottom-dock').getBoundingClientRect();
     const composer = document.querySelector('#composerCard').getBoundingClientRect();
+    window.scrollTo(0, 300);
+    const scrollAfterAttempt = window.scrollY;
+    window.scrollTo(0, 0);
     return { top: app.top, height: app.height, width: app.width, dockTop: dock.top, dockBottom: dock.bottom,
-      composerTop: composer.top, composerBottom: composer.bottom, innerWidth, scrollWidth: document.documentElement.scrollWidth };
+      composerTop: composer.top, composerBottom: composer.bottom, innerWidth, scrollWidth: document.documentElement.scrollWidth,
+      viewportHeight: window.visualViewport?.height ?? innerHeight,
+      rootHeight: document.documentElement.getBoundingClientRect().height,
+      rootScrollHeight: document.documentElement.scrollHeight,
+      bodyHeight: document.body.getBoundingClientRect().height, scrollY: window.scrollY, scrollAfterAttempt };
   })()`)
-  assert.equal(Math.round(mobile.top), 280)
+  assert.equal(Math.round(mobile.top), 0)
   assert.equal(Math.round(mobile.height), 500)
   assert.equal(Math.round(mobile.width), 390)
-  assert.ok(mobile.dockBottom <= 780.5 && mobile.dockBottom >= 779, `dock bottom ${mobile.dockBottom}`)
-  assert.ok(mobile.composerBottom <= 780.5)
-  assert.ok(mobile.composerTop >= 480, 'composer was pushed above the visible app')
+  assert.equal(Math.round(mobile.rootHeight), 500)
+  assert.equal(Math.round(mobile.bodyHeight), 500)
+  assert.equal(mobile.scrollY, 0)
+  assert.equal(mobile.scrollAfterAttempt, 0, 'document still has a scroll range Safari can consume')
+  assert.ok(mobile.dockBottom <= 500.5 && mobile.dockBottom >= 499, `dock bottom ${mobile.dockBottom}`)
+  assert.ok(mobile.composerBottom <= 500.5)
+  assert.ok(mobile.composerTop >= 200, 'composer was pushed above the visible app')
   assert.ok(mobile.scrollWidth <= mobile.innerWidth)
   // There is real conversation space above the bottom dock when the keyboard is open.
   assert.ok(mobile.dockTop - mobile.top >= 90, `dock consumed too much of the keyboard-open viewport: ${mobile.dockTop - mobile.top}`)

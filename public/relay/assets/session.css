@@ -230,6 +230,7 @@ img { max-width: 100%; }
   outline: none;
   scroll-behavior: auto;
   -webkit-overflow-scrolling: touch;
+  contain: layout paint;
 }
 .thread-inner { width: 100%; max-width: 760px; min-height: 100%; margin: 0 auto; display: flex; flex-direction: column; }
 .thread-end { flex: 0 0 auto; height: 6px; }
@@ -579,6 +580,7 @@ img { max-width: 100%; }
 
 .bottom-dock {
   position: relative; z-index: 24; flex: 0 0 auto;
+  contain: layout style;
   padding: 9px 18px max(10px, env(safe-area-inset-bottom));
   background: linear-gradient(180deg, #f8f4ea 0%, #f3eee3 55%, #f1ece0 100%);
   border-top: 1px solid rgba(23, 38, 31, 0.07);
@@ -1008,7 +1010,8 @@ img { max-width: 100%; }
 .lightbox-backdrop { position: absolute; inset: 0; padding: 0; border: 0; background: rgba(6, 22, 18, 0.89); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); cursor: zoom-out; animation: fadeIn 0.2s ease; }
 .lightbox-figure { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: min(94vw, 1120px); max-height: 93dvh; margin: 0; }
 .lightbox-figure img { display: block; max-width: 100%; max-height: calc(93dvh - 64px); object-fit: contain; border-radius: 14px; background: #0d231c; box-shadow: 0 34px 80px -20px rgba(0, 0, 0, 0.72); }
-.lightbox-close { position: absolute; top: -12px; right: -12px; z-index: 2; display: inline-flex; align-items: center; justify-content: center; width: 39px; height: 39px; padding: 0; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.28); background: #f8f4e8; color: var(--ink); font-size: 25px; line-height: 1; box-shadow: 0 12px 24px -12px rgba(0, 0, 0, 0.6); }
+.lightbox-close { position: absolute; top: -12px; right: -12px; z-index: 2; display: inline-flex; align-items: center; justify-content: center; width: 39px; height: 39px; padding: 0; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.28); background: #f8f4e8; color: var(--ink); line-height: 0; box-shadow: 0 12px 24px -12px rgba(0, 0, 0, 0.6); }
+.lightbox-close svg { display: block; width: 18px; height: 18px; margin: auto; flex: 0 0 auto; pointer-events: none; }
 .lightbox-close:hover { background: #fff; }
 .lightbox-figure figcaption { color: #e1e9da; font-size: 12px; line-height: 1.6; text-align: center; max-width: 70ch; overflow-wrap: anywhere; }
 .lightbox-figure figcaption:empty { display: none; }
@@ -1205,16 +1208,19 @@ img { max-width: 100%; }
 
 /* --------------------------------------------------------------------------
    iOS Safari compatibility
-   - JS tracks visualViewport height for the software keyboard (pinch zoom is ignored)
+   - JS pins the document root to the keyboard-free visual height only while
+     a text field is focused, leaving no overflow for Safari to scroll upward
    - safe-area padding for viewport-fit=cover and landscape notch
    - explicit WebKit appearance resets and a focus fallback for iOS < 15.4
    -------------------------------------------------------------------------- */
-html { background: #e9e3d4; }
-body.relay-body { -webkit-tap-highlight-color: transparent; }
+html {
+  height: 100vh; height: 100dvh; height: var(--app-height, 100dvh);
+  overflow: hidden; overscroll-behavior: none; background: #e9e3d4;
+}
+body.relay-body { height: 100%; min-height: 0; margin: 0; overflow: hidden; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
 .relay-app {
-  position: fixed; top: var(--app-top, 0px); left: 0; right: 0;
-  width: 100%; max-width: none; height: 100vh; height: 100dvh; height: var(--app-height, 100dvh);
-  margin: 0 auto; border-left: 0; border-right: 0; box-shadow: none;
+  position: relative; width: 100%; max-width: none; height: 100%; margin: 0 auto;
+  border-left: 0; border-right: 0; box-shadow: none;
 }
 .relay-header-inner {
   height: calc(72px + env(safe-area-inset-top, 0px));
