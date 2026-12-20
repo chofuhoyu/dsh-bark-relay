@@ -1,6 +1,6 @@
 # 中继协议
 
-协议版本：`1`。HTTP 与 WebSocket 均在同一公开源下，生产环境只使用 HTTPS/WSS。访问日志保留完整路径（包含会话令牌）。
+协议版本：`1`。HTTP 与 WebSocket 均在同一公开源下，生产环境只使用 HTTPS/WSS。访问日志保留完整路径（包含会话令牌）。本版在同一个协议号下追加了工作区目录、会话创建与中继端会话缓存；挑战签名的构造方式不变。
 
 ## 身份与配对
 
@@ -79,12 +79,16 @@
 | `link.rotate` | `sessionId`, `title` | 同上，加 `previousRevoked: true`；旧令牌立即删除并关闭旧页面 |
 | `instance.unpairSelf` | 无 | `{ok:true}`，随后插件连接被关闭 |
 
+管理员在「远程会话」中选择已有会话时，中继确保 `(instanceId, sessionId)` 的链接存在（复用或新建），并像其他链接变化一样用 `link.changed` 通知插件。
+
 一个 `(instanceId, sessionId)` 只有一个链接记录；重新申请返回同一 URL，重置会生成新令牌并将 `generation` 加一。令牌为 32 字节密码学随机数（base64url）。
 
 ### 中继 → 插件请求
 
 | 方法 | 参数 | 结果 |
 | --- | --- | --- |
+| `catalog.list` | 无 | `{workspaces, otherSessions}`，见下 |
+| `session.create` | `workspaceId` | `{sessionId, title?, agentPreset?}`。调用 DSH `sessionController.create` 在指定工作区创建全新会话，不携带当前上下文 |
 | `session.attach` | `sessionId` | `{view}`。首次调用建立 DSH 事件跟随流 |
 | `session.history` | `sessionId`, `beforeSeq?`, `limit?` | `{messages, hasMore, oldestSeq}` |
 | `session.answer` | `sessionId`, `pendingId`, `payload` | 审批 payload：`{outcome:'allowed-once'\|'rejected'}`；提问 payload：`{answers:[{id,selected,custom?}]}`。过期请求返回 `stale` |
@@ -97,6 +101,26 @@
 | `attachment.read` | `sessionId`, `attachmentId`, `kind` | `{kind,mediaType,name,dataBase64}` |
 
 `session.message` 把附件 receipt 交给 DSH `sessionController.prompt`，模式为 `queue`，`requestId` 用于 DSH 自身的幂等去重。
+
+`catalog.list` 返回 DSH 的工作区与会话摘要（调用 `workspaceRegistry.list()` 与 `sessionController.list()`）：
+
+```json
+{
+  "workspaces": [
+    {
+      "id": "<workspaceId>",
+      "title": "项目标题",
+      "path": "/abs/path",
+      "sessions": [
+        { "sessionId": "…", "title": "…", "updatedAt": 1700000000000, "running": false, "blank": false, "agentAvailable": true }
+      ]
+    }
+  ],
+  "otherSessions": []
+}
+```
+
+插件过滤已归档会话、`origin` 为 `subagent` 或 `side` 的会话；工作区即使没有会话也会返回，以便在空工作区新建会话。`otherSessions` 是不属于任何工作区的可见会话。标题优先取 `title` 投影，缺失时退回 DSH 的实时标题或空字符串。
 
 ### 插件 → 中继通知
 
@@ -151,6 +175,18 @@ view = {
 `reasoning` 块保留助手的思考正文（去掉 provider 的 `<signature>` 包装）。默认简洁档把同一轮人类 Prompt 之间的推理、工具、上下文与阶段回复合并进一张「过程 / 正在工作」卡；展开后按原有顺序显示各项，点击单项再展开其正文。在标准、详细、完全展开三档中，推理以默认收起、可展开的「思考」区块呈现（折叠时只显示首行预览），流式的 `reasoning` 会随 `text` 一起推送并以「思考中」单行滚动预览保持收起；相邻的上下文注入消息则合并为「上下文注入 · N 条」一行。`queue` 来自 DSH `inbox` 投影及实时 `agent/inbox/spliced` 事件，只暴露 `next-turn` 的待发送消息与 `next-step` 中的人类 steering 消息；`todos` 来自 `todos` 投影与 `todo/write` 事件，并在下一次 `turn/start` 时清空。视图中不包含系统提示或工具参数之外的服务端内部信息。过长的工具输出在归一化时截断；历史可通过 `session.history` 分页。
 
 `stats` 是 DSH 全日志统计投影的只读副本：`sessionStats` 提供轮次、已结束步数、解码耗时与输出 Token；`tokenUsage` 提供未缓存输入、输出、缓存读取和缓存写入四个互斥桶；`contextPressure` 提供最近请求压力、下一请求预估占用与上下文容量；`contextBreakdown` 提供系统提示词、工具定义与对话消息的启发式 Token 占比。网页端用单行状态条概括上下文占用、对话消息 Token、缓存命中率与解码速度；点击后弹出的详情面板先给出当前会话标题、运行状态、已加载消息数与会话 ID，再展开轮次/步数、解码明细、累计 Token 用量及上下文构成。缺失或尚未产生的字段不显示；数值直接写成紧凑形式，不加估算波浪号。插件在开场快照读取这些投影，并通过 `session.observeProjections` / `session.projections` 的带序号更新保持实时一致。
+
+## 中继端会话缓存
+
+中继在 SQLite 的 `session_snapshots` 表中按 `(instance_id, session_id)` 保存会话缓存（不保存附件原始字节）：
+
+- 最新 `view` 中除 `messages` 外的元数据（`view_json`）、按 `seq` 排序并按消息 id 去重的已缓存消息（`messages_json`）、最老消息序号、是否已经到达会话历史起点（`reached_start`）、占用字节数与更新时间。
+- 插件每次推送 `session.view` 通知后，中继在 250ms 内合并写入最新快照；`session.attach` 返回的视图立即写入。
+- 每个会话最多保留最近 2000 条已缓存消息；超出时丢弃最旧的消息并把 `reached_start` 置为 false（表示历史仍未到起点）。
+
+新浏览器连接时，中继在 `welcome` 之后发送缓存视图（如果有）：`view.cached: true`，`messages` 为最近 200 条已缓存消息（也可能更少），`pending` 为空数组，`streamingText` / `streamingReasoningText` 为空。`hasMore` 在还有更早缓存消息或尚未到达起点时为 true。DSH 实例在线时，随后会收到 `presence online` 与实时 `view`，页面再切回可交互状态。实例离线时缓存视图仍可展示，但所有写操作被禁用，`loadOlder` 的页面按钮也不能用于写操作。
+- 浏览器发来 `history.more` 时，中继先按 `beforeSeq` 从缓存中取最接近的 60 条更早消息返回；没有可用缓存时再向插件请求 `session.history`，并把结果回填缓存。
+- 管理后台的存储 API 读取每个实例缓存占用并可清理。清除缓存不影响实例、会话链接或 DSH 的原始会话；在下一次在线同步时缓存会重新建立。
 
 ## 会话网页
 
@@ -213,18 +249,26 @@ view = {
 
 ## 管理 API
 
-所有管理 API 位于 `/admin/api/`。除 `bootstrap-state`、`setup` 与 `login` 外，需要 Cookie `dsh_relay_admin`；除只读 GET 外，还必须带 `x-csrf-token` 并校验 `Origin`。
+所有管理 API 位于 `/admin/api/`。除 `bootstrap-state` 与管理员通行密钥注册/登录的 options/verify 接口外，都需要 Cookie `dsh_relay_admin`；除只读 GET 外，还必须带 `x-csrf-token` 并校验 `Origin`。
 
-- 首次初始化：`GET /admin/api/bootstrap-state` → `POST /admin/api/setup {code,password}`
-- 登录：`POST /admin/api/login {password,totp?}`（启用 TOTP 后 `totp` 为 6 位码或恢复码）
-- 当前状态：`GET /admin/api/me`、`GET /admin/api/overview`
+管理员认证只使用 WebAuthn 通行密钥。中继保存 credential ID、COSE 公钥、签名计数器、transports、设备类型与显示名称，从不接收私钥。每次 options 调用生成短时（5 分钟）且只能使用一次的 `flowId` 与挑战，验证响应后立即销毁。
+
+注册/登录的 expected origin 与 RP ID 由请求的 `Origin` 推导（`checkOrigin` 只接受与当前 Host 或公开地址一致的同源页面）；无 `Origin` 时回退到 `public_url`，因此本地通过 `http://localhost` 首次设置时也无需先修改公开地址。
+
+- 状态：`GET /admin/api/bootstrap-state` → `{setupRequired, authenticated, passkeyCount, publicUrl, version}`
+- 首次登记通行密钥：`POST /admin/api/setup/passkey/options {code}` → `{flowId, options}`；浏览器 `navigator.credentials.create(options.publicKey)`；`POST /admin/api/setup/passkey/verify {flowId, response}` → 建立管理员会话并 `Set-Cookie`
+- 通行密钥登录：`POST /admin/api/login/passkey/options {}` → `{flowId, options}`；`POST /admin/api/login/passkey/verify {flowId, response}` → 建立管理员会话
+- 当前状态：`GET /admin/api/me` → `{authenticated, csrf, passkeyCount}`、`GET /admin/api/overview`
+- 通行密钥管理：`GET /admin/api/passkeys`、`POST /admin/api/passkeys/options`、`POST /admin/api/passkeys {flowId,response,name?}`、`POST /admin/api/passkeys/rename {id,name}`、`POST /admin/api/passkeys/delete {id}`（至少保留一个登录通行密钥）
+- 远程会话：`GET /admin/api/remote/catalog?instanceId=…` → `{instanceId,label,workspaces,otherSessions}`；`POST /admin/api/remote/open {instanceId,sessionId,title?}` → `{url,token,…}`；`POST /admin/api/remote/create {instanceId,workspaceId}` → `{sessionId,url,token,…}`。实例离线时返回 `503 offline`。
+- 会话存储：`GET /admin/api/storage` → `{total, database, instances:[{id,label,status,online,sessionCount,messageCount,bytes,lastUpdatedAt,sessions:[…]}]}`；`POST /admin/api/storage/clear {instanceId?, sessionId?, all?}` → `{ok,removed,bytes}`
 - 实例：`GET /admin/api/instances`、`POST /admin/api/instances/rename`、`POST /admin/api/instances/status`
 - 连接密钥：`GET|POST /admin/api/keys`、`POST /admin/api/keys/revoke`
 - 会话链接：`GET /admin/api/links`、`POST /admin/api/links/reset`、`POST /admin/api/links/disable`
 - 审计：`GET /admin/api/audit?search=&type=&limit=`
 - 管理员会话：`GET /admin/api/sessions`、`POST /admin/api/sessions/revoke {id|others:true}`
 - 设置：`GET|POST /admin/api/settings`（含 `transcript_view: "compact"|"standard"|"detailed"|"verbose"`）
-- 管理员密码：`POST /admin/api/password`
-- 二次验证：`POST /admin/api/totp/setup`、`POST /admin/api/totp/enable`、`POST /admin/api/totp/disable`
+
+旧版的 `/admin/api/setup`、`/admin/api/login`、`/admin/api/password` 与 `/admin/api/totp/*` 已移除并返回 404。启动时检测到旧 `admins` 表会删除旧密码/TOTP 数据、清空管理员会话并回到通行密钥初始化状态；实例、链接与会话缓存不受影响。
 
 `GET /admin/api/live`（WebSocket）推送最新 `overview`；`GET /healthz` 只返回服务存活信息。
