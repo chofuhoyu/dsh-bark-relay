@@ -146,7 +146,7 @@ view = {
 
 `role: "user"` 只用于真实用户输入。DSH 以 `user/message` 记录的上下文注入（工作区指令、运行时上下文、技能目录、时间上下文等）按其 `source.kind` 标为 `role: "context"`，只携带折叠行所需的短标签与模型可见正文，网页端默认收起，展开后才显示原文。未知来源仍降级为上下文注入，不会伪装成用户消息。
 
-`reasoning` 块保留助手的思考正文（去掉 provider 的 `<signature>` 包装），网页端以默认收起、可展开的「思考」区块呈现，折叠时只显示首行预览；流式的 `reasoning` 会随 `text` 一起推送，并以「思考中」单行滚动预览保持收起，点开可看全文。相邻的上下文注入消息由网页端合并为「上下文注入 · N 条」一行，展开后逐条查看。`queue` 来自 DSH `inbox` 投影及实时 `agent/inbox/spliced` 事件，只暴露 `next-turn` 的待发送消息与 `next-step` 中的人类 steering 消息；`todos` 来自 `todos` 投影与 `todo/write` 事件，并在下一次 `turn/start` 时清空。视图中不包含系统提示或工具参数之外的服务端内部信息。过长的工具输出在归一化时截断；历史可通过 `session.history` 分页。
+`reasoning` 块保留助手的思考正文（去掉 provider 的 `<signature>` 包装）。默认简洁档把同一轮人类 Prompt 之间的推理、工具、上下文与阶段回复合并进一张「过程 / 正在工作」卡；展开后按原有顺序显示各项，点击单项再展开其正文。在标准、详细、完全展开三档中，推理以默认收起、可展开的「思考」区块呈现（折叠时只显示首行预览），流式的 `reasoning` 会随 `text` 一起推送并以「思考中」单行滚动预览保持收起；相邻的上下文注入消息则合并为「上下文注入 · N 条」一行。`queue` 来自 DSH `inbox` 投影及实时 `agent/inbox/spliced` 事件，只暴露 `next-turn` 的待发送消息与 `next-step` 中的人类 steering 消息；`todos` 来自 `todos` 投影与 `todo/write` 事件，并在下一次 `turn/start` 时清空。视图中不包含系统提示或工具参数之外的服务端内部信息。过长的工具输出在归一化时截断；历史可通过 `session.history` 分页。
 
 `stats` 是 DSH 全日志统计投影的只读副本：`sessionStats` 提供轮次、已结束步数、解码耗时与输出 Token；`tokenUsage` 提供未缓存输入、输出、缓存读取和缓存写入四个互斥桶；`contextPressure` 提供最近请求压力、下一请求预估占用与上下文容量；`contextBreakdown` 提供系统提示词、工具定义与对话消息的启发式 Token 占比。网页端用单行状态条概括上下文占用、对话消息 Token、缓存命中率与解码速度；点击后弹出的详情面板先给出当前会话标题、运行状态、已加载消息数与会话 ID，再展开轮次/步数、解码明细、累计 Token 用量及上下文构成。缺失或尚未产生的字段不显示；数值直接写成紧凑形式，不加估算波浪号。插件在开场快照读取这些投影，并通过 `session.observeProjections` / `session.projections` 的带序号更新保持实时一致。
 
@@ -160,8 +160,8 @@ view = {
 
 服务器消息：
 
-- `welcome {protocol, sessionId, title, online, generation, toolDisplay}`
-- `settings {settings: {toolDisplay: "compact"|"detailed"}}`
+- `welcome {protocol, sessionId, title, online, generation, displayMode}`
+- `settings {settings: {displayMode: "compact"|"standard"|"detailed"|"verbose"}}`
 - `presence {online}`
 - `view {view}`
 - `streaming {streaming: {attemptId,text,reasoning} | null}`
@@ -179,7 +179,7 @@ view = {
 - `{type:"queue.steer", requestId, itemId}`
 - `{type:"history.more", requestId, beforeSeq}`
 
-工具调用详略是服务器端全局设置（`tool_display`，默认 `compact`）。页面用 `POST /relay/<token>/preferences` 提交 `{toolDisplay}`；中继写入 `settings` 表后向所有会话 WebSocket 广播 `settings`。`compact` 把工具调用压成单行，`detailed` 保留两行卡片；切换即时生效且所有会话共用。
+「工作步骤展示」是服务器端全局设置（`transcript_view`，默认 `compact`）。页面用 `POST /relay/<token>/preferences` 提交 `{displayMode}`；中继写入 `settings` 表后向所有会话 WebSocket 广播 `settings`。`compact` 把整轮过程合并为一张卡片，`standard` 把过程逐项显示为单行，`detailed` 用两行工具卡，`verbose` 自动展开全部思考、上下文与工具详情；切换即时生效且所有会话共用。
 
 每个操作使用客户端生成的 `requestId` 关联结果。重复回答会被插件识别为过期请求。多个页面可同时打开，第一个有效提交生效；其他页面由 `session.view` 刷新。插件通过一个独立的取消信号把「另一端已作答」传达给 DSH 自己的网页卡片；它不会中止工具调用或当前轮次。
 
@@ -221,7 +221,7 @@ view = {
 - 会话链接：`GET /admin/api/links`、`POST /admin/api/links/reset`、`POST /admin/api/links/disable`
 - 审计：`GET /admin/api/audit?search=&type=&limit=`
 - 管理员会话：`GET /admin/api/sessions`、`POST /admin/api/sessions/revoke {id|others:true}`
-- 设置：`GET|POST /admin/api/settings`（含 `tool_display: "compact"|"detailed"`）
+- 设置：`GET|POST /admin/api/settings`（含 `transcript_view: "compact"|"standard"|"detailed"|"verbose"`）
 - 管理员密码：`POST /admin/api/password`
 - 二次验证：`POST /admin/api/totp/setup`、`POST /admin/api/totp/enable`、`POST /admin/api/totp/disable`
 
