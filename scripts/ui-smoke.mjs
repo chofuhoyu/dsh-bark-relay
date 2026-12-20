@@ -355,6 +355,52 @@ try {
   assert.match(blockerDetail.closeLabel, /关闭.*返回会话/)
   assert.match(blockerDetail.closeText, /关闭/)
   assert.equal(blockerDetail.pendingDock, false)
+  // The accent bar is an inset, round-ended mark: it must stop clear of the
+  // card's rounded corners instead of overflowing below them.
+  const blockerAccent = await evaluate(`(() => {
+    const card = document.querySelector('#blockerDialogBody .pending-card');
+    const cardStyle = getComputedStyle(card);
+    const accent = getComputedStyle(card, '::before');
+    return {
+      top: parseFloat(accent.top), bottom: parseFloat(accent.bottom),
+      width: accent.width, radius: accent.borderTopLeftRadius,
+      cardRadius: parseFloat(cardStyle.borderTopLeftRadius),
+    };
+  })()`)
+  assert.ok(blockerAccent.top > 0 && blockerAccent.bottom > 0, `the accent must stay inside the rounded card: ${JSON.stringify(blockerAccent)}`)
+  assert.ok(blockerAccent.top < blockerAccent.cardRadius && blockerAccent.bottom < blockerAccent.cardRadius, JSON.stringify(blockerAccent))
+  assert.equal(blockerAccent.width, '5px')
+  assert.equal(blockerAccent.radius, '999px')
+  // The decision dock is a floating rounded tray rather than a full-bleed
+  // band with square corners, and both decisions are pill shaped.
+  const blockerDock = await evaluate(`(() => {
+    const card = document.querySelector('#blockerDialogBody .pending-card');
+    const dock = card.querySelector('.pending-dock');
+    const allow = card.querySelector('.approval-allow');
+    const reject = card.querySelector('.approval-reject');
+    const style = getComputedStyle(dock);
+    const cardRect = card.getBoundingClientRect();
+    const dockRect = dock.getBoundingClientRect();
+    return {
+      position: style.position,
+      radii: [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius],
+      leftGap: dockRect.left - cardRect.left, rightGap: cardRect.right - dockRect.right,
+      allowRadius: getComputedStyle(allow).borderTopLeftRadius,
+      rejectRadius: getComputedStyle(reject).borderTopLeftRadius,
+      allowHeight: allow.getBoundingClientRect().height,
+      rejectHeight: reject.getBoundingClientRect().height,
+    };
+  })()`)
+  assert.equal(blockerDock.position, 'sticky')
+  assert.deepEqual(blockerDock.radii, ['24px', '24px', '24px', '24px'])
+  assert.ok(blockerDock.leftGap > 0 && blockerDock.rightGap > 0, `the dock must leave the rounded card edges visible: ${JSON.stringify(blockerDock)}`)
+  for (const [label, radius, height] of [
+    ['allow', blockerDock.allowRadius, blockerDock.allowHeight],
+    ['reject', blockerDock.rejectRadius, blockerDock.rejectHeight],
+  ]) {
+    assert.equal(radius, '999px', `${label} must be pill shaped`)
+    assert.ok(parseFloat(radius) >= height / 2, `${label} radius must clear the button height`)
+  }
   await screenshot('desktop-blocker-detail.png')
   const blockedProcess = await evaluate(`(() => {
     const card = document.querySelector('#messageList .process-card');

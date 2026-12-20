@@ -785,6 +785,9 @@ img { max-width: 100%; }
 }
 
 .pending-card {
+  --pending-accent: var(--orange);
+  --pending-accent-width: 4px;
+  --pending-accent-inset: 16px;
   position: relative; overflow: visible;
   padding: 15px 16px 14px 19px;
   border-radius: 19px;
@@ -795,14 +798,11 @@ img { max-width: 100%; }
 }
 @keyframes pendingIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 .pending-card::before {
-  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px;
-  background: var(--orange);
-  border-radius: inherit; border-top-right-radius: 0; border-bottom-right-radius: 0;
+  content: ""; position: absolute; left: 0; top: var(--pending-accent-inset); bottom: var(--pending-accent-inset); width: var(--pending-accent-width);
+  border-radius: 999px; background: var(--pending-accent); pointer-events: none;
 }
-.pending-card.kind-question { border-color: #cbd4a7; background: linear-gradient(155deg, #faf9e9 0%, #edf1d8 100%); }
-.pending-card.kind-question::before { background: #648253; }
-.pending-card.is-done { filter: saturate(0.78); }
-.pending-card.is-done::before { background: #7d9a6e; }
+.pending-card.kind-question { --pending-accent: #648253; border-color: #cbd4a7; background: linear-gradient(155deg, #faf9e9 0%, #edf1d8 100%); }
+.pending-card.is-done { --pending-accent: #7d9a6e; filter: saturate(0.78); }
 .pending-head { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 9px; }
 .pending-icon {
   flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
@@ -860,18 +860,20 @@ img { max-width: 100%; }
 .pending-context pre { margin: 0; padding: 10px 11px; max-height: 160px; overflow: auto; border-top: 1px solid rgba(171, 120, 73, 0.16); background: #172a23; color: #dce9d4; font-family: var(--font-mono); font-size: 10px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
 .pending-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
 .pending-dock {
-  position: sticky; bottom: 0; z-index: 3;
-  margin: 18px -28px -25px -32px;
-  padding: 14px 28px 15px 32px;
-  border-top: 1px solid rgba(171, 120, 73, 0.18);
-  border-radius: 0 0 25px 25px;
-  background: linear-gradient(180deg, #fef6e8 0%, #fbe8d3 100%);
-  box-shadow: 0 -18px 24px -22px rgba(111, 61, 20, 0.45);
+  position: sticky; bottom: 12px; z-index: 3;
+  margin: 18px 0 0;
+  padding: 12px 14px;
+  border: 1px solid rgba(171, 120, 73, 0.16);
+  border-radius: 24px;
+  background: linear-gradient(180deg, rgba(254, 247, 235, 0.94) 0%, rgba(251, 233, 212, 0.9) 100%);
+  box-shadow: 0 20px 42px -30px rgba(111, 61, 20, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.68);
+  -webkit-backdrop-filter: blur(14px) saturate(1.06);
+  backdrop-filter: blur(14px) saturate(1.06);
 }
 .pending-card.kind-question .pending-dock {
-  border-top-color: rgba(93, 113, 69, 0.18);
-  background: linear-gradient(180deg, #faf9e9 0%, #edf1d8 100%);
-  box-shadow: 0 -18px 24px -22px rgba(35, 69, 42, 0.4);
+  border-color: rgba(93, 113, 69, 0.16);
+  background: linear-gradient(180deg, rgba(249, 248, 230, 0.94) 0%, rgba(238, 241, 217, 0.9) 100%);
+  box-shadow: 0 20px 42px -30px rgba(35, 69, 42, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.62);
 }
 .pending-dock .pending-actions,
 .pending-dock .question-foot { margin-top: 0; }
@@ -879,13 +881,14 @@ img { max-width: 100%; }
 .approval-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   height: 38px; padding: 0 16px;
-  border-radius: 11px; border: 1px solid transparent;
+  border-radius: 999px; border: 1px solid transparent;
   font-size: 12.5px; font-weight: 700; line-height: 1.2;
+  box-shadow: 0 12px 22px -18px rgba(10, 42, 35, 0.55);
   transition: background 0.15s ease, border-color 0.15s ease, transform 0.16s var(--ease), box-shadow 0.15s ease;
 }
-.approval-allow { background: var(--forest); color: #f8f4e6; box-shadow: 0 10px 20px -14px rgba(10, 42, 35, 0.7); }
-.approval-allow:hover:not(:disabled) { background: var(--forest-deep); transform: translateY(-1px); }
-.approval-reject { background: rgba(255, 253, 248, 0.62); border-color: #d2a290; color: #8b3823; }
+.approval-allow { background: linear-gradient(180deg, #1b4a3c 0%, var(--forest) 100%); color: #f8f4e6; box-shadow: 0 12px 24px -16px rgba(10, 42, 35, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.14); }
+.approval-allow:hover:not(:disabled) { background: linear-gradient(180deg, #205245 0%, var(--forest-deep) 100%); transform: translateY(-1px); }
+.approval-reject { background: linear-gradient(180deg, rgba(255, 253, 248, 0.92) 0%, rgba(255, 246, 236, 0.72) 100%); border-color: #d9b09f; color: #8b3823; }
 .approval-reject:hover:not(:disabled) { background: #fff7f0; border-color: #ba7d64; }
 .approval-btn:disabled, .submit-answer-btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; box-shadow: none; }
 .pending-hint { margin-left: auto; color: #83664f; font-size: 10px; line-height: 1.5; text-align: right; }
@@ -987,7 +990,7 @@ img { max-width: 100%; }
 .submit-answer-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   height: 37px; padding: 0 15px;
-  border: 0; border-radius: 11px;
+  border: 0; border-radius: 999px;
   background: var(--forest); color: #f9f5e9;
   font-size: 12px; font-weight: 700;
   box-shadow: 0 10px 20px -14px rgba(10, 42, 35, 0.65);
@@ -1404,11 +1407,12 @@ img { max-width: 100%; }
 }
 
 .blocker-dialog-body .pending-card {
+  --pending-accent-width: 5px;
+  --pending-accent-inset: 22px;
   padding: 26px 28px 25px 32px;
   border-radius: 26px;
   box-shadow: 0 24px 60px -42px rgba(91, 51, 20, 0.55);
 }
-.blocker-dialog-body .pending-card::before { width: 5px; }
 .blocker-dialog-body .pending-head { gap: 15px; margin-bottom: 18px; }
 .blocker-dialog-body .pending-icon { width: 46px; height: 46px; border-radius: 15px; }
 .blocker-dialog-body .pending-icon svg { width: 23px; height: 23px; }
@@ -1434,7 +1438,8 @@ img { max-width: 100%; }
   font-size: 12.5px; line-height: 1.78;
 }
 .blocker-dialog-body .pending-actions { gap: 10px; }
-.blocker-dialog-body .approval-btn { height: 50px; padding: 0 24px; border-radius: 14px; font-size: 14.5px; }
+.blocker-dialog-body .pending-dock { margin-left: 4px; }
+.blocker-dialog-body .approval-btn { height: 50px; padding: 0 24px; border-radius: 999px; font-size: 14.5px; }
 .blocker-dialog-body .pending-hint { font-size: 11.5px; }
 .blocker-dialog-body .pending-submitted { margin-top: 14px; padding: 11px 13px; font-size: 13px; }
 .blocker-dialog-body .pending-error { font-size: 13px; padding: 10px 12px; }
@@ -1453,7 +1458,7 @@ img { max-width: 100%; }
 .blocker-dialog-body .question-custom input { height: 46px; padding: 0 13px; border-radius: 12px; font-size: 16px; }
 .blocker-dialog-body .question-foot { gap: 10px; }
 .blocker-dialog-body .question-progress { font-size: 12.5px; }
-.blocker-dialog-body .submit-answer-btn { height: 46px; padding: 0 20px; border-radius: 13px; font-size: 14px; }
+.blocker-dialog-body .submit-answer-btn { height: 46px; padding: 0 20px; border-radius: 999px; font-size: 14px; }
 .blocker-dialog-body .skip-btn { top: 14px; right: 14px; height: 30px; padding: 0 10px; font-size: 11px; }
 .blocker-dialog-body .question-head { padding-right: 86px; }
 .blocker-dialog-body .pending-card.kind-question .pending-title { font-size: clamp(25px, 3vw, 34px); }
@@ -1606,8 +1611,7 @@ img { max-width: 100%; }
   .blocker-close { min-height: 38px; padding: 0 10px 0 12px; font-size: 11px; }
   .blocker-dialog-body { padding: 18px max(12px, env(safe-area-inset-right, 0px)) 24px max(12px, env(safe-area-inset-left, 0px)); }
   .blocker-detail-stack { gap: 12px; }
-  .blocker-dialog-body .pending-card { padding: 19px 16px 18px 21px; border-radius: 22px; }
-  .blocker-dialog-body .pending-card::before { width: 4px; }
+  .blocker-dialog-body .pending-card { --pending-accent-width: 4px; --pending-accent-inset: 16px; padding: 19px 16px 18px 21px; border-radius: 22px; }
   .blocker-dialog-body .pending-head { gap: 10px; margin-bottom: 14px; }
   .blocker-dialog-body .pending-icon { width: 38px; height: 38px; border-radius: 12px; }
   .blocker-dialog-body .pending-icon svg { width: 20px; height: 20px; }
@@ -1630,9 +1634,9 @@ img { max-width: 100%; }
   .blocker-dialog-body .question-custom input { height: 44px; }
   .blocker-dialog-body .submit-answer-btn { height: 44px; }
   .blocker-dialog-body .pending-dock {
-    margin: 14px -16px -18px -21px;
-    padding: 11px 16px 13px 21px;
-    border-radius: 0 0 21px 21px;
+    margin: 14px 0 0 5px;
+    padding: 10px 12px;
+    border-radius: 20px;
   }
   .blocker-footnote { padding: 8px 14px calc(9px + env(safe-area-inset-bottom, 0px)); font-size: 10.5px; }
   .lightbox { padding: 14px; }
