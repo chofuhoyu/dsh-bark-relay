@@ -86,6 +86,10 @@ docker compose exec bark-relay npm run cli -- bootstrap
 - 连接密钥只能成功使用一次；私钥由 DSH 插件本机生成，中继只收到公钥
 - 中继不记录聊天正文、上传文件内容、管理员密码、Cookie 或私钥
 
+## 浏览器兼容
+
+会话网页以 iPhone Safari 为主要使用场景，同时支持桌面 Safari、Chrome、Edge 和 Firefox 的现代版本。页面使用系统字体、自包含 CSS 与原生 ES 模块，不加载 CDN 资源；适配 `viewport-fit=cover` 安全区、横屏刘海、iOS 软键盘的 visual viewport 高度和 16px 表单字号（避免聚焦自动缩放），并在从后台恢复页面时主动重建 WebSocket 与重新同步。上传使用 `fetch` 原始字节分块，支持 iPhone 相册、相机与文件选择器。
+
 ## License
 
 MIT
