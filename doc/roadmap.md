@@ -1,8 +1,14 @@
 # dsh-bark-reminder-relay 路线图
 
-> 状态：方案已讨论确认，尚未实现。
+> 状态：已实现，并部署到 `https://bark.ryohai.fun`（中继 `v0.1.0`，DSH 插件 `v0.3.1`）。
 >
 > 最后讨论：2026-12-20
+
+实现与验证记录：
+
+- 中继源码、管理后台、会话网页、协议与测试位于本仓库；插件实现位于 `dsh-bark-reminder` 仓库 `v0.3.1`。
+- 部署镜像为 `ccr.ccs.tencentyun.com/ryohai/dsh-bark-reminder-relay:a58fe16`，由 `tencent` 的 `server` Compose 栈和 Traefik 托管，持久卷为 `server_bark_relay_data`。
+- 端到端验证覆盖了真实 DSH 的流式回复、审批、单选提问、跳过、文件与图片上传、附件分块下载、链接重置、中继/DSH 重启后链接沿用，以及 Chrome 与 WebKit/iPhone Safari 下的管理后台和会话页面。
 
 ## 目标
 
