@@ -74,6 +74,21 @@ const state = {
   unseen: false,
   locked: null,
   lightboxReturnFocus: null,
+  instanceId: '',
+  instanceLabel: '',
+  aggregateOpen: false,
+  aggregateLoaded: false,
+  aggregateLoading: false,
+  aggregateError: '',
+  aggregateUsername: 'chofu',
+  aggregateRole: 'admin',
+  aggregateCsrf: '',
+  aggregateInstances: [],
+  aggregateInstanceId: '',
+  aggregateCatalog: null,
+  aggregateWorkspaceId: '',
+  aggregateBusy: false,
+  aggregateReturnFocus: null,
 };
 
 const DISPLAY_MODES = ['compact', 'standard', 'detailed', 'verbose'];
@@ -114,6 +129,10 @@ const ICONS = {
   gauge: '<path d="M4.5 17a9 9 0 1 1 15 0"/><path d="m12 13 4-4"/><circle cx="12" cy="14" r="1.5"/>',
   database: '<ellipse cx="12" cy="5.5" rx="7" ry="3"/><path d="M5 5.5v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6M5 11.5v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/>',
   spark: '<path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8L12 3Z"/><path d="M18.5 15l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9.9-2.1Z"/>',
+  folder: '<path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6Z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  logout: '<path d="M10 5H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9"/>',
+  settings: '<path d="M4 7h8M16 7h4M4 17h4M12 17h8"/><circle cx="14" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/>',
 };
 
 /* --------------------------------------------------------------------------
@@ -1657,7 +1676,7 @@ function renderBlockerDialog() {
 function syncAppInert() {
   const app = $('#sessionApp');
   if (!app) return;
-  const inert = Boolean(state.locked) || state.blockerOpen;
+  const inert = Boolean(state.locked) || state.blockerOpen || state.aggregateOpen;
   if (inert) {
     app.inert = true;
     app.setAttribute('inert', '');
@@ -2603,6 +2622,8 @@ function handleWelcome(message) {
     if (message.title !== state.title) { state.title = message.title; titleChanged = true; }
   }
   if (typeof message.sessionId === 'string' && message.sessionId) state.sessionId = message.sessionId;
+  if (typeof message.instanceId === 'string' && message.instanceId) state.instanceId = message.instanceId;
+  if (typeof message.instanceLabel === 'string') state.instanceLabel = message.instanceLabel;
   if (message.generation !== undefined && message.generation !== null) state.generation = message.generation;
   if (DISPLAY_MODES.includes(message.displayMode)) applyDisplayMode(message.displayMode);
   if (typeof message.online === 'boolean') {
@@ -3036,6 +3057,7 @@ function lockSession(kind, reason = '') {
   if (state.locked) return;
   const lockKind = kind === 'invalid' ? 'invalid' : 'revoked';
   state.locked = { kind: lockKind, reason: String(reason || '') };
+  if (state.aggregateOpen) closeAggregatePanel({ restoreFocus: false });
   state.wsState = 'revoked';
   state.awaitingSync = false;
   state.sending = false;
@@ -3601,6 +3623,285 @@ function steerQueueItem(itemId) {
 }
 
 /* --------------------------------------------------------------------------
+   Aggregate instance and session panel
+   -------------------------------------------------------------------------- */
+
+let aggregateLoadSeq = 0;
+
+async function aggregateFetchJson(url, { method = 'GET', body, csrf = false } = {}) {
+  const headers = { Accept: 'application/json' };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (csrf) headers['x-csrf-token'] = state.aggregateCsrf;
+  let res;
+  try {
+    res = await fetch(url, {
+      method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      credentials: 'same-origin', cache: 'no-store',
+    });
+  } catch { throw new Error('网络连接异常，请检查网络后重试。'); }
+  let data = null;
+  try { data = await res.json(); } catch { /* empty body */ }
+  if (res.status === 401) {
+    window.location.replace(`/?next=${encodeURIComponent(location.pathname)}`);
+    throw Object.assign(new Error('登录状态已失效，请重新登录。'), { status: 401 });
+  }
+  if (!res.ok) throw new Error(data?.message || `请求失败（HTTP ${res.status}）`);
+  return data && typeof data === 'object' ? data : {};
+}
+
+function aggregateCurrentInstance() {
+  return state.aggregateInstances.find(instance => instance.id === state.aggregateInstanceId);
+}
+
+function aggregateSessionTitle(session) {
+  return String(session?.title || '').trim() || '未命名会话';
+}
+
+function aggregateWorkspaceForCurrentSession(workspaces) {
+  return workspaces.find(workspace => asArray(workspace.sessions).some(session => String(session.sessionId) === state.sessionId)) || null;
+}
+
+function aggregateSessionButton(session) {
+  const sessionId = String(session.sessionId || '');
+  const title = aggregateSessionTitle(session);
+  const current = sessionId === state.sessionId;
+  const meta = [
+    session.running ? '运行中' : session.blank ? '空白会话' : '会话',
+    session.updatedAt ? `更新于 ${fmtFull(session.updatedAt)}` : '',
+  ].filter(Boolean).join(' · ');
+  return `<button type="button" class="aggregate-session ${current ? 'is-current' : ''}" data-action="aggregate-open-session" data-session-id="${esc(sessionId)}" data-title="${esc(title)}" ${current ? 'aria-current="true"' : ''}>
+    <span class="aggregate-session-dot ${session.running ? 'is-running' : ''}" aria-hidden="true"></span>
+    <span class="aggregate-session-copy">
+      <strong>${esc(title)}</strong>
+      <span>${esc(meta)}</span>
+    </span>
+    ${current ? '<em class="aggregate-current">当前</em>' : icon('chevronRight', 15)}
+  </button>`;
+}
+
+function aggregateWorkspaceButton(workspace, active) {
+  const sessions = asArray(workspace.sessions);
+  return `<button type="button" class="aggregate-workspace ${active ? 'is-active' : ''}" data-action="aggregate-select-workspace" data-workspace-id="${esc(workspace.id)}" aria-pressed="${active ? 'true' : 'false'}">
+    <span class="aggregate-workspace-icon">${icon('folder', 16)}</span>
+    <span class="aggregate-workspace-copy">
+      <strong>${esc(workspace.title || '未命名工作区')}</strong>
+      <span>${esc(workspace.path || '')}</span>
+    </span>
+    <em>${sessions.length}</em>
+  </button>`;
+}
+
+function renderAggregateBody() {
+  const body = $('#aggregateBody');
+  if (!body) return;
+  const username = $('#aggregateUsername');
+  if (username) username.textContent = state.aggregateUsername || 'chofu';
+  const select = $('#aggregateInstance');
+  const instances = asArray(state.aggregateInstances);
+  if (select) {
+    select.innerHTML = instances.length
+      ? instances.map(instance => `<option value="${esc(instance.id)}" ${instance.id === state.aggregateInstanceId ? 'selected' : ''}>${esc(instance.label || '未命名实例')}${instance.online ? '' : ' · 离线'}</option>`).join('')
+      : '<option value="">没有已配对的实例</option>';
+    select.disabled = instances.length === 0 || state.aggregateLoading;
+  }
+  if (state.aggregateLoading) {
+    body.innerHTML = `<div class="aggregate-state"><span class="spinner" aria-hidden="true"></span><p>正在读取实例与会话…</p></div>`;
+    return;
+  }
+  if (state.aggregateError) {
+    body.innerHTML = `<div class="aggregate-state is-error">${icon('alert', 24)}<h3>读取失败</h3><p>${esc(state.aggregateError)}</p><button type="button" class="aggregate-retry" data-action="aggregate-retry">${icon('refresh', 15)}<span>重新加载</span></button></div>`;
+    return;
+  }
+  if (instances.length === 0) {
+    body.innerHTML = `<div class="aggregate-state">${icon('server', 24)}<h3>还没有已配对的 DSH 实例</h3><p>先到管理后台的「连接密钥」生成密钥，并在 DSH 的 Bark 通知设置里完成配对。</p><a class="aggregate-state-link" href="/admin/#keys">前往管理后台</a></div>`;
+    return;
+  }
+  const instance = aggregateCurrentInstance();
+  if (!instance) {
+    body.innerHTML = `<div class="aggregate-state">${icon('server', 24)}<h3>请选择一个 DSH 实例</h3></div>`;
+    return;
+  }
+  if (!instance.online) {
+    body.innerHTML = `<div class="aggregate-state">${icon('wifiOff', 24)}<h3>${esc(instance.label || '这个实例')} 当前离线</h3><p>离线时不能读取实时的会话目录。可以在上方切换到其他在线实例；已缓存的当前会话历史仍可查看。</p></div>`;
+    return;
+  }
+  const catalog = state.aggregateCatalog;
+  if (!catalog) {
+    body.innerHTML = `<div class="aggregate-state">${icon('server', 24)}<h3>正在准备会话目录</h3></div>`;
+    return;
+  }
+  const workspaces = asArray(catalog.workspaces);
+  const otherSessions = asArray(catalog.otherSessions);
+  let workspace = workspaces.find(item => item.id === state.aggregateWorkspaceId) || null;
+  if (!workspace) workspace = aggregateWorkspaceForCurrentSession(workspaces) || workspaces[0] || null;
+  if (workspace && workspace.id !== state.aggregateWorkspaceId) state.aggregateWorkspaceId = workspace.id;
+  const sessions = workspace ? asArray(workspace.sessions) : [];
+  body.innerHTML = `<div class="aggregate-catalog">
+    <div class="aggregate-group-head"><span>工作区</span><em>${workspaces.length}</em></div>
+    <div class="aggregate-workspace-list">
+      ${workspaces.length ? workspaces.map(item => aggregateWorkspaceButton(item, workspace?.id === item.id)).join('') : '<p class="aggregate-empty">这个实例还没有登记的工作区。</p>'}
+    </div>
+    ${workspace ? `<div class="aggregate-workspace-head">
+      <div class="aggregate-workspace-head-copy">
+        <strong>${esc(workspace.title || '未命名工作区')}</strong>
+        <span>${esc(workspace.path || '')}</span>
+      </div>
+      <button type="button" class="aggregate-create" data-action="aggregate-create-session" data-workspace-id="${esc(workspace.id)}" data-workspace-title="${esc(workspace.title || '')}" ${state.aggregateBusy ? 'disabled' : ''}>${icon('plus', 14)}<span>新建空白会话</span></button>
+    </div>
+    <div class="aggregate-session-list">
+      ${sessions.length ? sessions.map(aggregateSessionButton).join('') : '<p class="aggregate-empty">这个工作区还没有会话。可以创建第一个不带当前上下文的空白会话。</p>'}
+    </div>` : '<p class="aggregate-empty">在 DSH 中添加并打开一个工作区后，再回来刷新。</p>'}
+    ${otherSessions.length ? `<div class="aggregate-group-head aggregate-group-sub"><span>其他会话</span><em>${otherSessions.length}</em></div>
+    <div class="aggregate-session-list">${otherSessions.map(aggregateSessionButton).join('')}</div>` : ''}
+  </div>`;
+}
+
+async function loadAggregateCatalog() {
+  const seq = ++aggregateLoadSeq;
+  const instance = aggregateCurrentInstance();
+  state.aggregateCatalog = null;
+  state.aggregateWorkspaceId = '';
+  if (!instance) { state.aggregateLoading = false; renderAggregateBody(); return; }
+  if (!instance.online) { state.aggregateLoading = false; state.aggregateError = ''; renderAggregateBody(); return; }
+  state.aggregateLoading = true;
+  state.aggregateError = '';
+  renderAggregateBody();
+  try {
+    const catalog = await aggregateFetchJson(`/admin/api/remote/catalog?instanceId=${encodeURIComponent(instance.id)}`);
+    if (seq !== aggregateLoadSeq) return;
+    state.aggregateCatalog = catalog;
+  } catch (error) {
+    if (seq !== aggregateLoadSeq) return;
+    state.aggregateError = error?.message || '读取工作区失败，请稍后重试。';
+  }
+  if (seq !== aggregateLoadSeq) return;
+  state.aggregateLoading = false;
+  renderAggregateBody();
+}
+
+async function loadAggregate() {
+  const seq = ++aggregateLoadSeq;
+  state.aggregateLoading = true;
+  state.aggregateError = '';
+  renderAggregateBody();
+  try {
+    const [me, overview] = await Promise.all([
+      aggregateFetchJson('/admin/api/me'),
+      aggregateFetchJson('/admin/api/overview'),
+    ]);
+    if (seq !== aggregateLoadSeq) return;
+    state.aggregateUsername = String(me.username || 'chofu');
+    state.aggregateRole = String(me.role || 'admin');
+    state.aggregateCsrf = String(me.csrf || '');
+    const instances = asArray(overview.instances).filter(instance => instance.status !== 'revoked' || instance.id === state.instanceId);
+    state.aggregateInstances = instances;
+    state.aggregateLoaded = true;
+    if (!instances.some(instance => instance.id === state.aggregateInstanceId)) {
+      const initial = instances.find(instance => instance.id === state.instanceId)
+        || instances.find(instance => instance.online)
+        || instances[0];
+      state.aggregateInstanceId = initial?.id || '';
+    }
+  } catch (error) {
+    if (seq !== aggregateLoadSeq) return;
+    state.aggregateLoading = false;
+    state.aggregateError = error?.message || '读取实例失败，请稍后重试。';
+    renderAggregateBody();
+    return;
+  }
+  if (seq !== aggregateLoadSeq) return;
+  state.aggregateLoading = false;
+  renderAggregateBody();
+  await loadAggregateCatalog();
+}
+
+function openAggregatePanel() {
+  if (state.aggregateOpen) return;
+  state.aggregateOpen = true;
+  state.aggregateReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const layer = $('#aggregateLayer');
+  if (layer) layer.hidden = false;
+  document.body.classList.add('aggregate-open');
+  $('#aggregateToggle')?.setAttribute('aria-expanded', 'true');
+  syncAppInert();
+  state.aggregateCatalog = null;
+  state.aggregateError = '';
+  state.aggregateLoading = true;
+  renderAggregateBody();
+  window.requestAnimationFrame(() => { try { $('#aggregatePanel')?.focus({ preventScroll: true }); } catch { /* no-op */ } });
+  void loadAggregate();
+}
+
+function closeAggregatePanel({ restoreFocus = true } = {}) {
+  if (!state.aggregateOpen) return;
+  state.aggregateOpen = false;
+  const layer = $('#aggregateLayer');
+  if (layer) layer.hidden = true;
+  document.body.classList.remove('aggregate-open');
+  $('#aggregateToggle')?.setAttribute('aria-expanded', 'false');
+  syncAppInert();
+  const previous = state.aggregateReturnFocus;
+  state.aggregateReturnFocus = null;
+  if (restoreFocus && previous instanceof HTMLElement && previous.isConnected) {
+    try { previous.focus({ preventScroll: true }); } catch { /* no-op */ }
+  }
+}
+
+async function aggregateOpenSession(btn) {
+  const sessionId = btn?.dataset?.sessionId || '';
+  if (!sessionId || state.aggregateBusy) return;
+  if (sessionId === state.sessionId) { closeAggregatePanel(); return; }
+  state.aggregateBusy = true;
+  btn.disabled = true;
+  try {
+    const data = await aggregateFetchJson('/admin/api/remote/open', {
+      method: 'POST', csrf: true,
+      body: { instanceId: state.aggregateInstanceId, sessionId, title: btn.dataset.title || '' },
+    });
+    if (data?.url) window.location.assign(data.url);
+    else throw new Error('服务器没有返回会话链接。');
+  } catch (error) {
+    state.aggregateBusy = false;
+    showToast(error?.message || '无法打开会话，请稍后重试。', 'error');
+    renderAggregateBody();
+  }
+}
+
+async function aggregateCreateSession(btn) {
+  const workspaceId = btn?.dataset?.workspaceId || '';
+  if (!workspaceId || state.aggregateBusy) return;
+  const title = btn.dataset.workspaceTitle || '未命名工作区';
+  if (!window.confirm(`在「${title}」中创建一个全新的空白会话？\n\n新会话不会携带当前上下文，也不会修改现有会话。`)) return;
+  state.aggregateBusy = true;
+  btn.disabled = true;
+  try {
+    const data = await aggregateFetchJson('/admin/api/remote/create', {
+      method: 'POST', csrf: true,
+      body: { instanceId: state.aggregateInstanceId, workspaceId },
+    });
+    if (data?.url) window.location.assign(data.url);
+    else throw new Error('服务器没有返回新会话链接。');
+  } catch (error) {
+    state.aggregateBusy = false;
+    showToast(error?.message || '无法创建会话，请稍后重试。', 'error');
+    renderAggregateBody();
+  }
+}
+
+async function aggregateLogout() {
+  if (state.aggregateBusy) return;
+  state.aggregateBusy = true;
+  try {
+    await aggregateFetchJson('/admin/api/logout', { method: 'POST', csrf: true, body: {} });
+  } catch (error) {
+    state.aggregateBusy = false;
+    if (error?.status !== 401) showToast(error?.message || '退出登录失败，请稍后重试。', 'error');
+    return;
+  }
+  window.location.replace(`/?next=${encodeURIComponent(location.pathname)}`);
+}
+
+/* --------------------------------------------------------------------------
    Lightbox
    -------------------------------------------------------------------------- */
 
@@ -3721,6 +4022,30 @@ function handleDocumentClick(event) {
       }
       break;
     }
+    case 'toggle-aggregate':
+      event.preventDefault();
+      if (state.aggregateOpen) closeAggregatePanel();
+      else openAggregatePanel();
+      break;
+    case 'close-aggregate':
+      closeAggregatePanel();
+      break;
+    case 'aggregate-select-workspace':
+      state.aggregateWorkspaceId = actionEl.dataset.workspaceId || '';
+      renderAggregateBody();
+      break;
+    case 'aggregate-retry':
+      void loadAggregate();
+      break;
+    case 'aggregate-open-session':
+      void aggregateOpenSession(actionEl);
+      break;
+    case 'aggregate-create-session':
+      void aggregateCreateSession(actionEl);
+      break;
+    case 'aggregate-logout':
+      void aggregateLogout();
+      break;
     default:
       break;
   }
@@ -3753,6 +4078,11 @@ function handleDocumentInput(event) {
 
 function handleDocumentChange(event) {
   const target = event.target;
+  if (target instanceof HTMLSelectElement && target.id === 'aggregateInstance') {
+    state.aggregateInstanceId = target.value || '';
+    void loadAggregateCatalog();
+    return;
+  }
   if (target instanceof HTMLInputElement && target.matches('[data-question-option]')) {
     handleQuestionOptionChange(target);
     return;
@@ -3779,6 +4109,11 @@ function isTextEntry(target) {
 }
 
 function handleDocumentKeydown(event) {
+  if (state.aggregateOpen && event.key === 'Escape' && !event.isComposing) {
+    event.preventDefault();
+    closeAggregatePanel();
+    return;
+  }
   if (state.blockerOpen) {
     if (event.key === 'Escape' && !event.isComposing) {
       event.preventDefault();

@@ -15,9 +15,10 @@ import { DISPLAY_MODES, RelayHub } from './hub.js'
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 const DEFAULT_PUBLIC_DIR = resolve(__dirname, '..', 'public')
 const VERSION = '0.1.0'
-const ADMIN_COOKIE = 'dsh_relay_admin'
-const ADMIN_IDLE_MS = 2 * 60 * 60 * 1000
-const ADMIN_ABSOLUTE_MS = 12 * 60 * 60 * 1000
+const ACCOUNT_COOKIE = 'dsh_relay_session'
+const ACCOUNT_USERNAME = 'chofu'
+const ACCOUNT_IDLE_MS = 30 * 24 * 60 * 60 * 1000
+const ACCOUNT_ABSOLUTE_MS = 90 * 24 * 60 * 60 * 1000
 const JSON_LIMIT = 1024 * 1024
 const PASSKEY_FLOW_TTL_MS = 5 * 60_000
 const PASSKEY_FLOW_LIMIT = 200
@@ -79,15 +80,15 @@ function parseCookies(header) {
 }
 
 function adminCookie(req) {
-  return parseCookies(req.headers.cookie)[ADMIN_COOKIE]
+  return parseCookies(req.headers.cookie)[ACCOUNT_COOKIE]
 }
 
 function makeCookie(token, secure = true) {
-  return `${ADMIN_COOKIE}=${encodeURIComponent(token)}; Path=/admin; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(ADMIN_ABSOLUTE_MS / 1000)}${secure ? '; Secure' : ''}`
+  return `${ACCOUNT_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(ACCOUNT_ABSOLUTE_MS / 1000)}${secure ? '; Secure' : ''}`
 }
 
 function clearCookie(secure = true) {
-  return `${ADMIN_COOKIE}=; Path=/admin; HttpOnly; SameSite=Strict; Max-Age=0${secure ? '; Secure' : ''}`
+  return `${ACCOUNT_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure ? '; Secure' : ''}`
 }
 
 function readBody(req, limit = JSON_LIMIT) {
@@ -289,7 +290,7 @@ export function createRelayServer(options) {
     const token = adminCookie(req)
     const session = store.getAdminSession(token)
     if (!session) return undefined
-    if (touch) store.touchAdminSession(session.token_hash, Date.now(), ADMIN_IDLE_MS)
+    if (touch) store.touchAdminSession(session.token_hash, Date.now(), ACCOUNT_IDLE_MS)
     return session
   }
 
@@ -393,8 +394,8 @@ export function createRelayServer(options) {
     return await generateRegistrationOptions({
       rpName: 'DSH Relay',
       rpID: site.rpID,
-      userName: 'admin',
-      userDisplayName: 'DSH Relay 管理员',
+      userName: ACCOUNT_USERNAME,
+      userDisplayName: ACCOUNT_USERNAME,
       userID: Buffer.from(store.getOrCreateAdminUserId(), 'utf8'),
       timeout: 120_000,
       attestationType: 'none',
@@ -454,7 +455,7 @@ export function createRelayServer(options) {
       const session = adminSessionFromRequest(req, { touch: false })
       return json(res, 200, {
         setupRequired: !store.hasAdminPasskeys(), authenticated: Boolean(session),
-        passkeyCount: store.countAdminPasskeys(),
+        passkeyCount: store.countAdminPasskeys(), username: ACCOUNT_USERNAME,
         publicUrl: hub.publicBase(), version: VERSION,
       })
     }
@@ -495,13 +496,15 @@ export function createRelayServer(options) {
         store.audit('admin.setup_failed', { actor: 'anonymous', detail: { ip } })
         return json(res, 400, { code: error.code ?? 'verification_failed', message: error.message ?? '通行密钥验证失败，请重试' })
       }
+      store.ensureAdminAccount(ACCOUNT_USERNAME)
       const csrf = randomToken(24)
-      const session = store.createAdminSession({ csrf, ip, userAgent: req.headers['user-agent'], idleMs: ADMIN_IDLE_MS, absoluteMs: ADMIN_ABSOLUTE_MS })
+      const session = store.createAdminSession({ csrf, ip, userAgent: req.headers['user-agent'], idleMs: ACCOUNT_IDLE_MS, absoluteMs: ACCOUNT_ABSOLUTE_MS })
       store.audit('admin.created', { actor: 'admin', detail: { ip } })
       loginAttempts.delete(ip)
       hub.broadcastAdmin()
       return json(res, 200, {
         ok: true, csrf: session.csrf, passkeyCount: store.countAdminPasskeys(),
+        username: ACCOUNT_USERNAME, role: 'admin',
       }, { 'set-cookie': makeCookie(session.token, secureCookies()) })
     }
 
@@ -510,6 +513,12 @@ export function createRelayServer(options) {
       if (authGate(ip).count >= 12) return json(res, 429, { code: 'rate_limited', message: '尝试过于频繁，请稍后再试' })
       if (!checkOrigin(req)) return json(res, 403, { code: 'origin', message: '来源校验失败' })
       if (!store.hasAdminPasskeys()) return json(res, 409, { code: 'setup-required', message: '请先完成初始化' })
+      const body = await readJson(req)
+      const username = typeof body.username === 'string' ? body.username.trim() : ''
+      if (!username || !store.getAccount(username)) {
+        noteLoginFailure(ip, 'username')
+        return json(res, 401, { code: 'invalid-credentials', message: '用户名不存在' })
+      }
       try {
         const site = passkeySite(req)
         const options = await authenticationOptions(site)
@@ -557,10 +566,11 @@ export function createRelayServer(options) {
       store.updateAdminPasskeyUsage(row.id, { counter: verification.authenticationInfo.newCounter })
       loginAttempts.delete(ip)
       const csrf = randomToken(24)
-      const session = store.createAdminSession({ csrf, ip, userAgent: req.headers['user-agent'], idleMs: ADMIN_IDLE_MS, absoluteMs: ADMIN_ABSOLUTE_MS })
+      const session = store.createAdminSession({ csrf, ip, userAgent: req.headers['user-agent'], idleMs: ACCOUNT_IDLE_MS, absoluteMs: ACCOUNT_ABSOLUTE_MS })
       store.audit('admin.logged_in', { actor: 'admin', detail: { ip, passkeyId: row.id } })
       return json(res, 200, {
         ok: true, csrf: session.csrf, passkeyCount: store.countAdminPasskeys(),
+        username: ACCOUNT_USERNAME, role: 'admin',
       }, { 'set-cookie': makeCookie(session.token, secureCookies()) })
     }
 
@@ -576,8 +586,10 @@ export function createRelayServer(options) {
     if (path === '/admin/api/me' && method === 'GET') {
       const session = requireAdmin(req, res)
       if (!session) return
+      const account = store.getAccount(ACCOUNT_USERNAME)
       return json(res, 200, {
         authenticated: true, csrf: session.csrf, passkeyCount: store.countAdminPasskeys(),
+        username: account?.username ?? ACCOUNT_USERNAME, role: account?.role ?? 'admin',
       })
     }
 
@@ -944,6 +956,14 @@ export function createRelayServer(options) {
     if (!match) return false
     const token = match[1]
     const rest = match[2] ?? ''
+    if (!adminSessionFromRequest(req)) {
+      if (rest === '' && (req.method === 'GET' || req.method === 'HEAD')) {
+        redirect(res, `/?next=${encodeURIComponent(path)}`, 302)
+      } else {
+        json(res, 401, { code: 'unauthorized', message: '请先使用 chofu 账号的通行密钥登录' })
+      }
+      return true
+    }
     const link = store.getLinkByToken(token)
     const instance = link ? store.getInstance(link.instance_id) : undefined
     const invalid = !link || link.disabled_at !== null || !instance || instance.status !== 'active'
@@ -1065,7 +1085,12 @@ export function createRelayServer(options) {
       }
       if (url.pathname === '/' || url.pathname === '/admin' || url.pathname === '/admin/') {
         if (req.method !== 'GET' && req.method !== 'HEAD') { json(res, 405, { code: 'method_not_allowed' }); return }
-        if (url.pathname === '/' && adminSessionFromRequest(req, { touch: false })) { redirect(res, '/admin/', 302); return }
+        if (url.pathname === '/' && adminSessionFromRequest(req, { touch: false })) {
+          const next = url.searchParams.get('next') ?? ''
+          if (next.startsWith('/') && !next.startsWith('//') && !next.includes('\\')) redirect(res, next, 302)
+          else redirect(res, '/admin/', 302)
+          return
+        }
         if (url.pathname === '/' && req.method === 'GET') {
           const file = join(publicDir, 'admin', 'index.html')
           html(res, 200, (await import('node:fs')).readFileSync(file, 'utf8'))
@@ -1125,6 +1150,10 @@ export function createRelayServer(options) {
     }
     pathMatch = /^\/relay\/([A-Za-z0-9_-]{16,128})\/ws$/.exec(url.pathname)
     if (pathMatch) {
+      if (!adminSessionFromRequest(req)) {
+        socketUpgradeError(socket, 401, 'Unauthorized')
+        return
+      }
       const token = pathMatch[1]
       const link = store.getLinkByToken(token)
       const instance = link ? store.getInstance(link.instance_id) : undefined
@@ -1155,10 +1184,18 @@ export function createRelayServer(options) {
     clearInterval(statsTimer)
     if (hub._adminTimer) clearTimeout(hub._adminTimer)
     for (const upload of hub.uploads.values()) { clearTimeout(upload.timer); hub.uploads.delete(upload.id) }
+    const clients = [...new Set([...adminWss.clients, ...browserWss.clients, ...pluginWss.clients])]
+    const clientClosures = clients.map(ws => new Promise((resolveClose) => {
+      if (ws.readyState === 3) { resolveClose(); return }
+      const timer = setTimeout(resolveClose, 300)
+      timer.unref?.()
+      ws.once('close', () => { clearTimeout(timer); resolveClose() })
+      try { ws.terminate() } catch { clearTimeout(timer); resolveClose() }
+    }))
     for (const wss of [adminWss, browserWss, pluginWss]) {
-      for (const ws of wss.clients) { try { ws.terminate() } catch {} }
       wss.close()
     }
+    await Promise.all(clientClosures)
     await new Promise(resolveClose => server.close(() => resolveClose()))
     hub.flushSnapshots()
     store.close()

@@ -28,6 +28,13 @@ CREATE TABLE IF NOT EXISTS admin_passkeys (
   last_used_at INTEGER
 );
 
+CREATE TABLE IF NOT EXISTS accounts (
+  username TEXT PRIMARY KEY,
+  role TEXT NOT NULL DEFAULT 'admin',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS admin_sessions (
   token_hash TEXT PRIMARY KEY,
   admin_id INTEGER NOT NULL,
@@ -122,6 +129,7 @@ export class Store {
     this.db = new DatabaseSync(this.dbPath)
     this.db.exec(SCHEMA)
     this.migrateAuthStorage()
+    if (this.hasAdminPasskeys() && !this.getAccount('chofu')) this.ensureAdminAccount('chofu')
     if (this.getMeta('bootstrap_code') === undefined && !this.hasAdminPasskeys()) {
       this.setMeta('bootstrap_code', generateBootstrapCode())
     }
@@ -155,6 +163,20 @@ export class Store {
 
   deleteMeta(key) {
     this.db.prepare('DELETE FROM meta WHERE key = ?').run(key)
+  }
+
+  getAccount(username) {
+    return this.db.prepare('SELECT * FROM accounts WHERE username = ?').get(String(username ?? ''))
+  }
+
+  listAccounts() {
+    return this.db.prepare('SELECT * FROM accounts ORDER BY username').all()
+  }
+
+  ensureAdminAccount(username = 'chofu', now = Date.now()) {
+    this.db.prepare(`INSERT INTO accounts(username, role, created_at, updated_at)
+      VALUES (?, 'admin', ?, ?) ON CONFLICT(username) DO NOTHING`).run(String(username), now, now)
+    return this.getAccount(username)
   }
 
   migrateAuthStorage() {
@@ -217,7 +239,7 @@ export class Store {
   }
 
   resetAdminForBootstrap() {
-    this.db.exec('DELETE FROM admin_passkeys; DELETE FROM admin_sessions;')
+    this.db.exec('DELETE FROM accounts; DELETE FROM admin_passkeys; DELETE FROM admin_sessions;')
     this.db.prepare("DELETE FROM meta WHERE key IN ('admin_user_id','bootstrap_code','totp_pending','totp_last_step')").run()
     const code = generateBootstrapCode()
     this.setMeta('bootstrap_code', code)

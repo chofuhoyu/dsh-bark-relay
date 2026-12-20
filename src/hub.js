@@ -522,9 +522,11 @@ export class RelayHub {
       this.broadcastAdmin()
     })
     const online = this.instanceOnline(link.instance_id)
+    const instance = this.store.getInstance(link.instance_id)
     safeSend(ws, {
       type: 'welcome', protocol: this.protocolVersion, sessionId: link.session_id,
       title: link.title, online, generation: link.generation, displayMode: this.displayMode(),
+      instanceId: link.instance_id, instanceLabel: instance?.label ?? '',
     })
     if (!online) {
       safeSend(ws, { type: 'presence', online: false })

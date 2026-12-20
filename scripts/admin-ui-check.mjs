@@ -98,6 +98,54 @@ await new Promise((resolve, reject) => { plugin.once('open', resolve); plugin.on
 for (let i = 0; i < 200 && !app.hub.instanceOnline(enrolled.instanceId); i += 1) await sleep(20)
 assert.equal(app.hub.instanceOnline(enrolled.instanceId), true)
 
+// A second paired instance proves the session-page drawer can switch
+// machines without a fresh login.
+const enrollment2 = app.store.createEnrollmentKey({ label: 'UI 第二实例', ttlMs: 60_000 })
+const keyPair2 = generateInstanceKeyPair()
+const enrollResponse2 = await fetch(`${base}/relay/_api/enroll`, {
+  method: 'POST', headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ code: enrollment2.secret, publicKey: keyPair2.publicKey, pluginVersion: '0.7.0' }),
+})
+const enrolled2 = await enrollResponse2.json()
+assert.equal(enrollResponse2.status, 200)
+const plugin2 = new NodeWebSocket(`${base.replace(/^http/, 'ws')}/relay/_plugin/ws`)
+plugin2.on('message', async (raw) => {
+  const message = JSON.parse(raw.toString())
+  if (message.type === 'challenge') {
+    plugin2.send(JSON.stringify({
+      type: 'auth', instanceId: enrolled2.instanceId,
+      signature: signInstanceChallenge(keyPair2.privateKey, `dsh-bark-relay:1:${message.challenge}`),
+      pluginVersion: '0.7.0', dshVersion: 'test',
+    }))
+  } else if (message.type === 'request') {
+    let result
+    try {
+      if (message.method === 'catalog.list') {
+        result = {
+          workspaces: [{ id: 'ws-remote', title: '远端工作区', path: '/work/remote', sessions: [
+            { sessionId: 'ui-remote-session', title: '第二实例会话', updatedAt: Date.now(), running: false, blank: false, agentAvailable: true },
+          ] }],
+          otherSessions: [],
+        }
+      } else if (message.method === 'session.attach') {
+        result = { view: {
+          sessionId: 'ui-remote-session', title: '第二实例会话', revision: 1, running: false,
+          streamingText: '', streamingReasoningText: '', messages: [], queue: [], todos: [], stats: {},
+          pending: [], hasMore: false, oldestSeq: null,
+        } }
+      } else if (message.method === 'session.create') result = { sessionId: 'ui-remote-created', title: '远端新会话' }
+      else if (message.method === 'session.history') result = { messages: [], hasMore: false }
+      else throw Object.assign(new Error(`unexpected ${message.method}`), { code: 'unexpected' })
+      plugin2.send(JSON.stringify({ type: 'response', id: message.id, ok: true, result }))
+    } catch (caught) {
+      plugin2.send(JSON.stringify({ type: 'response', id: message.id, ok: false, error: { code: caught.code || 'error', message: caught.message } }))
+    }
+  }
+})
+await new Promise((resolve, reject) => { plugin2.once('open', resolve); plugin2.once('error', reject) })
+for (let i = 0; i < 200 && !app.hub.instanceOnline(enrolled2.instanceId); i += 1) await sleep(20)
+assert.equal(app.hub.instanceOnline(enrolled2.instanceId), true)
+
 const profileDir = await mkdtemp(join(tmpdir(), 'dsh-relay-admin-chrome-'))
 const browser = spawn(browserPath, ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run',
   '--no-default-browser-check', `--user-data-dir=${profileDir}`, '--remote-debugging-port=0', 'about:blank'], { stdio: 'ignore' })
@@ -177,7 +225,8 @@ try {
 
   await evaluate("location.hash = '#remote'")
   await until(evaluate, "document.querySelector('.remote-workspace')", 'remote workspace list')
-  assert.match(await evaluate("document.querySelector('.remote-workspace').innerText"), /UI 工作区/)
+  await evaluate(`(() => { const select = document.querySelector('#remoteInstance'); select.value = ${JSON.stringify(enrolled.instanceId)}; select.dispatchEvent(new Event('change', { bubbles: true })); })()`)
+  await until(evaluate, "document.querySelector('.remote-workspace')?.innerText.includes('UI 工作区')", 'first instance workspace selected')
   assert.match(await evaluate("document.querySelector('.remote-session').innerText"), /UI 会话/)
   await evaluate("document.querySelector('[data-action=\"create-remote-session\"]').click()")
   await until(evaluate, "document.querySelector('[data-confirm-ok]')", 'create-session confirmation')
@@ -185,18 +234,41 @@ try {
   await until(evaluate, "location.pathname.startsWith('/relay/')", 'new session relay page', 15_000)
   assert.equal(app.store.getLinkByPair(enrolled.instanceId, 'ui-created') !== undefined, true)
   await until(evaluate, "document.querySelector('#sessionApp')?.dataset.presence === 'online'", 'new session page online state')
+  const sessionPath = await evaluate('location.pathname')
+
+  // The session page itself opens the aggregate drawer: other sessions in this
+  // instance, another paired instance, and links into the admin console.
+  await evaluate("document.querySelector('#aggregateToggle').click()", { userGesture: true })
+  await until(evaluate, "document.querySelector('.aggregate-workspace')", 'aggregate workspace list')
+  assert.match(await evaluate("document.querySelector('#aggregateBody').innerText"), /UI 工作区/)
+  assert.match(await evaluate("document.querySelector('#aggregateBody').innerText"), /UI 会话/)
+  assert.match(await evaluate("document.querySelector('#aggregateUsername').textContent"), /chofu/)
+  assert.match(await evaluate("document.querySelector('.aggregate-foot').innerText"), /管理后台/)
+  await evaluate(`(() => { const select = document.querySelector('#aggregateInstance'); select.value = ${JSON.stringify(enrolled2.instanceId)}; select.dispatchEvent(new Event('change', { bubbles: true })); })()`)
+  await until(evaluate, "document.querySelector('#aggregateBody').innerText.includes('远端工作区')", 'second instance workspace')
+  await evaluate(`(() => { const select = document.querySelector('#aggregateInstance'); select.value = ${JSON.stringify(enrolled.instanceId)}; select.dispatchEvent(new Event('change', { bubbles: true })); })()`)
+  await until(evaluate, "document.querySelector('#aggregateBody').innerText.includes('UI 工作区')", 'first instance workspace after switch')
+  await evaluate("document.querySelector('[data-action=\"close-aggregate\"]').click()")
+  await until(evaluate, "document.querySelector('#aggregateLayer').hidden", 'aggregate drawer closed')
 
   await send('Page.navigate', { url: `${base}/admin/#storage` })
   await until(evaluate, "document.querySelector('.storage-instance')", 'storage panel')
   assert.match(await evaluate("document.querySelector('.storage-instance').innerText"), /UI 测试实例/)
 
-  // A signed-out browser still logs in with the passkey the virtual authenticator kept.
+  // A signed-out browser is sent to the shared login, then returns to the
+  // exact session link after authenticating with the same chofu account.
   await send('Network.enable')
   await send('Network.clearBrowserCookies')
-  await send('Page.navigate', { url: `${base}/admin/` })
+  await send('Page.navigate', { url: `${base}${sessionPath}` })
   await until(evaluate, "document.querySelector('#loginForm')", 'passkey login form')
+  assert.equal(await evaluate("new URLSearchParams(location.search).get('next')"), sessionPath)
+  assert.equal(await evaluate("document.querySelector('#loginUsername').value"), 'chofu')
   await evaluate("document.querySelector('#loginForm button[type=submit]').click()", { userGesture: true })
-  await until(evaluate, "!document.querySelector('#appShell').hidden", 'admin app after passkey login')
+  await until(evaluate, `location.pathname === ${JSON.stringify(sessionPath)}`, 'return to session after login')
+  await until(evaluate, "document.querySelector('#sessionApp')?.dataset.presence === 'online'", 'session page online after login return')
+  await evaluate("document.querySelector('#aggregateToggle').click()", { userGesture: true })
+  await until(evaluate, "document.querySelector('.aggregate-workspace')", 'aggregate panel after login return')
+  await evaluate("document.querySelector('[data-action=\"close-aggregate\"]').click()")
 
   const errors = pageErrors.filter(error => !String(error).includes('favicon'))
   assert.deepEqual(errors, [], 'admin UI should not raise uncaught errors')
@@ -205,6 +277,7 @@ try {
 } finally {
   try { cdp?.ws?.close() } catch {}
   try { plugin.close() } catch {}
+  try { plugin2.close() } catch {}
   try { browser.kill('SIGKILL') } catch {}
   await app.close()
   await rm(dataDir, { recursive: true, force: true })

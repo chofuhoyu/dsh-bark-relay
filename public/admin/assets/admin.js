@@ -96,6 +96,8 @@ const state = {
   csrf: '',
   passkeyCount: 0,
   passkeys: null,
+  username: '',
+  role: '',
   remote: { instanceId: '', workspaceId: '', catalog: null, loading: false, error: '', busySessionId: '', creatingWorkspaceId: '' },
   storage: null,
   currentView: 'overview',
@@ -738,6 +740,22 @@ function passkeyErrorMessage(error) {
   return error?.message || '通行密钥操作失败，请重试。';
 }
 
+function safeNextPath() {
+  try {
+    const next = new URLSearchParams(location.search).get('next') || '';
+    if (!next.startsWith('/') || next.startsWith('//') || next.includes('\\')) return '';
+    return next;
+  } catch { return ''; }
+}
+
+function finishSignIn(data, { toast = '' } = {}) {
+  const next = safeNextPath();
+  if (next) { window.location.replace(next); return; }
+  history.replaceState(null, '', '/admin/');
+  enterAdmin({ csrf: data.csrf, passkeyCount: data.passkeyCount, username: data.username, role: data.role });
+  if (toast) showToast(toast, 'success');
+}
+
 function readSessionNotice() {
   try {
     const notice = sessionStorage.getItem(SESSION_NOTICE_KEY);
@@ -759,6 +777,11 @@ function renderLogin(notice = '') {
         <p class="auth-card-sub">使用密码管理器或设备中的通行密钥登录，不需要再输入密码或动态验证码。</p>
       </div>
       <div id="loginAlert" class="form-alert" role="alert" aria-live="assertive" ${notice ? '' : 'hidden'}>${notice ? `${icon('info', 16)}<span>${esc(notice)}</span>` : ''}</div>
+      <div class="field">
+        <label class="field-label" for="loginUsername">用户名</label>
+        <input class="input" id="loginUsername" name="username" type="text" autocomplete="username webauthn" value="${esc(state.boot?.username || 'chofu')}" placeholder="chofu" required maxlength="64" spellcheck="false" autocapitalize="none">
+        <p class="field-hint">当前中继只有一个账号，默认拥有管理员权限。</p>
+      </div>
       <button class="btn btn-primary btn-block btn-lg auth-submit" type="submit" id="loginPasskeyBtn">
         ${icon('shieldCheck', 18)}<span>使用通行密钥登录</span>${icon('arrowRight', 17, 'arrow')}
       </button>
@@ -780,11 +803,14 @@ async function handleLoginSubmit(event) {
   const form = event.currentTarget;
   const alertBox = $('#loginAlert', form);
   const submit = form.querySelector('button[type="submit"]');
+  const usernameInput = form.querySelector('[name="username"]');
+  const username = String(usernameInput?.value || '').trim();
+  if (!username) { setFormAlert(alertBox, '请输入用户名（chofu）。'); usernameInput?.focus(); return; }
   if (!passkeySupported()) { setFormAlert(alertBox, '当前浏览器不支持通行密钥（WebAuthn），请更换浏览器后重试。'); return; }
   setFormAlert(alertBox, '');
   setBusy(submit, true, '等待通行密钥…');
   try {
-    const options = await api('/admin/api/login/passkey/options', { method: 'POST', body: {} });
+    const options = await api('/admin/api/login/passkey/options', { method: 'POST', body: { username } });
     let credential;
     try { credential = await navigator.credentials.get(requestOptionsToPublicKey(options.options)); }
     catch (error) { throw new UiError(passkeyErrorMessage(error), 0, error?.name || 'passkey_cancelled'); }
@@ -793,8 +819,7 @@ async function handleLoginSubmit(event) {
       method: 'POST', body: { flowId: options.flowId, response: assertionCredentialJSON(credential) },
     });
     if (submit?.isConnected) setBusy(submit, false);
-    history.replaceState(null, '', '/admin/');
-    enterAdmin({ csrf: data.csrf, passkeyCount: data.passkeyCount });
+    finishSignIn(data);
   } catch (error) {
     if (submit?.isConnected) setBusy(submit, false);
     if (error?.status === 409 && error?.code === 'setup-required') {
@@ -819,6 +844,11 @@ function renderSetup() {
         <p class="auth-card-sub">这是第一次启动。输入服务器终端显示的一次性初始化码，然后为管理员创建第一个通行密钥。</p>
       </div>
       <div id="setupAlert" class="form-alert" role="alert" aria-live="assertive" hidden></div>
+      <div class="field">
+        <label class="field-label" for="setupUsername">账号</label>
+        <input class="input" id="setupUsername" name="username" type="text" value="${esc(state.boot?.username || 'chofu')}" readonly>
+        <p class="field-hint">第一个通行密钥创建后，chofu 就是统一的管理员账号。</p>
+      </div>
       <div class="field">
         <label class="field-label" for="setupCode">一次性初始化码</label>
         <input class="input" id="setupCode" name="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="从服务器终端获取的初始化码" required maxlength="128">
@@ -855,9 +885,7 @@ async function handleSetupSubmit(event) {
       method: 'POST', body: { flowId: options.flowId, response: registrationCredentialJSON(credential) },
     });
     if (submit?.isConnected) setBusy(submit, false);
-    history.replaceState(null, '', '/admin/');
-    enterAdmin({ csrf: data.csrf, passkeyCount: data.passkeyCount });
-    showToast('管理员通行密钥已创建，欢迎使用 DSH Relay。', 'success');
+    finishSignIn(data, { toast: '管理员通行密钥已创建，欢迎使用 DSH Relay。' });
   } catch (error) {
     if (submit?.isConnected) setBusy(submit, false);
     if (error?.status === 409) {
@@ -920,6 +948,8 @@ async function boot() {
       return;
     }
     if (info.authenticated) {
+      const next = safeNextPath();
+      if (next) { window.location.replace(next); return; }
       if (location.pathname === '/' || location.pathname === '/admin') {
         window.location.replace('/admin/');
         return;
@@ -943,6 +973,8 @@ function enterAdmin(me) {
   state.expiring = false;
   state.csrf = String(me?.csrf || '');
   state.passkeyCount = Number(me?.passkeyCount) || 0;
+  state.username = String(me?.username || state.username || 'chofu');
+  state.role = String(me?.role || state.role || 'admin');
   if (!state.csrf) {
     expireSession('登录状态已失效，请重新登录。');
     return;
@@ -2948,6 +2980,7 @@ function renderSettings() {
         <p>${esc(meta.desc)}</p>
       </div>
       <div class="view-actions">
+        <span class="status-pill tone-online">账号 ${esc(state.username || 'chofu')} · 管理员</span>
         <span id="settingsPasskeyBadge" class="status-pill ${passkeyCount > 0 ? 'tone-online' : 'tone-offline'}">${passkeyCount} 个通行密钥</span>
       </div>
     </div>
