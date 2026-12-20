@@ -414,6 +414,51 @@ try {
   assert.equal(blockedDraft.sendDisabled, true)
   await evaluate(`(() => { const input = document.querySelector('#messageInput'); input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); input.blur(); })()`)
 
+  // The phone layout gets the same full-viewport detail, with the summary
+  // still reachable after closing and no horizontal overflow inside the dialog.
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true })
+  await sleep(80)
+  await evaluate(`document.querySelector('#messageList .blocker-summary').click()`)
+  await sleep(350)
+  const mobileBlocker = await evaluate(`(() => {
+    const dialog = document.querySelector('#blockerDialog');
+    const rect = dialog.getBoundingClientRect();
+    const body = document.querySelector('#blockerDialogBody');
+    const close = document.querySelector('.blocker-close').getBoundingClientRect();
+    return {
+      hidden: document.querySelector('#blockerLayer').hidden,
+      left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom,
+      width: innerWidth, height: innerHeight,
+      documentWidth: document.documentElement.scrollWidth,
+      bodyClientWidth: body.clientWidth, bodyScrollWidth: body.scrollWidth,
+      closeRight: close.right, closeBottom: close.bottom,
+      bodyScrollable: body.scrollHeight > body.clientHeight,
+    };
+  })()`)
+  assert.equal(mobileBlocker.hidden, false)
+  assert.ok(Math.abs(mobileBlocker.left) <= 1 && Math.abs(mobileBlocker.top) <= 1)
+  assert.ok(Math.abs(mobileBlocker.right - mobileBlocker.width) <= 1 && Math.abs(mobileBlocker.bottom - mobileBlocker.height) <= 1)
+  assert.ok(mobileBlocker.documentWidth <= mobileBlocker.width)
+  assert.ok(mobileBlocker.bodyScrollWidth <= mobileBlocker.bodyClientWidth + 1)
+  assert.ok(mobileBlocker.closeRight <= mobileBlocker.width && mobileBlocker.closeBottom <= mobileBlocker.height)
+  await screenshot('mobile-blocker-detail.png')
+  await evaluate(`document.querySelector('.blocker-close').click()`)
+  await sleep(80)
+  const mobileBlockerAfterClose = await evaluate(`(() => {
+    const summary = document.querySelector('#messageList .blocker-summary')?.getBoundingClientRect();
+    return {
+      hidden: document.querySelector('#blockerLayer').hidden,
+      summaryVisible: Boolean(summary && summary.width > 0 && summary.height > 0),
+      documentWidth: document.documentElement.scrollWidth, width: innerWidth,
+    };
+  })()`)
+  assert.equal(mobileBlockerAfterClose.hidden, true)
+  assert.equal(mobileBlockerAfterClose.summaryVisible, true)
+  assert.ok(mobileBlockerAfterClose.documentWidth <= mobileBlockerAfterClose.width)
+  await screenshot('mobile-blocker-summary.png')
+  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
+  await sleep(100)
+
   // A refresh with the same pending request must not reopen a detail the user
   // just closed; the summary card is the explicit way back in.
   await evaluate(`window.__sockets[0].emit({ type: 'view', view: JSON.parse(JSON.stringify(window.__fixture)) })`)
