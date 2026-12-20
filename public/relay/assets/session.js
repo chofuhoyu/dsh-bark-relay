@@ -65,6 +65,7 @@ const state = {
   todoCollapsed: true,
   stats: null,
   statsOpen: false,
+  toolDisplay: 'compact',
   forceScrollOnNextView: false,
   unseen: false,
   locked: null,
@@ -82,6 +83,8 @@ const ICONS = {
   message: '<path d="M4 5h16v11H9l-5 4V5Z"/><path d="M8 9h8M8 12.5h5"/>',
   arrowUp: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   arrowDown: '<path d="M12 5v14M6 13l6 6 6-6"/>',
+  chevronUp: '<path d="m6 15 6-6 6 6"/>',
+  chevronDown: '<path d="m6 9 6 6 6-6"/>',
   download: '<path d="M12 4v12M7 11l5 5 5-5M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
   image: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-5-5L5 20"/>',
   file: '<path d="M6 3h8l4 4v14H6V3Z"/><path d="M14 3v4h4M9 12h6M9 16h6"/>',
@@ -465,7 +468,7 @@ function renderReasoningBlock(rawText) {
       <span class="think-icon" aria-hidden="true">${icon('spark', 13)}</span>
       <span class="think-label">思考</span>
       <span class="think-preview">${esc(preview)}</span>
-      <span class="think-chevron" aria-hidden="true">${icon('arrowDown', 13)}</span>
+      <span class="think-chevron" aria-hidden="true">${icon('chevronDown', 13)}</span>
     </summary>
     <div class="think-body"><div class="md">${renderMarkdown(text)}</div></div>
   </details>`;
@@ -563,7 +566,7 @@ function renderToolMessage(message) {
           <span class="tool-preview">${esc(compactPreview(previewSource) || (isPending ? '等待结果…' : '工具调用'))}</span>
         </span>
         <span class="tool-status ${statusClass}">${statusIcon}<span>${statusLabel}</span></span>
-        <span class="tool-chevron">${icon('arrowDown', 14)}</span>
+        <span class="tool-chevron">${icon('chevronDown', 14)}</span>
       </summary>
       <div class="tool-body">
         <div class="tool-section"><span class="tool-label">参数 · Arguments</span><pre class="tool-pre">${esc(args || '（无参数）')}</pre></div>
@@ -618,7 +621,7 @@ function legacyContextInfo(message) {
   return { kind, role: 'inject', form: null, label, summary: null, legacy: true };
 }
 
-function renderContextMessage(message, info) {
+function contextDisclosureHtml(message, info) {
   const source = isObj(info) ? info : {};
   const isRecall = source.role === 'recall';
   const text = asArray(message.blocks)
@@ -628,19 +631,42 @@ function renderContextMessage(message, info) {
   const summary = typeof source.summary === 'string' && source.summary.trim() !== ''
     ? `<span class="context-sep" aria-hidden="true">·</span><span class="context-headline">${esc(source.summary.trim())}</span>`
     : '';
-  return `<div class="msg-row is-context">
-    <details class="context-disclosure">
+  return `<details class="context-disclosure">
       <summary class="context-summary">
         <span class="context-icon" aria-hidden="true">${icon(isRecall ? 'message' : 'layers', 13)}</span>
         <span class="context-title">${isRecall ? '上下文引用' : '上下文注入'}</span>
         <span class="context-sep" aria-hidden="true">·</span>
         <span class="context-source">${esc(contextSourceLabel(source))}</span>
         ${summary}
-        <span class="context-chevron" aria-hidden="true">${icon('arrowDown', 12)}</span>
+        <span class="context-chevron" aria-hidden="true">${icon('chevronDown', 12)}</span>
       </summary>
       <div class="context-body">
         ${text.trim() !== '' ? `<pre class="context-pre"><code>${esc(text)}</code></pre>` : '<p class="context-empty">（无文本内容）</p>'}
       </div>
+    </details>`;
+}
+
+function renderContextMessage(message, info) {
+  return `<div class="msg-row is-context">${contextDisclosureHtml(message, info)}</div>`;
+}
+
+function contextInfoForMessage(message) {
+  if (message.role === 'context') return isObj(message.context) ? message.context : null;
+  return legacyContextInfo(message);
+}
+
+function renderContextGroup(messages) {
+  const rows = messages.map((message) => contextDisclosureHtml(message, contextInfoForMessage(message))).join('');
+  return `<div class="msg-row is-context is-context-group">
+    <details class="context-disclosure context-group-disclosure">
+      <summary class="context-summary">
+        <span class="context-icon" aria-hidden="true">${icon('layers', 13)}</span>
+        <span class="context-title">上下文注入</span>
+        <span class="context-sep" aria-hidden="true">·</span>
+        <span class="context-source">${messages.length} 条</span>
+        <span class="context-chevron" aria-hidden="true">${icon('chevronDown', 12)}</span>
+      </summary>
+      <div class="context-body context-group-body">${rows}</div>
     </details>
   </div>`;
 }
@@ -811,13 +837,35 @@ function renderMessagesDom() {
     if (child.dataset.messageId !== undefined) existingMessages.set(child.dataset.messageId, child);
     else if (child.dataset.dayKey !== undefined) existingDays.set(child.dataset.dayKey, child);
   }
+  const displayItems = [];
+  let contextRun = [];
+  const flushContextRun = () => {
+    if (!contextRun.length) return;
+    if (contextRun.length === 1) displayItems.push({ kind: 'message', message: contextRun[0] });
+    else displayItems.push({
+      kind: 'context-group',
+      id: `context-group:${contextRun[0].id}:${contextRun[contextRun.length - 1].id}`,
+      time: contextRun[0].time,
+      messages: contextRun.slice(),
+    });
+    contextRun = [];
+  };
+  for (const message of messages) {
+    const isContext = message.role === 'context' || (message.role === 'user' && legacyContextInfo(message));
+    if (isContext) contextRun.push(message);
+    else { flushContextRun(); displayItems.push({ kind: 'message', message }); }
+  }
+  flushContextRun();
+
   const wanted = [];
   let lastDay = null;
-  for (const message of messages) {
-    if (Number.isFinite(message.time)) {
-      const key = dayKey(message.time);
+  for (const item of displayItems) {
+    const message = item.kind === 'message' ? item.message : null;
+    const time = message ? message.time : item.time;
+    if (Number.isFinite(time)) {
+      const key = dayKey(time);
       if (key !== lastDay) {
-        const label = dayLabel(message.time);
+        const label = dayLabel(time);
         let divider = existingDays.get(key);
         if (!divider || divider.dataset.dayLabel !== label) {
           divider = document.createElement('div');
@@ -832,12 +880,13 @@ function renderMessagesDom() {
         lastDay = key;
       }
     }
-    const id = String(message.id);
-    const signature = JSON.stringify(message)
-      + (message.local === true ? `|${localDeliveryState(message)}|${state.queueBusyId}` : '');
+    const id = message ? String(message.id) : item.id;
+    const signature = message
+      ? JSON.stringify(message) + (message.local === true ? `|${localDeliveryState(message)}|${state.queueBusyId}` : '')
+      : JSON.stringify(item.messages);
     let node = existingMessages.get(id);
     if (!node || renderedMessageSignatures.get(node) !== signature) {
-      const fresh = createElementFromHtml(renderMessageHtml(message));
+      const fresh = createElementFromHtml(message ? renderMessageHtml(message) : renderContextGroup(item.messages));
       if (!fresh) continue;
       fresh.dataset.messageId = id;
       renderedMessageSignatures.set(fresh, signature);
@@ -908,8 +957,8 @@ function renderStreaming() {
             <summary class="think-summary">
               <span class="think-icon" aria-hidden="true">${icon('spark', 13)}</span>
               <span class="think-label">思考中</span>
-              <span class="think-preview"></span>
-              <span class="think-chevron" aria-hidden="true">${icon('arrowDown', 13)}</span>
+              <span class="think-preview"><span class="think-preview-track"><span class="think-preview-seg"></span><span class="think-preview-seg" aria-hidden="true"></span></span></span>
+              <span class="think-chevron" aria-hidden="true">${icon('chevronDown', 13)}</span>
             </summary>
             <div class="think-body"><div class="md streaming-reasoning"></div></div>
           </details>
@@ -921,7 +970,6 @@ function renderStreaming() {
     host._streamingText = undefined;
     host._streamingReasoning = undefined;
     host._streamingAttemptId = undefined;
-    host._reasoningAutoOpened = false;
   }
   const attemptId = state.streaming.attemptId === undefined || state.streaming.attemptId === null
     ? ''
@@ -930,7 +978,6 @@ function renderStreaming() {
     host._streamingAttemptId = attemptId;
     host._streamingText = undefined;
     host._streamingReasoning = undefined;
-    host._reasoningAutoOpened = false;
     const box = host.querySelector('.think-disclosure');
     if (box) { box.open = false; box.hidden = true; }
   }
@@ -944,15 +991,18 @@ function renderStreaming() {
       if (display.trim() !== '') {
         box.hidden = false;
         if (body) body.innerHTML = renderMarkdown(display);
-        if (preview) preview.textContent = compactPreview(display).replace(/\*\*/g, '');
-        if (!host._reasoningAutoOpened) {
-          host._reasoningAutoOpened = true;
-          box.open = true;
+        const previewText = compactPreview(display).replace(/\*\*/g, '');
+        if (preview) {
+          preview.querySelectorAll('.think-preview-seg').forEach((segment) => { segment.textContent = previewText; });
+          preview.title = previewText;
         }
       } else {
         box.hidden = true;
         if (body) body.innerHTML = '';
-        if (preview) preview.textContent = '';
+        if (preview) {
+          preview.querySelectorAll('.think-preview-seg').forEach((segment) => { segment.textContent = ''; });
+          preview.removeAttribute('title');
+        }
       }
     }
   }
@@ -964,6 +1014,10 @@ function renderStreaming() {
         ? `<div class="md">${renderMarkdown(text)}</div><span class="streaming-cursor" aria-hidden="true"></span>`
         : `<span class="streaming-wait" aria-label="正在生成"><i></i><i></i><i></i></span><span class="streaming-cursor" aria-hidden="true"></span>`;
     }
+  }
+  const streamingBody = host.querySelector('.streaming-body');
+  if (streamingBody) {
+    streamingBody.hidden = text.trim() === '' && reasoningDisplayText(reasoning).trim() !== '';
   }
   renderEmptyAndSkeleton();
 }
@@ -985,7 +1039,7 @@ function renderHistoryBar() {
   const hint = !disabled ? '' : !canInteract() ? ' title="等待会话上线并可交互后再试"' : '';
   const html = `<button type="button" class="load-older-btn" id="loadOlderBtn" data-action="load-older" ${disabledAttr}${hint}>${state.historyLoading
     ? `<span class="spinner spinner-sm" aria-hidden="true"></span><span>正在加载更早消息…</span>`
-    : `${icon('arrowUp', 14)}<span>加载更早消息</span>`}</button>${state.historyError ? `<p class="history-error" role="alert">${esc(state.historyError)}</p>` : ''}`;
+    : `${icon('chevronUp', 14)}<span>加载更早消息</span>`}</button>${state.historyError ? `<p class="history-error" role="alert">${esc(state.historyError)}</p>` : ''}`;
   if (bar._lastHtml === html) return;
   bar.innerHTML = html;
   bar._lastHtml = html;
@@ -1350,7 +1404,7 @@ function renderTodoDock() {
       <span class="todo-lead" aria-hidden="true">${icon('checklist', 15)}</span>
       <span class="todo-title">TODO</span>
       <span class="todo-progress">${esc(progress)}</span>
-      <span class="todo-chevron" aria-hidden="true">${icon('arrowDown', 13)}</span>
+      <span class="todo-chevron" aria-hidden="true">${icon('chevronDown', 13)}</span>
     </button>
     ${expanded ? `<ul class="todo-list">${items}</ul>` : ''}
   </section>`;
@@ -1466,6 +1520,36 @@ function renderComposerMode() {
   host._lastHtml = html;
 }
 
+function fittingSummaryItems(host, items) {
+  if (items.length <= 1) return items.slice();
+  const style = getComputedStyle(host);
+  const probe = document.createElement('span');
+  probe.style.position = 'absolute';
+  probe.style.visibility = 'hidden';
+  probe.style.pointerEvents = 'none';
+  probe.style.whiteSpace = 'nowrap';
+  probe.style.fontFamily = style.fontFamily;
+  probe.style.fontSize = style.fontSize;
+  probe.style.fontWeight = style.fontWeight;
+  probe.style.letterSpacing = style.letterSpacing;
+  document.body.append(probe);
+  // Reserve the arrow, the flex gap and the bar's horizontal padding.
+  const padding = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
+  const gap = Number.parseFloat(style.columnGap) || 0;
+  const available = Math.max(0, host.clientWidth - padding - gap - 24 - 2);
+  const chosen = [];
+  let used = 0;
+  for (const item of items) {
+    probe.textContent = item.text;
+    const width = Math.ceil(probe.getBoundingClientRect().width) + 11;
+    if (chosen.length > 0 && used + width > available) break;
+    chosen.push(item);
+    used += width;
+  }
+  probe.remove();
+  return chosen.length > 0 ? chosen : items.slice(0, 1);
+}
+
 function renderStatsFooter() {
   const host = $('#sessionStats');
   if (!host) return;
@@ -1488,18 +1572,55 @@ function renderStatsFooter() {
     }
     return;
   }
-  const groups = summary.items
-    .map((item) => `<span class="stat-group stat-${esc(item.id)}"><span class="stat-reading">${esc(item.text)}</span></span>`)
-    .join('<span class="stat-sep" aria-hidden="true">·</span>');
-  const html = `<span class="stat-summary">${groups}</span><span class="stat-more"><span>详情</span>${icon('arrowUp', 12)}</span>`;
   host.hidden = false;
-  host.setAttribute('aria-label', `会话统计：${summary.items.map((item) => item.text).join('，')}。点击查看详情`);
+  const chosen = fittingSummaryItems(host, summary.items);
+  const hiddenCount = summary.items.length - chosen.length;
+  const groups = chosen
+    .map((item) => `<span class="stat-group stat-${esc(item.id)}" title="${esc(item.text)}"><span class="stat-reading">${esc(item.text)}</span></span>`)
+    .join('');
+  const html = `<span class="stat-summary">${groups}</span><span class="stat-arrow${hiddenCount > 0 ? ' has-more' : ''}" aria-hidden="true">${icon('chevronUp', 15)}</span>`;
+  host.setAttribute('aria-label', `会话统计：${summary.items.map((item) => item.text).join('，')}${hiddenCount > 0 ? `；另有 ${hiddenCount} 项未显示` : ''}。点按查看详情`);
   host.setAttribute('aria-expanded', state.statsOpen ? 'true' : 'false');
   if (host._lastHtml !== html) {
     host.innerHTML = html;
     host._lastHtml = html;
   }
   if (state.statsOpen) renderStatsPanel();
+}
+
+function applyToolDisplay(mode) {
+  const next = mode === 'detailed' ? 'detailed' : 'compact';
+  const changed = state.toolDisplay !== next;
+  state.toolDisplay = next;
+  const app = $('#sessionApp');
+  if (app) app.dataset.toolDisplay = next;
+  if (changed) renderMessagesDom();
+  if (state.statsOpen) renderStatsPanel();
+}
+
+async function setToolDisplayPreference(mode) {
+  const next = mode === 'detailed' ? 'detailed' : 'compact';
+  if (state.toolDisplay === next) return;
+  const previous = state.toolDisplay;
+  applyToolDisplay(next);
+  try {
+    const result = await fetchJson(`${API_BASE}/preferences`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ toolDisplay: next }),
+    });
+    const applied = result?.toolDisplay === 'detailed' ? 'detailed' : 'compact';
+    if (applied !== next) applyToolDisplay(applied);
+  } catch (error) {
+    applyToolDisplay(previous);
+    showToast(`工具调用显示未保存：${errorText(error, '请稍后重试。')}`, 'error');
+  }
+}
+
+function handleSettingsMessage(message) {
+  const settings = isObj(message.settings) ? message.settings : null;
+  const mode = settings ? settings.toolDisplay : message.toolDisplay;
+  if (mode === 'compact' || mode === 'detailed') applyToolDisplay(mode);
 }
 
 function renderStatsPanel() {
@@ -1511,6 +1632,16 @@ function renderStatsPanel() {
     <p class="stats-session-title">${esc(state.title || 'DSH 会话')}</p>
     <p class="stats-session-meta">${state.running ? '运行中' : '空闲'} · 已加载 ${state.messagesMap.size} 条消息${state.sessionId ? ` · <code>${esc(state.sessionId)}</code>` : ''}</p>
   </div>`;
+  const toolPref = `<section class="stats-pref" aria-label="工具调用显示">
+    <div class="stats-pref-copy">
+      <span class="stats-pref-title">工具调用显示</span>
+      <span class="stats-pref-hint">全局设置 · 所有会话共用</span>
+    </div>
+    <div class="stats-pref-options" role="group" aria-label="工具调用显示方式">
+      <button type="button" class="stats-pref-btn ${state.toolDisplay === 'compact' ? 'is-active' : ''}" data-action="set-tool-display" data-mode="compact" aria-pressed="${state.toolDisplay === 'compact'}">简略</button>
+      <button type="button" class="stats-pref-btn ${state.toolDisplay === 'detailed' ? 'is-active' : ''}" data-action="set-tool-display" data-mode="detailed" aria-pressed="${state.toolDisplay === 'detailed'}">详细</button>
+    </div>
+  </section>`;
   const html = groups.map((group) => {
     const meter = group.meter
       ? `<div class="stats-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${clamp(Math.round(group.meter.percent), 0, 100)}" aria-label="上下文占用"><i style="width:${clamp(group.meter.percent, 0, 100)}%"></i></div>`
@@ -1522,20 +1653,10 @@ function renderStatsPanel() {
       <dl class="stats-rows">${rows}</dl>
     </section>`;
   }).join('');
-  const content = sessionMeta + (html || '<p class="stats-empty">暂时没有可显示的会话统计。</p>');
+  const content = sessionMeta + toolPref + (html || '<p class="stats-empty">暂时没有可显示的会话统计。</p>');
   if (body._lastHtml === content) return;
   body.innerHTML = content;
   body._lastHtml = content;
-}
-
-function positionStatsPanel() {
-  const host = $('#sessionStats');
-  const panel = $('#statsPanel');
-  if (!host || !panel) return;
-  const rect = host.getBoundingClientRect();
-  const gap = 10;
-  panel.style.bottom = `${Math.max(10, window.innerHeight - rect.top + gap)}px`;
-  panel.style.maxHeight = `${Math.max(240, Math.min(620, rect.top - gap - 10))}px`;
 }
 
 function openStatsPanel() {
@@ -1547,7 +1668,6 @@ function openStatsPanel() {
   const host = $('#sessionStats');
   if (host) host.setAttribute('aria-expanded', 'true');
   renderStatsPanel();
-  positionStatsPanel();
   window.requestAnimationFrame(() => {
     $('#statsPanel')?.querySelector('.stats-close')?.focus({ preventScroll: true });
   });
@@ -1558,6 +1678,11 @@ function closeStatsPanel({ restoreFocus = true } = {}) {
   state.statsOpen = false;
   const layer = $('#statsLayer');
   if (layer) layer.hidden = true;
+  const panel = $('#statsPanel');
+  if (panel) {
+    panel.classList.remove('is-dragging');
+    panel.style.transform = '';
+  }
   const host = $('#sessionStats');
   if (host) {
     host.setAttribute('aria-expanded', 'false');
@@ -2003,6 +2128,7 @@ function handleSocketMessage(message) {
   if (state.locked) return;
   switch (message.type) {
     case 'welcome': handleWelcome(message); break;
+    case 'settings': handleSettingsMessage(message); break;
     case 'presence': handlePresence(message); break;
     case 'view': handleView(message.view); break;
     case 'streaming': handleStreaming(message.streaming); break;
@@ -2023,6 +2149,7 @@ function handleWelcome(message) {
   }
   if (typeof message.sessionId === 'string' && message.sessionId) state.sessionId = message.sessionId;
   if (message.generation !== undefined && message.generation !== null) state.generation = message.generation;
+  if (message.toolDisplay === 'compact' || message.toolDisplay === 'detailed') applyToolDisplay(message.toolDisplay);
   if (typeof message.online === 'boolean') {
     state.online = message.online;
     if (message.online === false) {
@@ -3094,6 +3221,9 @@ function handleDocumentClick(event) {
     case 'toggle-stats':
       toggleStatsPanel();
       break;
+    case 'set-tool-display':
+      void setToolDisplayPreference(actionEl.dataset.mode === 'detailed' ? 'detailed' : 'compact');
+      break;
     case 'close-stats':
       closeStatsPanel();
       break;
@@ -3232,9 +3362,55 @@ function wireEvents() {
     window.setTimeout(scheduleViewportSync, 520);
   });
   window.addEventListener('resize', scheduleViewportSync, { passive: true });
+  let statsFitFrame = 0;
   window.addEventListener('resize', () => {
-    if (state.statsOpen) positionStatsPanel();
+    if (statsFitFrame) return;
+    statsFitFrame = window.requestAnimationFrame(() => {
+      statsFitFrame = 0;
+      renderStatsFooter();
+    });
   }, { passive: true });
+  const statsPanel = $('#statsPanel');
+  let statsDrag = null;
+  const finishStatsDrag = (event) => {
+    if (!statsDrag || (event && event.pointerId !== statsDrag.pointerId)) return;
+    const drag = statsDrag;
+    statsDrag = null;
+    try { statsPanel?.releasePointerCapture(drag.pointerId); } catch { /* no-op */ }
+    statsPanel?.classList.remove('is-dragging');
+    if (statsPanel) statsPanel.style.transform = '';
+    const dy = (event && Number.isFinite(event.clientY) ? event.clientY : drag.lastY) - drag.startY;
+    if (drag.dragging && (dy > 96 || (dy > 36 && dy / Math.max(1, performance.now() - drag.startedAt) > 0.4))) {
+      closeStatsPanel();
+    }
+  };
+  statsPanel?.addEventListener('pointerdown', (event) => {
+    if (!state.statsOpen || statsDrag) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    if (event.target instanceof Element && event.target.closest('button, a, input, select, textarea, summary')) return;
+    if (!(event.target instanceof Element) || !event.target.closest('.stats-panel-head, .stats-sheet-grab')) return;
+    statsDrag = { pointerId: event.pointerId, startY: event.clientY, lastY: event.clientY, startedAt: performance.now(), dragging: false };
+    try { statsPanel?.setPointerCapture(event.pointerId); } catch { /* no-op */ }
+  });
+  statsPanel?.addEventListener('pointermove', (event) => {
+    if (!statsDrag || event.pointerId !== statsDrag.pointerId) return;
+    statsDrag.lastY = event.clientY;
+    const dy = event.clientY - statsDrag.startY;
+    if (dy < 0) {
+      if (statsDrag.dragging) statsPanel.style.transform = 'translateY(0px)';
+      return;
+    }
+    if (!statsDrag.dragging && dy > 8) {
+      statsDrag.dragging = true;
+      statsPanel?.classList.add('is-dragging');
+    }
+    if (statsDrag.dragging) {
+      if (event.cancelable) event.preventDefault();
+      if (statsPanel) statsPanel.style.transform = `translateY(${dy}px)`;
+    }
+  });
+  statsPanel?.addEventListener('pointerup', finishStatsDrag);
+  statsPanel?.addEventListener('pointercancel', finishStatsDrag);
   const recoverPinnedScroll = () => {
     if (appliedViewport.height !== null && appliedViewport.height !== undefined) scheduleViewportSync();
   };

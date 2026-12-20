@@ -72,7 +72,7 @@ const fakeSocket = `(() => {
       window.setTimeout(() => {
         if (this.readyState !== 0) return;
         this.readyState = 1; this.onopen?.({});
-        this.emit({ type: 'welcome', protocol: 1, sessionId: fixture.sessionId, title: fixture.title, online: true, generation: 1 });
+        this.emit({ type: 'welcome', protocol: 1, sessionId: fixture.sessionId, title: fixture.title, online: true, generation: 1, toolDisplay: 'compact' });
         this.emit({ type: 'view', view: clone(fixture) });
         this.emit({ type: 'streaming', streaming: null });
       }, 15);
@@ -118,6 +118,11 @@ const fakeSocket = `(() => {
     if (target.includes('/uploads/') && target.includes('/cancel')) {
       calls.push('cancel');
       return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (target.includes('/preferences')) {
+      const payload = JSON.parse(options.body || '{}');
+      (window.__prefs ||= []).push(payload);
+      return new Response(JSON.stringify({ ok: true, toolDisplay: payload.toolDisplay === 'detailed' ? 'detailed' : 'compact' }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     return realFetch(url, options);
   };
@@ -212,36 +217,52 @@ try {
   await send('Page.addScriptToEvaluateOnNewDocument', { source: fakeSocket })
   await send('Page.navigate', { url: `http://127.0.0.1:${port}/relay/${TOKEN}` })
   for (let i = 0; i < 100; i++) {
-    if (await evaluate(`document.querySelectorAll('#messageList > [data-message-id]').length === 6`)) break
+    if (await evaluate(`document.querySelectorAll('#messageList > [data-message-id]').length === 5`)) break
     await sleep(50)
   }
-  assert.equal(await evaluate(`document.querySelectorAll('#messageList > [data-message-id]').length`), 6, 'fixture did not render')
+  assert.equal(await evaluate(`document.querySelectorAll('#messageList > [data-message-id]').length`), 5, 'fixture did not render')
+
+  // Tool rows default to one concise line; the detail layout is opt-in.
+  const compactTools = await evaluate(`(() => {
+    const app = document.querySelector('#sessionApp');
+    const summary = document.querySelector('[data-message-id="t5"] .tool-summary');
+    return { mode: app.dataset.toolDisplay, height: summary.getBoundingClientRect().height,
+      direction: getComputedStyle(summary.querySelector('.tool-summary-main')).flexDirection,
+      previewVisible: Boolean(summary.querySelector('.tool-preview')?.checkVisibility()) };
+  })()`)
+  assert.equal(compactTools.mode, 'compact')
+  assert.equal(compactTools.direction, 'row')
+  assert.equal(compactTools.previewVisible, true)
+  assert.ok(compactTools.height <= 36, `compact tool row is not one line: ${compactTools.height}px`)
 
   // Context rows are weak, collapsed disclosures; legacy raw user messages get the same treatment.
   const contextState = await evaluate(`(() => {
     const rows = [...document.querySelectorAll('.msg-row.is-context')];
     return rows.map(row => {
-      const details = row.querySelector('details.context-disclosure');
+      const details = row.querySelector(':scope > details.context-disclosure');
       const rect = row.getBoundingClientRect();
       const bubbleUser = row.classList.contains('is-user');
       return { open: details.open, text: details.querySelector('summary').textContent.replace(/\\s+/g, ' ').trim(), height: rect.height, bubbleUser,
+        nested: row.querySelectorAll('.context-group-body details.context-disclosure').length,
         rawVisible: row.innerText.includes('Current working directory') || row.innerText.includes('The following workspace') };
     });
   })()`)
-  assert.equal(contextState.length, 2)
+  assert.equal(contextState.length, 1)
   for (const row of contextState) {
     assert.equal(row.open, false)
     assert.equal(row.bubbleUser, false)
     assert.equal(row.rawVisible, false)
     assert.ok(row.height < 40, `collapsed context row consumed ${row.height}px`)
   }
-  assert.match(contextState[0].text, /上下文注入/)
-  assert.match(contextState[0].text, /运行时上下文/)
-  assert.match(contextState[1].text, /工作区指令.*AGENTS\.md/)
-  await evaluate(`document.querySelector('.msg-row.is-context details summary').click()`)
-  assert.equal(await evaluate(`document.querySelector('.msg-row.is-context details').open`), true)
+  assert.match(contextState[0].text, /上下文注入.*2 条/)
+  assert.equal(contextState[0].nested, 2)
+  await evaluate(`document.querySelector('.msg-row.is-context > details > summary').click()`)
+  assert.equal(await evaluate(`document.querySelector('.msg-row.is-context > details').open`), true)
+  const groupedContexts = await evaluate(`[...document.querySelectorAll('.context-group-body .context-summary')].map((el) => el.textContent.replace(/\\s+/g, ' ').trim())`)
+  assert.match(groupedContexts[0], /运行时上下文/)
+  assert.match(groupedContexts[1], /工作区指令.*AGENTS\.md/)
   await screenshot('desktop-expanded.png')
-  await evaluate(`document.querySelector('.msg-row.is-context details summary').click()`)
+  await evaluate(`document.querySelector('.msg-row.is-context > details > summary').click()`)
 
   // Assistant reasoning is relayed as a collapsed disclosure with a preview.
   const thinkClosed = await evaluate(`(() => {
@@ -276,8 +297,13 @@ try {
     const bar = document.querySelector('#sessionStats');
     const text = bar.textContent.replace(/\\s+/g, ' ').trim();
     const box = bar.getBoundingClientRect();
+    const summary = bar.querySelector('.stat-summary').getBoundingClientRect();
+    const arrow = bar.querySelector('.stat-arrow').getBoundingClientRect();
     return { tag: bar.tagName, hidden: bar.hidden, text, height: box.height,
       whiteSpace: getComputedStyle(bar).whiteSpace,
+      justify: getComputedStyle(bar).justifyContent,
+      textOverflow: getComputedStyle(bar.querySelector('.stat-reading')).textOverflow,
+      centerDelta: Math.abs((summary.left + arrow.right) / 2 - (box.left + box.right) / 2),
       summaryWrap: getComputedStyle(bar.querySelector('.stat-summary')).flexWrap };
   })()`)
   assert.equal(summaryProbe.tag, 'BUTTON')
@@ -286,16 +312,90 @@ try {
   assert.match(summaryProbe.text, /对话消息 52K/)
   assert.match(summaryProbe.text, /缓存命中 99\.6%/)
   assert.match(summaryProbe.text, /290 tok\/s/)
-  assert.match(summaryProbe.text, /详情/)
+  assert.equal(await evaluate(`Boolean(document.querySelector('#sessionStats .stat-arrow svg'))`), true)
   assert.doesNotMatch(summaryProbe.text, /105M tok|2 轮|247 步|~/)
   assert.equal(summaryProbe.whiteSpace, 'nowrap')
   assert.equal(summaryProbe.summaryWrap, 'nowrap')
+  assert.equal(summaryProbe.justify, 'center')
+  assert.ok(summaryProbe.centerDelta <= 2, `summary bar is not centered: ${summaryProbe.centerDelta}`)
+  assert.notEqual(summaryProbe.textOverflow, 'ellipsis')
   assert.ok(summaryProbe.height <= 30, `summary bar was not one line: ${summaryProbe.height}px`)
 
+  // Narrow bars keep the highest-priority metrics and replace the overflow
+  // with the clickable arrow instead of an ellipsis.
+  await evaluate(`document.querySelector('#sessionStats').style.width = '180px'`)
+  await evaluate(`window.dispatchEvent(new Event('resize'))`)
+  await sleep(60)
+  const narrowed = await evaluate(`(() => {
+    const bar = document.querySelector('#sessionStats');
+    return { count: bar.querySelectorAll('.stat-group').length,
+      first: bar.querySelector('.stat-group .stat-reading')?.textContent || '',
+      more: bar.querySelector('.stat-arrow').classList.contains('has-more'),
+      overflow: getComputedStyle(bar.querySelector('.stat-reading')).textOverflow };
+  })()`)
+  assert.ok(narrowed.count < 4, `adaptive summary did not drop items: ${JSON.stringify(narrowed)}`)
+  assert.match(narrowed.first, /^上下文/)
+  assert.equal(narrowed.more, true)
+  assert.notEqual(narrowed.overflow, 'ellipsis')
+  await evaluate(`document.querySelector('#sessionStats').style.width = ''`)
+  await evaluate(`window.dispatchEvent(new Event('resize'))`)
+  await sleep(60)
+  assert.equal(await evaluate(`document.querySelectorAll('#sessionStats .stat-group').length`), 4)
+
   await evaluate(`document.querySelector('#sessionStats').click()`)
-  await sleep(30)
+  await sleep(350)
   assert.equal(await evaluate(`document.querySelector('#statsLayer').hidden`), false)
   assert.equal(await evaluate(`document.querySelector('#sessionStats').getAttribute('aria-expanded')`), 'true')
+  const sheet = await evaluate(`(() => {
+    const layer = document.querySelector('#statsLayer');
+    const panel = document.querySelector('#statsPanel');
+    const rect = panel.getBoundingClientRect();
+    const styles = getComputedStyle(panel);
+    return { alignItems: getComputedStyle(layer).alignItems,
+      top: rect.top, bottom: rect.bottom, height: rect.height, innerHeight,
+      radiusBottom: styles.borderBottomLeftRadius, backdrop: styles.backdropFilter || styles.webkitBackdropFilter || '',
+      grab: Boolean(panel.querySelector('.stats-sheet-grab')) };
+  })()`)
+  assert.match(sheet.alignItems, /end$/)
+  assert.ok(sheet.height > 300 && sheet.height <= sheet.innerHeight, `detail sheet height is wrong: ${sheet.height}/${sheet.innerHeight}`)
+  assert.ok(Math.abs(sheet.bottom - sheet.innerHeight) <= 1, `detail sheet is not pinned to the bottom edge: ${JSON.stringify(sheet)}`)
+  assert.equal(sheet.radiusBottom, '0px')
+  assert.match(sheet.backdrop, /blur/)
+  assert.equal(sheet.grab, true)
+  const sheetContent = await evaluate(`(() => {
+    const body = document.querySelector('#statsPanelBody');
+    return { scrollHeight: body.scrollHeight, clientHeight: body.clientHeight };
+  })()`)
+  assert.ok(sheetContent.scrollHeight <= sheetContent.clientHeight + 1,
+    `detail sheet clips its content: ${sheetContent.scrollHeight}/${sheetContent.clientHeight}`)
+
+  // Global display preference: clicking detailed switches every tool row and
+  // persists server-side; a settings broadcast from the socket also applies.
+  assert.match(await evaluate(`document.querySelector('.stats-pref').innerText.replace(/\\s+/g, ' ')`), /工具调用显示/)
+  assert.match(await evaluate(`document.querySelector('.stats-pref').innerText.replace(/\\s+/g, ' ')`), /所有会话共用/)
+  await evaluate(`document.querySelector('[data-action="set-tool-display"][data-mode="detailed"]').click()`)
+  await sleep(60)
+  const detailedPref = await evaluate(`(() => ({
+    mode: document.querySelector('#sessionApp').dataset.toolDisplay,
+    direction: getComputedStyle(document.querySelector('[data-message-id="t5"] .tool-summary-main')).flexDirection,
+    body: (window.__prefs || []).at(-1) || null,
+    active: document.querySelector('[data-action="set-tool-display"][data-mode="detailed"]').classList.contains('is-active'),
+  }))()`)
+  assert.equal(detailedPref.mode, 'detailed')
+  assert.equal(detailedPref.direction, 'column')
+  assert.deepEqual(detailedPref.body, { toolDisplay: 'detailed' })
+  assert.equal(detailedPref.active, true)
+  await evaluate(`document.querySelector('[data-action="set-tool-display"][data-mode="compact"]').click()`)
+  await sleep(60)
+  assert.equal(await evaluate(`document.querySelector('#sessionApp').dataset.toolDisplay`), 'compact')
+  assert.equal(await evaluate(`getComputedStyle(document.querySelector('[data-message-id="t5"] .tool-summary-main')).flexDirection`), 'row')
+  await evaluate(`window.__sockets[0].emit({ type: 'settings', settings: { toolDisplay: 'detailed' } })`)
+  await sleep(30)
+  assert.equal(await evaluate(`document.querySelector('#sessionApp').dataset.toolDisplay`), 'detailed')
+  await evaluate(`window.__sockets[0].emit({ type: 'settings', settings: { toolDisplay: 'compact' } })`)
+  await sleep(30)
+  assert.equal(await evaluate(`document.querySelector('#sessionApp').dataset.toolDisplay`), 'compact')
+
   const detailText = await evaluate(`document.querySelector('#statsPanel').textContent.replace(/\\s+/g, ' ')`)
   assert.match(detailText, /会话详情/)
   assert.match(detailText, /当前会话.*界面回归验证.*已加载 6 条消息.*session-ui-smoke/)
@@ -491,21 +591,30 @@ try {
     window.__streamThink = document.querySelector('.think-disclosure.is-streaming');
     return { text: document.querySelector('.streaming-body').textContent,
       hasRow: Boolean(window.__streamRow),
-      reasoning: document.querySelector('.streaming-reasoning')?.innerText || '',
+      reasoning: document.querySelector('.streaming-reasoning')?.textContent || '',
       thinkOpen: window.__streamThink?.open === true,
-      thinkVisible: !(window.__streamThink?.hidden ?? true) };
+      thinkVisible: !(window.__streamThink?.hidden ?? true),
+      trackAnim: getComputedStyle(document.querySelector('.think-disclosure.is-streaming .think-preview-track')).animationName,
+      preview: document.querySelector('.think-disclosure.is-streaming .think-preview').textContent };
   })()`)
   assert.equal(streamBefore.hasRow, true)
   assert.match(streamBefore.text, /第一段/)
   assert.match(streamBefore.reasoning, /先想一想下一步/)
-  assert.equal(streamBefore.thinkOpen, true, 'streaming reasoning did not open for the running turn')
+  assert.equal(streamBefore.thinkOpen, false, 'streaming reasoning should stay collapsed by default')
   assert.equal(streamBefore.thinkVisible, true)
+  assert.match(streamBefore.trackAnim, /think-preview-scroll/)
+  assert.match(streamBefore.preview, /先想一想下一步/)
   await evaluate(`window.__sockets[0].emit({ type: 'streaming', streaming: { attemptId: 'live', reasoning: '先想一想下一步。再检查一下。', text: '第一段，第二段' } })`)
   await sleep(30)
   assert.equal(await evaluate(`window.__streamRow === document.querySelector('.msg-row.is-streaming')`), true)
   assert.equal(await evaluate(`window.__streamThink === document.querySelector('.think-disclosure.is-streaming')`), true)
   assert.match(await evaluate(`document.querySelector('.streaming-body').textContent`), /第二段/)
-  assert.match(await evaluate(`document.querySelector('.streaming-reasoning').innerText`), /再检查一下/)
+  assert.match(await evaluate(`document.querySelector('.streaming-reasoning').textContent`), /再检查一下/)
+  assert.match(await evaluate(`document.querySelector('.think-disclosure.is-streaming .think-preview').textContent`), /再检查一下/)
+  assert.equal(await evaluate(`document.querySelector('.think-disclosure.is-streaming').open`), false)
+  await evaluate(`document.querySelector('.think-disclosure.is-streaming .think-summary').click()`)
+  assert.equal(await evaluate(`document.querySelector('.think-disclosure.is-streaming').open`), true)
+  await evaluate(`document.querySelector('.think-disclosure.is-streaming .think-summary').click()`)
   await screenshot('desktop-streaming.png')
 
   // A response can be lost when iOS swaps the browser socket on foreground.
@@ -745,25 +854,52 @@ try {
     const rect = bar.getBoundingClientRect();
     return { hidden: bar.hidden, height: rect.height, width: rect.width, viewport: innerWidth,
       scrollWidth: document.documentElement.scrollWidth,
+      count: bar.querySelectorAll('.stat-group').length,
       text: bar.textContent.replace(/\\s+/g, ' ').trim() };
   })()`)
   assert.equal(mobileStats.hidden, false)
   assert.ok(mobileStats.height <= 30, `mobile summary bar wrapped: ${mobileStats.height}px`)
   assert.ok(mobileStats.width <= mobileStats.viewport)
   assert.ok(mobileStats.scrollWidth <= mobileStats.viewport)
-  assert.match(mobileStats.text, /上下文 \d+%.*对话消息/)
+  assert.match(mobileStats.text, /上下文 \d+%/)
+  assert.ok(mobileStats.count >= 1)
   await evaluate(`document.querySelector('#sessionStats').click()`)
-  await sleep(30)
+  await sleep(350)
   const mobileStatsPanel = await evaluate(`(() => {
     const rect = document.querySelector('#statsPanel').getBoundingClientRect();
+    const body = document.querySelector('#statsPanelBody');
     return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
-      viewport: innerWidth, innerHeight, visible: !document.querySelector('#statsLayer').hidden };
+      viewport: innerWidth, innerHeight, visible: !document.querySelector('#statsLayer').hidden,
+      scrollHeight: body.scrollHeight, clientHeight: body.clientHeight };
   })()`)
   assert.equal(mobileStatsPanel.visible, true)
   assert.ok(mobileStatsPanel.left >= 0 && mobileStatsPanel.right <= mobileStatsPanel.viewport + 0.5)
   assert.ok(mobileStatsPanel.top >= 0 && mobileStatsPanel.bottom <= mobileStatsPanel.innerHeight + 0.5)
+  assert.ok(mobileStatsPanel.scrollHeight <= mobileStatsPanel.clientHeight + 1,
+    `mobile sheet clips its content: ${mobileStatsPanel.scrollHeight}/${mobileStatsPanel.clientHeight}`)
   await screenshot('mobile-stats.png')
-  await evaluate(`document.querySelector('.stats-close').click()`)
+
+  // Swipe the grabber down to dismiss the bottom sheet.
+  const dragResult = await evaluate(`(() => {
+    const panel = document.querySelector('#statsPanel');
+    const grab = panel.querySelector('.stats-sheet-grab');
+    const rect = grab.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    const fire = (type, clientY) => grab.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, cancelable: true, pointerId: 42, pointerType: 'touch', isPrimary: true,
+      clientX: x, clientY, button: 0,
+    }));
+    fire('pointerdown', y);
+    fire('pointermove', y + 40);
+    const midway = panel.style.transform;
+    fire('pointermove', y + 140);
+    const beforeUp = panel.style.transform;
+    fire('pointerup', y + 140);
+    return { midway, beforeUp };
+  })()`)
+  assert.match(dragResult.midway, /translateY/)
+  assert.match(dragResult.beforeUp, /translateY/)
   assert.equal(await evaluate(`document.querySelector('#statsLayer').hidden`), true)
 
   assert.deepEqual(pageErrors, [], 'browser reported runtime errors')
