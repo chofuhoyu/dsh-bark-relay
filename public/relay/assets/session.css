@@ -1190,6 +1190,151 @@ img { max-width: 100%; }
 }
 
 /* --------------------------------------------------------------------------
+   Blocked-conversation focus layer
+   A pending request takes over the viewport instead of squeezing the composer
+   in the bottom dock. The translucent frosted surface keeps the conversation
+   present but out of focus until the close control returns to it.
+   -------------------------------------------------------------------------- */
+
+.blocker-layer {
+  position: fixed; inset: 0; z-index: 400;
+  display: flex; align-items: stretch; justify-content: center;
+  min-width: 0;
+}
+.blocker-dialog {
+  position: relative;
+  display: flex; flex-direction: column;
+  width: 100%; height: 100%; min-height: 0; max-height: 100dvh;
+  overflow: hidden;
+  color: var(--ink);
+  outline: none;
+  background:
+    radial-gradient(ellipse 55% 38% at 100% 0%, rgba(238, 107, 61, 0.1), transparent 68%),
+    linear-gradient(155deg, rgba(250, 246, 238, 0.94) 0%, rgba(242, 236, 225, 0.92) 100%);
+  -webkit-backdrop-filter: blur(26px) saturate(1.08);
+  backdrop-filter: blur(26px) saturate(1.08);
+  animation: blockerFocusIn 0.24s var(--ease);
+}
+@keyframes blockerFocusIn {
+  from { opacity: 0; transform: scale(0.985); }
+  to { opacity: 1; transform: scale(1); }
+}
+.blocker-topbar {
+  flex: 0 0 auto;
+  padding-top: env(safe-area-inset-top, 0px);
+  border-bottom: 1px solid rgba(23, 38, 31, 0.1);
+  background: rgba(251, 248, 241, 0.48);
+}
+.blocker-topbar-inner {
+  display: flex; align-items: center; gap: 16px;
+  width: 100%; max-width: 1060px; min-height: 74px;
+  margin: 0 auto;
+  padding: 12px max(22px, env(safe-area-inset-right, 0px)) 12px max(22px, env(safe-area-inset-left, 0px));
+}
+.blocker-topbar-copy { flex: 1 1 auto; min-width: 0; }
+.blocker-topbar-kicker {
+  display: flex; align-items: center; gap: 6px;
+  margin: 0 0 3px;
+  color: var(--orange-deep);
+  font-family: var(--font-mono); font-size: 9px; font-weight: 600;
+  letter-spacing: 0.13em; line-height: 1.4;
+}
+.blocker-topbar-kicker i { font-style: normal; color: var(--orange); }
+.blocker-topbar-title {
+  margin: 0;
+  font-family: var(--font-display); font-size: 24px; font-weight: 600;
+  line-height: 1.22; letter-spacing: -0.02em;
+}
+.blocker-close {
+  flex: 0 0 auto;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 42px; padding: 0 12px 0 15px;
+  border-radius: 999px; border: 1px solid var(--line-strong);
+  background: rgba(255, 253, 248, 0.78);
+  color: var(--ink-soft);
+  font-size: 12px; font-weight: 650; line-height: 1;
+  box-shadow: 0 10px 22px -20px rgba(19, 41, 32, 0.5);
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s var(--ease);
+}
+.blocker-close:hover { background: var(--paper-white); border-color: var(--ink-soft); color: var(--ink); }
+.blocker-close:active { transform: translateY(1px); }
+.blocker-close svg { flex: 0 0 auto; }
+.blocker-dialog-body {
+  flex: 1 1 auto; min-height: 0;
+  overflow-y: auto; overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 30px max(24px, env(safe-area-inset-right, 0px)) 36px max(24px, env(safe-area-inset-left, 0px));
+}
+.blocker-detail-stack {
+  display: grid; gap: 18px;
+  width: 100%; max-width: 920px; margin: 0 auto;
+}
+.blocker-footnote {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid rgba(23, 38, 31, 0.08);
+  background: rgba(252, 249, 243, 0.42);
+  color: var(--muted);
+  font-size: 11px; line-height: 1.55; text-align: center;
+}
+
+.blocker-dialog-body .pending-card {
+  padding: 26px 28px 25px 32px;
+  border-radius: 26px;
+  box-shadow: 0 24px 60px -42px rgba(91, 51, 20, 0.55);
+}
+.blocker-dialog-body .pending-card::before { width: 5px; }
+.blocker-dialog-body .pending-head { gap: 15px; margin-bottom: 18px; }
+.blocker-dialog-body .pending-icon { width: 46px; height: 46px; border-radius: 15px; }
+.blocker-dialog-body .pending-icon svg { width: 23px; height: 23px; }
+.blocker-dialog-body .pending-kicker { gap: 9px; font-size: 10px; letter-spacing: 0.15em; }
+.blocker-dialog-body .pending-kicker time { font-size: 11px; }
+.blocker-dialog-body .pending-title {
+  font-size: clamp(28px, 3.6vw, 38px);
+  line-height: 1.18; letter-spacing: -0.022em;
+}
+.blocker-dialog-body .pending-tag { padding: 4px 10px; font-size: 11px; }
+.blocker-dialog-body .pending-subhead { gap: 8px; margin-bottom: 14px; font-size: 13px; }
+.blocker-dialog-body .pending-tool-name { gap: 6px; padding: 4px 10px; border-radius: 9px; font-size: 12px; }
+.blocker-dialog-body .pending-reason {
+  margin-bottom: 16px; padding: 16px 18px;
+  border-radius: 16px;
+  font-size: 15.5px; line-height: 1.82;
+}
+.blocker-dialog-body .pending-context { margin-bottom: 16px; border-radius: 16px; }
+.blocker-dialog-body .pending-context summary { gap: 8px; padding: 11px 14px; font-size: 13px; }
+.blocker-dialog-body .pending-context pre {
+  max-height: min(46dvh, 520px);
+  padding: 14px 16px;
+  font-size: 12.5px; line-height: 1.78;
+}
+.blocker-dialog-body .pending-actions { gap: 10px; margin-top: 18px; }
+.blocker-dialog-body .approval-btn { height: 50px; padding: 0 24px; border-radius: 14px; font-size: 14.5px; }
+.blocker-dialog-body .pending-hint { font-size: 11.5px; }
+.blocker-dialog-body .pending-submitted { margin-top: 14px; padding: 11px 13px; font-size: 13px; }
+.blocker-dialog-body .pending-error { font-size: 13px; padding: 10px 12px; }
+.blocker-dialog-body .question-list { gap: 13px; }
+.blocker-dialog-body .question-block { padding: 15px 16px; border-radius: 18px; }
+.blocker-dialog-body .question-head { gap: 10px; margin-bottom: 7px; }
+.blocker-dialog-body .question-index { min-width: 29px; height: 24px; font-size: 10px; }
+.blocker-dialog-body .question-title { font-size: 15.5px; line-height: 1.65; }
+.blocker-dialog-body .question-detail { font-size: 13px; line-height: 1.75; }
+.blocker-dialog-body .question-options { gap: 8px; margin-top: 10px; }
+.blocker-dialog-body .option-item { gap: 10px; padding: 11px 12px; border-radius: 13px; }
+.blocker-dialog-body .option-label { font-size: 14px; }
+.blocker-dialog-body .option-desc { font-size: 12px; }
+.blocker-dialog-body .option-control { width: 18px; height: 18px; margin-top: 2px; }
+.blocker-dialog-body .question-custom { margin-top: 11px; }
+.blocker-dialog-body .question-custom input { height: 46px; padding: 0 13px; border-radius: 12px; font-size: 16px; }
+.blocker-dialog-body .question-foot { gap: 10px; margin-top: 15px; }
+.blocker-dialog-body .question-progress { font-size: 12.5px; }
+.blocker-dialog-body .submit-answer-btn { height: 46px; padding: 0 20px; border-radius: 13px; font-size: 14px; }
+.blocker-dialog-body .skip-btn { top: 14px; right: 14px; height: 30px; padding: 0 10px; font-size: 11px; }
+.blocker-dialog-body .question-head { padding-right: 86px; }
+.blocker-dialog-body .pending-card.kind-question .pending-title { font-size: clamp(25px, 3vw, 34px); }
+
+/* --------------------------------------------------------------------------
    Lightbox, lock overlay, toasts
    -------------------------------------------------------------------------- */
 
@@ -1326,6 +1471,36 @@ img { max-width: 100%; }
   .attachment-tray { padding: 9px 9px 1px; }
   .session-stats { font-size: 9px; margin-top: 7px; }
   .stat-group { gap: 4px; }
+  .blocker-topbar-inner { min-height: 62px; gap: 10px; padding-top: 8px; padding-bottom: 8px; padding-left: max(14px, env(safe-area-inset-left, 0px)); padding-right: max(14px, env(safe-area-inset-right, 0px)); }
+  .blocker-topbar-kicker { font-size: 8px; letter-spacing: 0.09em; }
+  .blocker-topbar-title { font-size: 19px; }
+  .blocker-close { min-height: 38px; padding: 0 10px 0 12px; font-size: 11px; }
+  .blocker-dialog-body { padding: 18px max(12px, env(safe-area-inset-right, 0px)) 24px max(12px, env(safe-area-inset-left, 0px)); }
+  .blocker-detail-stack { gap: 12px; }
+  .blocker-dialog-body .pending-card { padding: 19px 16px 18px 21px; border-radius: 22px; }
+  .blocker-dialog-body .pending-card::before { width: 4px; }
+  .blocker-dialog-body .pending-head { gap: 10px; margin-bottom: 14px; }
+  .blocker-dialog-body .pending-icon { width: 38px; height: 38px; border-radius: 12px; }
+  .blocker-dialog-body .pending-icon svg { width: 20px; height: 20px; }
+  .blocker-dialog-body .pending-kicker { font-size: 8.5px; letter-spacing: 0.1em; }
+  .blocker-dialog-body .pending-kicker time { font-size: 10px; }
+  .blocker-dialog-body .pending-title { font-size: clamp(26px, 6.8vw, 34px); }
+  .blocker-dialog-body .pending-tag { padding: 3px 8px; font-size: 10px; }
+  .blocker-dialog-body .pending-subhead { margin-bottom: 11px; font-size: 12px; }
+  .blocker-dialog-body .pending-tool-name { padding: 4px 8px; font-size: 11px; }
+  .blocker-dialog-body .pending-reason { margin-bottom: 13px; padding: 12px 13px; border-radius: 14px; font-size: 14px; line-height: 1.78; }
+  .blocker-dialog-body .pending-context { margin-bottom: 13px; border-radius: 14px; }
+  .blocker-dialog-body .pending-context summary { padding: 9px 11px; font-size: 12px; }
+  .blocker-dialog-body .pending-context pre { padding: 11px 12px; font-size: 11.5px; line-height: 1.7; }
+  .blocker-dialog-body .pending-actions { gap: 8px; margin-top: 14px; }
+  .blocker-dialog-body .approval-btn { height: 48px; padding: 0 18px; font-size: 14px; }
+  .blocker-dialog-body .pending-hint { flex-basis: 100%; text-align: left; font-size: 10.5px; }
+  .blocker-dialog-body .question-block { padding: 13px 12px; }
+  .blocker-dialog-body .question-title { font-size: 14px; }
+  .blocker-dialog-body .option-label { font-size: 13px; }
+  .blocker-dialog-body .question-custom input { height: 44px; }
+  .blocker-dialog-body .submit-answer-btn { height: 44px; }
+  .blocker-footnote { padding: 8px 14px calc(9px + env(safe-area-inset-bottom, 0px)); font-size: 10.5px; }
   .lightbox { padding: 14px; }
   .lightbox-close { top: -8px; right: -6px; width: 36px; height: 36px; }
   .lock-card { padding: 28px 21px 24px; border-radius: 25px; }
@@ -1367,6 +1542,8 @@ img { max-width: 100%; }
   .send-btn { padding: 0 13px 0 14px; font-size: 12px; gap: 4px; }
   .attachment-chip { width: min(230px, 78vw); }
   .bottom-dock { padding-left: 8px; padding-right: 8px; }
+  .blocker-topbar-title { font-size: 18px; }
+  .blocker-close { padding: 0 9px 0 10px; }
   .lightbox-figure { max-width: 100%; }
 }
 
