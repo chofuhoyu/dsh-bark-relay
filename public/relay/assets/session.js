@@ -2231,13 +2231,20 @@ function wireEvents() {
     if (state.reconnectTimer) { window.clearTimeout(state.reconnectTimer); state.reconnectTimer = null; }
     openSocket();
   });
+  window.addEventListener('orientationchange', () => {
+    window.setTimeout(syncViewportHeight, 220);
+  });
+  window.addEventListener('resize', scheduleViewportSync, { passive: true });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', scheduleViewportSync, { passive: true });
+  }
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible' || state.locked || state.ws) return;
-    if (state.reconnectTimer) {
-      window.clearTimeout(state.reconnectTimer);
-      state.reconnectTimer = null;
-      openSocket();
-    }
+    if (document.visibilityState !== 'visible') return;
+    scheduleViewportSync();
+    if (state.locked) return;
+    // iOS restores background tabs with half-dead WebSockets whose readyState
+    // still reads OPEN. Reopen and resubscribe instead of trusting it.
+    openSocket();
   });
   document.addEventListener('error', (event) => {
     const target = event.target;
@@ -2248,7 +2255,30 @@ function wireEvents() {
   }, true);
 }
 
+let viewportFrame = 0;
+function scheduleViewportSync() {
+  if (viewportFrame) return;
+  viewportFrame = window.requestAnimationFrame(() => {
+    viewportFrame = 0;
+    syncViewportHeight();
+  });
+}
+
+/**
+ * iOS Safari changes the visual viewport when its keyboard or bottom bar
+ * appears. Track that height so the composer stays above the keyboard, while
+ * ignoring pinch-zoom scaling.
+ */
+function syncViewportHeight() {
+  const vv = window.visualViewport;
+  if (vv && vv.scale > 1.05) return;
+  const height = vv && vv.height > 0 ? Math.round(vv.height) : window.innerHeight;
+  if (!height) return;
+  document.documentElement.style.setProperty('--app-height', `${height}px`);
+}
+
 function init() {
+  syncViewportHeight();
   wireEvents();
   updateHeader();
   updateConnectivityUI();

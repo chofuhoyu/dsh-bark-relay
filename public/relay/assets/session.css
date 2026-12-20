@@ -1055,3 +1055,47 @@ img { max-width: 100%; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
+
+/* --------------------------------------------------------------------------
+   iOS Safari compatibility
+   - JS tracks visualViewport height for the software keyboard (pinch zoom is ignored)
+   - safe-area padding for viewport-fit=cover and landscape notch
+   - explicit WebKit appearance resets and a focus fallback for iOS < 15.4
+   -------------------------------------------------------------------------- */
+html { background: #0a2a23; }
+body.relay-body { -webkit-tap-highlight-color: transparent; }
+.relay-app { height: 100vh; height: 100dvh; height: var(--app-height, 100dvh); }
+.relay-header-inner {
+  height: calc(72px + env(safe-area-inset-top, 0px));
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-left: max(22px, env(safe-area-inset-left, 0px));
+  padding-right: max(22px, env(safe-area-inset-right, 0px));
+}
+.bottom-dock {
+  padding-left: max(18px, env(safe-area-inset-left, 0px));
+  padding-right: max(18px, env(safe-area-inset-right, 0px));
+  padding-bottom: max(10px, env(safe-area-inset-bottom, 0px));
+}
+button, .send-btn, .composer-tool, .submit-answer-btn, .approval-btn, .skip-btn, .scroll-bottom {
+  -webkit-appearance: none;
+  appearance: none;
+}
+textarea, input { -webkit-appearance: none; appearance: none; }
+.composer-input, .question-custom input, textarea, input[type="text"] { -webkit-user-select: text; user-select: text; }
+@supports not (selector(:has(*))) {
+  .option-item:focus-within { outline: 2px solid var(--orange); outline-offset: 2px; }
+}
+@media (max-width: 720px) {
+  .relay-header-inner {
+    height: calc(62px + env(safe-area-inset-top, 0px));
+    padding-left: max(14px, env(safe-area-inset-left, 0px));
+    padding-right: max(14px, env(safe-area-inset-right, 0px));
+  }
+  .bottom-dock {
+    padding-left: max(10px, env(safe-area-inset-left, 0px));
+    padding-right: max(10px, env(safe-area-inset-right, 0px));
+  }
+}
+@media (max-height: 650px) {
+  .relay-header-inner { height: calc(58px + env(safe-area-inset-top, 0px)); }
+}

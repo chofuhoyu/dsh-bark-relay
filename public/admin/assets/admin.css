@@ -1472,3 +1472,23 @@ select.input {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: 0.01ms !important; }
 }
+
+/* iOS Safari: 16px form controls prevent automatic focus zoom; safe areas protect
+   notched devices; WebKit needs an explicit appearance reset for custom buttons. */
+html { -webkit-text-size-adjust: 100%; }
+body { -webkit-tap-highlight-color: transparent; }
+.auth-view { padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+.topbar { padding-top: calc(12px + env(safe-area-inset-top, 0px)); }
+.sidebar { padding-top: calc(25px + env(safe-area-inset-top, 0px)); padding-bottom: calc(21px + env(safe-area-inset-bottom, 0px)); }
+.toast-region { bottom: max(12px, env(safe-area-inset-bottom, 0px)); }
+button, .btn, .icon-btn, select.input { -webkit-appearance: none; appearance: none; }
+@media (max-width: 760px) {
+  .topbar { padding-top: calc(9px + env(safe-area-inset-top, 0px)); }
+}
+@media (max-width: 900px), (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+  select,
+  textarea,
+  .input,
+  .input-sm { font-size: 16px !important; }
+}
