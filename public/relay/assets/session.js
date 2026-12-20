@@ -4,6 +4,7 @@
 
 import { computeViewportFrame } from './viewport.js';
 import { deriveStatsSummary, deriveStatsDetail } from './stats.js';
+import { appendPendingBlockers } from './blockers.js';
 
 function readTokenFromPath() {
   const segments = location.pathname.split('/').filter(Boolean);
@@ -65,6 +66,8 @@ const state = {
   todoCollapsed: true,
   stats: null,
   statsOpen: false,
+  blockerOpen: false,
+  blockerReturnFocus: null,
   displayMode: 'compact',
   forceScrollOnNextView: false,
   unseen: false,
@@ -94,6 +97,7 @@ const ICONS = {
   arrowDown: '<path d="M12 5v14M6 13l6 6 6-6"/>',
   chevronUp: '<path d="m6 15 6-6 6 6"/>',
   chevronDown: '<path d="m6 9 6 6 6-6"/>',
+  chevronRight: '<path d="m9 6 6 6-6 6"/>',
   download: '<path d="M12 4v12M7 11l5 5 5-5M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
   image: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-5-5L5 20"/>',
   file: '<path d="M6 3h8l4 4v14H6V3Z"/><path d="M14 3v4h4M9 12h6M9 16h6"/>',
@@ -876,6 +880,87 @@ function renderProcessCard(item) {
   </div>`;
 }
 
+function blockerStateClass(ui) {
+  if (ui?.submitting) return ' is-busy';
+  if (ui?.submitted) return ' is-done';
+  return '';
+}
+
+function blockerStateLabel(ui) {
+  if (ui?.submitting) return '正在提交…';
+  if (ui?.submitted) return '已提交，等待会话同步';
+  if (ui?.error) return '提交失败，点击查看';
+  return '查看详情';
+}
+
+function blockerSummaryModel(pending) {
+  const pid = String(pending.id);
+  const ui = state.pendingUi[pid] || {};
+  const isQuestion = pending.kind === 'question';
+  const questions = isQuestion ? pendingQuestions(pending) : [];
+  const toolName = String(pending.toolName ?? '').trim();
+  let title = '需要你的批准';
+  let detail = String(pending.reason ?? '').replace(/\s+/g, ' ').trim();
+  let kindLabel = '待审批';
+  let iconName = 'alert';
+  if (isQuestion) {
+    title = questions.length > 1 ? `${questions.length} 个问题等待你的回答` : '需要你的回答';
+    detail = String(questions[0]?.question ?? '').replace(/\s+/g, ' ').trim();
+    kindLabel = '待回答';
+    iconName = 'message';
+  }
+  if (!detail) detail = toolName ? `请求执行 ${toolName}` : (isQuestion ? '查看并回答 DSH 的问题。' : 'DSH 正在等待你的确认。');
+  const created = normalizeTime(pending.createdAt);
+  const timeHtml = created
+    ? `<time datetime="${esc(new Date(created).toISOString())}" title="${esc(fmtFull(created))}">${esc(fmtClock(created))}</time>`
+    : '';
+  const shortDetail = compactPreview(detail);
+  const ariaLabel = `过程延伸，${kindLabel}：${title}${toolName ? `，工具 ${toolName}` : ''}。${shortDetail} 点击打开详情`;
+  return {
+    pid, isQuestion, toolName, title, detail: shortDetail, kindLabel, iconName, timeHtml,
+    action: blockerStateLabel(ui), stateClass: blockerStateClass(ui), ariaLabel,
+  };
+}
+
+function renderBlockerSummary(item) {
+  const pending = item.pending;
+  const model = blockerSummaryModel(pending);
+  const connected = Boolean(item.anchorId);
+  return `<div class="msg-row is-blocker ${model.isQuestion ? 'kind-question' : 'kind-approval'}${model.stateClass}${connected ? ' is-connected' : ''}" data-pending-id="${esc(model.pid)}" data-anchor-id="${esc(item.anchorId ?? '')}" data-anchor-kind="${esc(item.anchorKind ?? '')}">
+    <div class="blocker-branch">
+      ${connected ? '<span class="blocker-branch-line" aria-hidden="true"></span>' : ''}
+      <button type="button" class="blocker-summary" data-action="open-blocker" data-pending-id="${esc(model.pid)}" aria-haspopup="dialog" aria-controls="blockerDialog" aria-label="${esc(model.ariaLabel)}">
+        <span class="blocker-summary-icon" aria-hidden="true">${icon(model.iconName, 19)}</span>
+        <span class="blocker-summary-main">
+          <span class="blocker-summary-top">
+            <span class="blocker-summary-kicker"><span>过程延伸</span><span class="blocker-summary-sep" aria-hidden="true">·</span><span>${esc(model.kindLabel)}</span></span>
+            ${model.timeHtml}
+          </span>
+          <span class="blocker-summary-title">${esc(model.title)}</span>
+          <span class="blocker-summary-detail">${esc(model.detail)}</span>
+          <span class="blocker-summary-foot">
+            ${model.toolName ? `<span class="blocker-summary-tool">${icon('terminal', 12)}<span>${esc(model.toolName)}</span></span>` : ''}
+            <span class="blocker-summary-action">${esc(model.action)}${icon('chevronRight', 14)}</span>
+          </span>
+        </span>
+      </button>
+    </div>
+  </div>`;
+}
+
+function blockerSummarySignature(item) {
+  const ui = state.pendingUi[String(item.pending.id)] || {};
+  return JSON.stringify({
+    pending: item.pending,
+    anchorId: item.anchorId,
+    anchorKind: item.anchorKind,
+    submitting: Boolean(ui.submitting),
+    submitted: Boolean(ui.submitted),
+    error: String(ui.error ?? ''),
+    interactive: canInteract(),
+  });
+}
+
 function localQueueItemFor(message) {
   const fingerprint = echoFingerprint(message.blocks);
   return state.queue.find((item) => echoFingerprint(item.blocks) === fingerprint) || null;
@@ -1031,7 +1116,7 @@ function renderMessagesDom() {
   const list = $('#messageList');
   if (!list) return;
   const messages = getThreadMessages();
-  if (!messages.length) {
+  if (!messages.length && state.pending.length === 0) {
     if (list.firstElementChild) list.replaceChildren();
     renderEmptyAndSkeleton();
     return;
@@ -1042,7 +1127,8 @@ function renderMessagesDom() {
     if (child.dataset.messageId !== undefined) existingMessages.set(child.dataset.messageId, child);
     else if (child.dataset.dayKey !== undefined) existingDays.set(child.dataset.dayKey, child);
   }
-  const displayItems = state.displayMode === 'compact' ? buildCompactDisplayItems(messages) : buildLinearDisplayItems(messages);
+  const baseItems = state.displayMode === 'compact' ? buildCompactDisplayItems(messages) : buildLinearDisplayItems(messages);
+  const displayItems = appendPendingBlockers(baseItems, state.pending, messages);
 
   const wanted = [];
   let lastDay = null;
@@ -1072,7 +1158,9 @@ function renderMessagesDom() {
       ? JSON.stringify(message) + (message.local === true ? `|${localDeliveryState(message)}|${state.queueBusyId}` : '')
       : item.kind === 'context-group'
         ? JSON.stringify(item.messages)
-        : JSON.stringify({ active: item.active, entries: item.entries }))
+        : item.kind === 'blocker'
+          ? blockerSummarySignature(item)
+          : JSON.stringify({ active: item.active, entries: item.entries }))
       + `|${state.displayMode}`;
     let node = existingMessages.get(id);
     if (!node || renderedMessageSignatures.get(node) !== signature) {
@@ -1080,7 +1168,9 @@ function renderMessagesDom() {
         ? renderMessageHtml(message)
         : item.kind === 'context-group'
           ? renderContextGroup(item.messages)
-          : renderProcessCard(item));
+          : item.kind === 'blocker'
+            ? renderBlockerSummary(item)
+            : renderProcessCard(item));
       if (!fresh) continue;
       fresh.dataset.messageId = id;
       renderedMessageSignatures.set(fresh, signature);
@@ -1328,10 +1418,14 @@ function setPending(pending) {
   let signature;
   try { signature = JSON.stringify(normalized); } catch { signature = String(Math.random()); }
   if (signature === state.pendingSignature) return false;
+  const previousIds = new Set(state.pending.map((item) => String(item.id)));
   state.pendingSignature = signature;
   state.pending = normalized;
   ensurePendingUi();
-  renderPendingDock();
+  const added = normalized.find((item) => !previousIds.has(String(item.id)));
+  if (state.blockerOpen && normalized.length === 0) closeBlockerDialog({ restoreFocus: false });
+  if (added && !state.blockerOpen && !state.locked) openBlockerDialog(String(added.id));
+  renderBlockerUi();
   syncComposerControls();
   syncComposerNotice();
   return true;
@@ -1508,40 +1602,146 @@ function renderQuestionCard(pending, pIndex) {
   </section>`;
 }
 
-function renderPendingDock() {
-  const dock = $('#pendingDock');
-  if (!dock) return;
-  if (state.locked || !state.pending.length) {
-    if (!dock.hidden || dock.firstElementChild) {
-      dock.hidden = true;
-      dock.replaceChildren();
-      dock._lastHtml = '';
-    }
+function blockerDialogRenderKey() {
+  return JSON.stringify({
+    pending: state.pending,
+    interactive: canInteract(),
+    ui: state.pending.map((pending) => {
+      const ui = state.pendingUi[String(pending.id)] || {};
+      return {
+        submitting: Boolean(ui.submitting),
+        submitted: Boolean(ui.submitted),
+        choice: ui.choice || '',
+        error: ui.error || '',
+        skipped: ui.skipped instanceof Set ? [...ui.skipped] : [],
+      };
+    }),
+  });
+}
+
+function renderBlockerDialog() {
+  const body = $('#blockerDialogBody');
+  if (!body || !state.blockerOpen || state.locked) return;
+  if (!state.pending.length) {
+    body.replaceChildren();
+    delete body._renderKey;
     return;
   }
+  const key = blockerDialogRenderKey();
+  if (body._renderKey === key) return;
   const cards = [];
   state.pending.forEach((pending, index) => {
     if (pending.kind === 'approval') cards.push(renderApprovalCard(pending));
     else if (pending.kind === 'question') cards.push(renderQuestionCard(pending, index));
   });
-  if (!cards.length) {
-    if (!dock.hidden || dock.firstElementChild) {
-      dock.hidden = true;
-      dock.replaceChildren();
-      dock._lastHtml = '';
-    }
+  const previousScroll = body.scrollTop;
+  body.innerHTML = `<div class="blocker-detail-stack">${cards.join('')}</div>`;
+  body._renderKey = key;
+  body.scrollTop = previousScroll;
+}
+
+function syncAppInert() {
+  const app = $('#sessionApp');
+  if (!app) return;
+  const inert = Boolean(state.locked) || state.blockerOpen;
+  if (inert) {
+    app.inert = true;
+    app.setAttribute('inert', '');
+  } else {
+    app.inert = false;
+    app.removeAttribute('inert');
+  }
+}
+
+function scrollBlockerPendingIntoView(pendingId) {
+  const body = $('#blockerDialogBody');
+  if (!body) return;
+  if (body.scrollHeight <= body.clientHeight + 1) {
+    body.scrollTop = 0;
     return;
   }
-  const html = cards.join('');
-  if (dock._lastHtml === html) {
-    dock.hidden = false;
+  if (!pendingId) {
+    body.scrollTop = 0;
     return;
   }
-  const previousScroll = dock.scrollTop;
-  dock.hidden = false;
-  dock.innerHTML = html;
-  dock._lastHtml = html;
-  dock.scrollTop = previousScroll;
+  const card = $all('.pending-card', body).find((item) => item.dataset.pendingId === String(pendingId));
+  if (!card) return;
+  const offset = card.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop;
+  body.scrollTop = Math.max(0, offset - 18);
+}
+
+function openBlockerDialog(pendingId = '') {
+  if (state.locked || !state.pending.length) return;
+  const layer = $('#blockerLayer');
+  if (!layer) return;
+  if (state.blockerOpen) {
+    scrollBlockerPendingIntoView(pendingId);
+    return;
+  }
+  if (state.statsOpen) closeStatsPanel({ restoreFocus: false });
+  closeLightbox();
+  state.blockerReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  state.blockerOpen = true;
+  layer.hidden = false;
+  document.body.classList.add('blocker-open');
+  syncAppInert();
+  renderBlockerDialog();
+  window.requestAnimationFrame(() => {
+    scrollBlockerPendingIntoView(pendingId);
+    $('#blockerDialog')?.focus({ preventScroll: true });
+  });
+}
+
+function closeBlockerDialog({ restoreFocus = true } = {}) {
+  if (!state.blockerOpen) return;
+  state.blockerOpen = false;
+  const layer = $('#blockerLayer');
+  if (layer) layer.hidden = true;
+  document.body.classList.remove('blocker-open');
+  const body = $('#blockerDialogBody');
+  if (body) {
+    body.replaceChildren();
+    delete body._renderKey;
+    body.scrollTop = 0;
+  }
+  syncAppInert();
+  const target = state.blockerReturnFocus;
+  state.blockerReturnFocus = null;
+  if (restoreFocus && target instanceof HTMLElement && target.isConnected) {
+    try { target.focus({ preventScroll: true }); } catch { /* no-op */ }
+  }
+}
+
+function trapBlockerFocus(event) {
+  const dialog = $('#blockerDialog');
+  if (!dialog) return;
+  const focusables = $all('a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), summary, [tabindex]:not([tabindex="-1"])', dialog)
+    .filter((el) => el.getClientRects().length > 0 && !el.closest('[hidden]'));
+  if (!focusables.length) {
+    event.preventDefault();
+    dialog.focus({ preventScroll: true });
+    return;
+  }
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  const active = document.activeElement;
+  if (active === dialog || !dialog.contains(active)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus({ preventScroll: true });
+    return;
+  }
+  if (event.shiftKey && active === first) {
+    event.preventDefault();
+    last.focus({ preventScroll: true });
+  } else if (!event.shiftKey && active === last) {
+    event.preventDefault();
+    first.focus({ preventScroll: true });
+  }
+}
+
+function renderBlockerUi() {
+  renderBlockerDialog();
+  renderMessagesDom();
 }
 
 /* --------------------------------------------------------------------------
@@ -1991,7 +2191,7 @@ function syncComposerControls() {
     textarea.disabled = locked || sending;
     if (locked) textarea.placeholder = '会话链接已失效';
     else if (sending) textarea.placeholder = '正在发送消息，请稍候…';
-    else if (hasPending) textarea.placeholder = '请先处理上方请求；仍可先在这里写下草稿…';
+    else if (hasPending) textarea.placeholder = '会话被阻塞；仍可先写下草稿…';
     else if (!interactive) {
       textarea.placeholder = state.wsState === 'open' && state.awaitingSync
         ? '正在同步会话…'
@@ -2034,7 +2234,7 @@ function syncComposerNotice() {
     if (disconnecting) notice = { tone: 'error', text: '连接中断，正在重连… 已输入的草稿会保留。' };
     else if (syncing) notice = { tone: 'info', text: '连接已恢复，正在同步会话…' };
     else if (state.wsState === 'open' && !state.awaitingSync && state.online === false) notice = { tone: '', text: 'DSH 当前离线，暂时无法发送或处理请求；草稿会保留。' };
-    else if (state.pending.length > 0) notice = { tone: '', text: '请先处理上方请求；发送与添加附件已暂停，你仍可以先写下草稿。' };
+    else if (state.pending.length > 0) notice = { tone: '', text: '会话已被阻塞：发送与添加附件已暂停；仍可先写下草稿，点按过程延伸卡查看详情。' };
     else if (state.composerError) notice = { tone: 'error', text: state.composerError, dismiss: true };
   }
   if (!notice) {
@@ -2101,7 +2301,7 @@ function updateConnectivityUI() {
 
   renderThreadState();
   renderTodoDock();
-  renderPendingDock();
+  renderBlockerUi();
   renderQueueDock();
   syncComposerControls();
   syncComposerNotice();
@@ -2209,7 +2409,7 @@ function failPendingRequest(requestId, message) {
     state.queueBusyId = '';
   }
   renderMessagesDom();
-  renderPendingDock();
+  renderBlockerUi();
   renderQueueDock();
   renderHistoryBar();
   renderAttachments();
@@ -2336,7 +2536,7 @@ function failPendingRequests(message) {
   }
   state.optimistic = [];
   renderMessagesDom();
-  renderPendingDock();
+  renderBlockerUi();
   renderQueueDock();
   renderHistoryBar();
   renderAttachments();
@@ -2722,7 +2922,7 @@ function handleActionResult(message) {
         ui.submitted = true;
         ui.error = '';
       }
-      if (stillPending) renderPendingDock();
+      if (stillPending) renderBlockerUi();
     } else {
       const reason = localizeError(message.error, '提交失败，请稍后重试。');
       if (ui) {
@@ -2731,7 +2931,7 @@ function handleActionResult(message) {
         if (request.answerKind === 'approval') ui.choice = '';
         ui.error = reason;
       }
-      if (stillPending) renderPendingDock();
+      if (stillPending) renderBlockerUi();
       showToast(`提交失败：${reason}`, 'error');
     }
     syncComposerControls();
@@ -2824,6 +3024,7 @@ function lockSession(kind, reason = '') {
     }
   }
   failPendingRequests('会话链接已失效，操作已停止。');
+  closeBlockerDialog({ restoreFocus: false });
   closeLightbox();
   const reasonMap = {
     link_rotated: '这张会话链接已被管理员重置，旧令牌已作废。请使用重置后的新链接，或等待新的 Bark 通知。',
@@ -2839,8 +3040,7 @@ function lockSession(kind, reason = '') {
   if (lockMessage) lockMessage.textContent = message;
   const overlay = $('#lockOverlay');
   if (overlay) overlay.hidden = false;
-  const app = $('#sessionApp');
-  if (app) { app.inert = true; app.setAttribute('inert', ''); }
+  syncAppInert();
   renderStreaming();
   updateConnectivityUI();
   window.requestAnimationFrame(() => {
@@ -2869,14 +3069,14 @@ function sendApproval(pid, outcome) {
   ui.error = '';
   const message = { type: 'answer', requestId, pendingId: pid, payload: { outcome } };
   registerPendingRequest(requestId, { kind: 'answer', pendingId: pid, answerKind: 'approval' }, message);
-  renderPendingDock();
+  renderBlockerUi();
   const sent = wsSend(message);
   if (!sent) {
     state.pendingRequests.delete(requestId);
     ui.submitting = false;
     ui.choice = '';
     ui.error = '连接已断开，请等待重连后再试。';
-    renderPendingDock();
+    renderBlockerUi();
     syncComposerControls();
     syncComposerNotice();
   }
@@ -2920,7 +3120,7 @@ function submitQuestion(pid) {
   }
   if (missing) {
     ui.error = '请先回答所有问题，或点击「跳过此题」。';
-    renderPendingDock();
+    renderBlockerUi();
     showToast('还有问题未回答，可以填写回答或跳过。', 'error');
     return;
   }
@@ -2929,13 +3129,13 @@ function submitQuestion(pid) {
   ui.error = '';
   const message = { type: 'answer', requestId, pendingId: pid, payload: { answers } };
   registerPendingRequest(requestId, { kind: 'answer', pendingId: pid, answerKind: 'question' }, message);
-  renderPendingDock();
+  renderBlockerUi();
   const sent = wsSend(message);
   if (!sent) {
     state.pendingRequests.delete(requestId);
     ui.submitting = false;
     ui.error = '连接已断开，请等待重连后再试。';
-    renderPendingDock();
+    renderBlockerUi();
     syncComposerControls();
     syncComposerNotice();
   }
@@ -2960,7 +3160,7 @@ function toggleSkipQuestion(pid, qid) {
     ui.answers[qid] = { selected: [], custom: '' };
   }
   ui.error = '';
-  renderPendingDock();
+  renderBlockerUi();
   window.requestAnimationFrame(() => {
     const block = findQuestionBlock(pid, qid);
     const button = block?.querySelector('.skip-btn');
@@ -3450,6 +3650,12 @@ function handleDocumentClick(event) {
     case 'close-stats':
       closeStatsPanel();
       break;
+    case 'open-blocker':
+      openBlockerDialog(actionEl.dataset.pendingId || '');
+      break;
+    case 'close-blocker':
+      closeBlockerDialog();
+      break;
     case 'open-lightbox':
       openLightbox(actionEl.dataset.src || '', actionEl.dataset.alt || '图片预览');
       break;
@@ -3539,6 +3745,17 @@ function isTextEntry(target) {
 }
 
 function handleDocumentKeydown(event) {
+  if (state.blockerOpen) {
+    if (event.key === 'Escape' && !event.isComposing) {
+      event.preventDefault();
+      closeBlockerDialog();
+      return;
+    }
+    if (event.key === 'Tab') {
+      trapBlockerFocus(event);
+      return;
+    }
+  }
   if (event.key === 'Escape') {
     if (state.statsOpen) {
       event.preventDefault();

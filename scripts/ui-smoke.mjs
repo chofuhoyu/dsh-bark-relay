@@ -94,6 +94,9 @@ const fakeSocket = `(() => {
       if (message.type === 'send' || message.type === 'queue.steer') {
         window.setTimeout(() => this.emit({ type: 'action_result', requestId: message.requestId, ok: true, result: { accepted: true } }), 8);
       }
+      if (message.type === 'answer') {
+        window.setTimeout(() => this.emit({ type: 'action_result', requestId: message.requestId, ok: true, result: { ok: true } }), 8);
+      }
     }
     close() { if (this.readyState === 3) return; this.readyState = 3; this.onclose?.({}); }
   }
@@ -304,6 +307,205 @@ try {
   await evaluate(`window.__sockets[0].emit({ type: 'streaming', streaming: null })`)
   await sleep(30)
   assert.deepEqual(await evaluate(`[...document.querySelectorAll('#messageList > [data-message-id]')].map((el) => el.dataset.messageId)`), ['m1', 'process:m1', 'm6'])
+
+  // A new pending approval takes over the viewport instead of squeezing the
+  // composer: the conversation stays behind a frost layer, the app is inert,
+  // and the unresolved request lives as a branch of its process card.
+  const approvalPending = {
+    id: 'approval-ui-1', kind: 'approval', toolName: 'bash',
+    reason: 'Auto review 拒绝了此调用：命令会修改 GitHub 仓库描述，但未获得改写元数据的授权。',
+    callId: 'c1', createdAt: Date.now(),
+  }
+  await evaluate(`(() => {
+    window.__fixture.pending = ${JSON.stringify([approvalPending])};
+    window.__sockets[0].emit({ type: 'view', view: JSON.parse(JSON.stringify(window.__fixture)) });
+  })()`)
+  await sleep(320)
+  const blockerDetail = await evaluate(`(() => {
+    const layer = document.querySelector('#blockerLayer');
+    const dialog = document.querySelector('#blockerDialog');
+    const body = document.querySelector('#blockerDialogBody');
+    const rect = dialog.getBoundingClientRect();
+    return {
+      hidden: layer.hidden,
+      role: dialog.getAttribute('role'), modal: dialog.getAttribute('aria-modal'),
+      top: rect.top, left: rect.left, right: rect.right, bottom: rect.bottom,
+      width: innerWidth, height: innerHeight,
+      blur: getComputedStyle(dialog).backdropFilter || '',
+      appInert: document.querySelector('#sessionApp').inert === true,
+      focused: document.activeElement === dialog,
+      text: body.innerText.replace(/\\s+/g, ' ').trim(),
+      closeLabel: document.querySelector('.blocker-close')?.getAttribute('aria-label') || '',
+      closeText: document.querySelector('.blocker-close')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+      pendingDock: document.querySelector('#pendingDock') !== null,
+    };
+  })()`)
+  assert.equal(blockerDetail.hidden, false)
+  assert.equal(blockerDetail.role, 'dialog')
+  assert.equal(blockerDetail.modal, 'true')
+  assert.ok(Math.abs(blockerDetail.left) <= 1 && Math.abs(blockerDetail.top) <= 1, `blocker detail is not flush with the viewport: ${JSON.stringify(blockerDetail)}`)
+  assert.ok(Math.abs(blockerDetail.right - blockerDetail.width) <= 1 && Math.abs(blockerDetail.bottom - blockerDetail.height) <= 1, `blocker detail does not fill the viewport: ${JSON.stringify(blockerDetail)}`)
+  assert.match(blockerDetail.blur, /blur\(/)
+  assert.equal(blockerDetail.appInert, true)
+  assert.equal(blockerDetail.focused, true)
+  assert.match(blockerDetail.text, /待审批 · APPROVAL/)
+  assert.match(blockerDetail.text, /需要你的批准/)
+  assert.match(blockerDetail.text, /Auto review 拒绝了此调用/)
+  assert.match(blockerDetail.text, /node --check session\.js/)
+  assert.match(blockerDetail.closeLabel, /关闭.*返回会话/)
+  assert.match(blockerDetail.closeText, /关闭/)
+  assert.equal(blockerDetail.pendingDock, false)
+  await screenshot('desktop-blocker-detail.png')
+
+  const blockerSummary = await evaluate(`(() => {
+    const row = document.querySelector('#messageList .msg-row.is-blocker[data-pending-id="approval-ui-1"]');
+    const summary = row?.querySelector('.blocker-summary');
+    return {
+      exists: Boolean(row), previous: row?.previousElementSibling?.dataset.messageId || '',
+      anchor: row?.dataset.anchorId || '', anchorKind: row?.dataset.anchorKind || '',
+      connector: Boolean(row?.querySelector('.blocker-branch-line')),
+      text: summary?.innerText.replace(/\\s+/g, ' ').trim() || '',
+      modal: summary?.getAttribute('aria-haspopup') || '', controls: summary?.getAttribute('aria-controls') || '',
+      items: [...document.querySelectorAll('#messageList > [data-message-id]')].map((el) => el.dataset.messageId),
+    };
+  })()`)
+  assert.equal(blockerSummary.exists, true)
+  assert.equal(blockerSummary.previous, 'process:m1')
+  assert.equal(blockerSummary.anchor, 'process:m1')
+  assert.equal(blockerSummary.anchorKind, 'process')
+  assert.equal(blockerSummary.connector, true)
+  assert.match(blockerSummary.text, /过程延伸.*待审批.*需要你的批准.*Auto review.*bash.*查看详情/)
+  assert.equal(blockerSummary.modal, 'dialog')
+  assert.equal(blockerSummary.controls, 'blockerDialog')
+  assert.deepEqual(blockerSummary.items, ['m1', 'process:m1', 'blocker:approval-ui-1', 'm6'])
+  await screenshot('desktop-blocker-summary.png')
+
+  // Closing only leaves the detail; the request still blocks sending, while
+  // the conversation composer accepts a draft again.
+  await evaluate(`document.querySelector('.blocker-close').click()`)
+  await sleep(30)
+  const blockerClosed = await evaluate(`(() => {
+    const input = document.querySelector('#messageInput');
+    const notice = document.querySelector('#composerNotice');
+    return {
+      hidden: document.querySelector('#blockerLayer').hidden,
+      appInert: document.querySelector('#sessionApp').inert === true,
+      summaryExists: Boolean(document.querySelector('#messageList .msg-row.is-blocker[data-pending-id="approval-ui-1"]')),
+      inputDisabled: input.disabled, placeholder: input.placeholder,
+      notice: notice.textContent.replace(/\\s+/g, ' ').trim(), noticeHidden: notice.hidden,
+    };
+  })()`)
+  assert.equal(blockerClosed.hidden, true)
+  assert.equal(blockerClosed.appInert, false)
+  assert.equal(blockerClosed.summaryExists, true)
+  assert.equal(blockerClosed.inputDisabled, false)
+  assert.match(blockerClosed.placeholder, /会话被阻塞.*草稿/)
+  assert.equal(blockerClosed.noticeHidden, false)
+  assert.match(blockerClosed.notice, /会话已被阻塞.*仍可先写下草稿/)
+  await screenshot('desktop-blocker-conversation.png')
+
+  await evaluate(`(() => { const input = document.querySelector('#messageInput'); input.value = '关闭后仍可继续输入文字'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`)
+  const blockedDraft = await evaluate(`(() => {
+    const input = document.querySelector('#messageInput');
+    return { value: input.value, disabled: input.disabled, sendDisabled: document.querySelector('#sendBtn').disabled };
+  })()`)
+  assert.equal(blockedDraft.value, '关闭后仍可继续输入文字')
+  assert.equal(blockedDraft.disabled, false)
+  assert.equal(blockedDraft.sendDisabled, true)
+  await evaluate(`(() => { const input = document.querySelector('#messageInput'); input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); input.blur(); })()`)
+
+  // A refresh with the same pending request must not reopen a detail the user
+  // just closed; the summary card is the explicit way back in.
+  await evaluate(`window.__sockets[0].emit({ type: 'view', view: JSON.parse(JSON.stringify(window.__fixture)) })`)
+  await sleep(40)
+  assert.equal(await evaluate(`document.querySelector('#blockerLayer').hidden`), true, 'a closed blocker detail must not reopen on a view refresh')
+  await evaluate(`(() => { const summary = document.querySelector('#messageList .blocker-summary'); summary.focus(); summary.click(); })()`)
+  await sleep(50)
+  const blockerReopened = await evaluate(`({
+    hidden: document.querySelector('#blockerLayer').hidden,
+    appInert: document.querySelector('#sessionApp').inert === true,
+    focused: document.activeElement?.id === 'blockerDialog',
+  })`)
+  assert.equal(blockerReopened.hidden, false)
+  assert.equal(blockerReopened.appInert, true)
+  assert.equal(blockerReopened.focused, true)
+
+  // Focus stays inside the modal, Escape returns to the summary card, and
+  // the same summary opens the detail again.
+  await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))`)
+  assert.equal(await evaluate(`document.activeElement?.classList.contains('blocker-close') === true`), true)
+  await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`)
+  await sleep(20)
+  const blockerEscaped = await evaluate(`({
+    hidden: document.querySelector('#blockerLayer').hidden,
+    focusedSummary: document.activeElement === document.querySelector('#messageList .blocker-summary'),
+  })`)
+  assert.equal(blockerEscaped.hidden, true)
+  assert.equal(blockerEscaped.focusedSummary, true)
+  await evaluate(`document.querySelector('#messageList .blocker-summary').click()`)
+  await sleep(50)
+  assert.equal(await evaluate(`document.querySelector('#blockerLayer').hidden`), false)
+
+  // An approval submits the DSH outcome and stays in sync until the server
+  // view removes the pending request.
+  await evaluate(`document.querySelector('#blockerDialogBody .approval-allow').click()`)
+  await sleep(30)
+  const approvalSent = await evaluate(`(() => {
+    const body = document.querySelector('#blockerDialogBody');
+    return {
+      sent: (window.__sent || []).filter((item) => item.type === 'answer').at(-1) || null,
+      submitted: body?.querySelector('.pending-submitted')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+      summaryAction: document.querySelector('#messageList .blocker-summary-action')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+    };
+  })()`)
+  assert.equal(approvalSent.sent?.pendingId, 'approval-ui-1')
+  assert.equal(approvalSent.sent?.payload?.outcome, 'allowed-once')
+  assert.match(approvalSent.submitted, /已提交，等待会话同步/)
+  assert.match(approvalSent.summaryAction, /已提交，等待会话同步/)
+  await evaluate(`(() => { window.__fixture.pending = []; window.__sockets[0].emit({ type: 'view', view: JSON.parse(JSON.stringify(window.__fixture)) }); })()`)
+  await sleep(40)
+  assert.equal(await evaluate(`document.querySelector('#blockerLayer').hidden`), true)
+  assert.equal(await evaluate(`Boolean(document.querySelector('#messageList .msg-row.is-blocker'))`), false)
+  assert.equal(await evaluate(`document.querySelector('#sessionApp').inert === true`), false)
+
+  // Questions use the same process branch and focus surface, including
+  // option selection and the DSH-shaped answer payload.
+  const questionPending = {
+    id: 'question-ui-1', kind: 'question', callId: 'c1', createdAt: Date.now(),
+    questions: [{ id: 'scope', question: '这次要处理哪一项？', header: '范围', options: [{ label: '只处理界面' }, { label: '同时处理文案' }] }],
+  }
+  await evaluate(`(() => {
+    window.__fixture.pending = ${JSON.stringify([questionPending])};
+    window.__sockets[0].emit({ type: 'view', view: JSON.parse(JSON.stringify(window.__fixture)) });
+  })()`)
+  await sleep(60)
+  const questionDetail = await evaluate(`(() => {
+    const body = document.querySelector('#blockerDialogBody');
+    const summary = document.querySelector('#messageList .msg-row.is-blocker.kind-question .blocker-summary');
+    return {
+      hidden: document.querySelector('#blockerLayer').hidden,
+      cards: body?.querySelectorAll('.pending-card.kind-question').length || 0,
+      options: body?.querySelectorAll('[data-question-option]').length || 0,
+      text: body?.innerText.replace(/\\s+/g, ' ').trim() || '',
+      summary: summary?.innerText.replace(/\\s+/g, ' ').trim() || '',
+    };
+  })()`)
+  assert.equal(questionDetail.hidden, false)
+  assert.equal(questionDetail.cards, 1)
+  assert.equal(questionDetail.options, 2)
+  assert.match(questionDetail.text, /待回答 · QUESTION.*这次要处理哪一项？/)
+  assert.match(questionDetail.summary, /过程延伸.*待回答.*需要你的回答.*这次要处理哪一项？/)
+  await evaluate(`document.querySelector('#blockerDialogBody [data-question-option]').click()`)
+  await sleep(20)
+  assert.equal(await evaluate(`document.querySelector('#blockerDialogBody [data-action="submit-question"]').disabled`), false)
+  await evaluate(`document.querySelector('#blockerDialogBody [data-action="submit-question"]').click()`)
+  await sleep(30)
+  const questionSent = await evaluate(`(window.__sent || []).filter((item) => item.type === 'answer').at(-1) || null`)
+  assert.deepEqual(questionSent?.payload, { answers: [{ id: 'scope', selected: ['只处理界面'] }] })
+  await evaluate(`(() => { window.__fixture.pending = []; window.__sockets[0].emit({ type: 'view', view: JSON.parse(JSON.stringify(window.__fixture)) }); })()`)
+  await sleep(40)
+  assert.equal(await evaluate(`document.querySelector('#blockerLayer').hidden`), true)
+  assert.equal(await evaluate(`Boolean(document.querySelector('#messageList .msg-row.is-blocker'))`), false)
 
   // Switch to standard for the finer-grained regression checks below.
   await evaluate(`(() => { window.__displayMode = 'standard'; window.__sockets[0].emit({ type: 'settings', settings: { displayMode: 'standard' } }) })()`)
