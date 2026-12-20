@@ -7,7 +7,7 @@ import QRCode from 'qrcode'
 import { WebSocketServer } from 'ws'
 import {
   decryptText, digest, encryptText, ensureDataDir, generateInstanceKeyPair, generateRecoveryCodes,
-  generateTotpSecret, loadMasterKey, normalizeCode, randomToken, randomUUID, safeEqual, totpUri, verifyTotp,
+  generateTotpSecret, loadMasterKey, normalizeCode, randomToken, randomUUID, safeEqual, totpUri, verifyTotp, verifyTotpCounter,
 } from './crypto.js'
 import { Store } from './db.js'
 import { RelayHub } from './hub.js'
@@ -326,20 +326,21 @@ export function createRelayServer(options) {
       const body = await readJson(req)
       let valid = false
       try { valid = await argonVerify(admin.password_hash, String(body.password ?? '')) } catch { valid = false }
-      let secondFactor = true
-      if (admin.totp_enabled === 1) {
+      let secondFactor = valid
+      if (valid && admin.totp_enabled === 1) {
         const secret = decryptText(masterKey, admin.totp_secret)
-        if (secret && verifyTotp(secret, body.totp)) secondFactor = true
-        else {
-          let recovery = []
-          try { recovery = JSON.parse(admin.totp_recovery || '[]') } catch {}
-          const codeHash = digest(normalizeCode(body.totp))
-          const index = recovery.findIndex(item => safeEqual(item, codeHash))
-          secondFactor = index >= 0
-          if (secondFactor) {
-            recovery.splice(index, 1)
-            store.updateAdmin({ totp_recovery: JSON.stringify(recovery) })
+        const counter = secret ? verifyTotpCounter(secret, body.totp) : null
+        if (counter !== null) {
+          const lastStep = Number(store.getMeta('totp_last_step') ?? '-1')
+          if (counter > lastStep) {
+            store.setMeta('totp_last_step', String(counter))
+            secondFactor = true
+          } else {
+            secondFactor = false
           }
+        } else {
+          const codeHash = digest(normalizeCode(body.totp))
+          secondFactor = store.consumeRecoveryCode(codeHash)
         }
       }
       if (!valid || !secondFactor) {
@@ -360,6 +361,7 @@ export function createRelayServer(options) {
       if (!session) return
       store.deleteAdminSession(adminCookie(req))
       store.audit('admin.logged_out', { actor: 'admin' })
+      hub.broadcastAdmin()
       return json(res, 200, { ok: true }, { 'set-cookie': clearCookie(secureCookies()) })
     }
 
@@ -443,6 +445,10 @@ export function createRelayServer(options) {
       if (!row) return json(res, 404, { code: 'not_found', message: '链接不存在' })
       const result = store.rotateLink(row.instance_id, row.session_id, row.title, 'admin')
       hub.closeRoom(row.token, 4001, 'link_rotated')
+      hub.notifyInstance(row.instance_id, 'link.changed', {
+        sessionId: row.session_id, url: hub.linkUrl(result.link.token), token: result.link.token,
+        generation: result.link.generation, disabled: false,
+      })
       hub.broadcastAdmin()
       return json(res, 200, { ok: true, url: hub.linkUrl(result.link.token), link: { ...result.link } })
     }
@@ -450,8 +456,12 @@ export function createRelayServer(options) {
       const session = requireAdmin(req, res, { csrf: true }); if (!session) return
       const body = await readJson(req)
       const token = String(body.token ?? '')
+      const row = store.getLinkByToken(token)
       const ok = store.disableLinkByToken(token, 'admin')
-      if (ok) hub.closeRoom(token, 4001, 'link_disabled')
+      if (ok) {
+        hub.closeRoom(token, 4001, 'link_disabled')
+        if (row) hub.notifyInstance(row.instance_id, 'link.changed', { sessionId: row.session_id, disabled: true })
+      }
       hub.broadcastAdmin()
       return json(res, ok ? 200 : 404, ok ? { ok: true } : { code: 'not_found', message: '链接不存在或已停用' })
     }
@@ -534,6 +544,7 @@ export function createRelayServer(options) {
       store.updateAdmin({ password_hash: passwordHash })
       store.deleteOtherAdminSessions(session.token_hash)
       store.audit('admin.password_changed', { actor: 'admin' })
+      hub.broadcastAdmin()
       return json(res, 200, { ok: true })
     }
 
@@ -555,6 +566,8 @@ export function createRelayServer(options) {
       if (!verifyTotp(secret, body.code)) return json(res, 422, { code: 'invalid-code', message: '验证码不正确，请校准时间后重试' })
       const codes = generateRecoveryCodes(10)
       store.updateAdmin({ totp_secret: encryptText(masterKey, secret), totp_enabled: 1, totp_recovery: JSON.stringify(codes.map(code => digest(normalizeCode(code)))) })
+      const usedStep = verifyTotpCounter(secret, body.code)
+      if (usedStep !== null) store.setMeta('totp_last_step', String(usedStep))
       store.deleteMeta('totp_pending')
       store.audit('admin.totp_enabled', { actor: 'admin' })
       hub.broadcastAdmin()
@@ -570,6 +583,7 @@ export function createRelayServer(options) {
       const second = valid && secret ? verifyTotp(secret, body.code) : false
       if (!valid || !second) return json(res, 401, { code: 'invalid-credentials', message: '密码或验证码不正确' })
       store.updateAdmin({ totp_secret: null, totp_enabled: 0, totp_recovery: null })
+      store.deleteMeta('totp_last_step')
       store.audit('admin.totp_disabled', { actor: 'admin' })
       hub.broadcastAdmin()
       return json(res, 200, { ok: true })
@@ -697,21 +711,43 @@ export function createRelayServer(options) {
     }
     const attachMatch = /^\/attachments\/(.+)$/.exec(rest)
     if (attachMatch && (req.method === 'GET' || req.method === 'HEAD')) {
+      let streamId
+      let headersStarted = false
       try {
         const attachmentId = decodeURIComponent(attachMatch[1])
         const kindHint = url.searchParams.get('kind') === 'image' ? 'image' : 'file'
-        const result = await hub.readAttachment(token, attachmentId, kindHint)
-        if (!result || typeof result.dataBase64 !== 'string') { json(res, 404, { code: 'not_found', message: 'Attachment not found' }); return true }
-        const data = Buffer.from(result.dataBase64, 'base64')
-        const kind = result.kind === 'image' && result.mediaType?.startsWith('image/') ? 'image' : 'file'
+        const meta = await hub.openAttachment(token, attachmentId, kindHint)
+        if (!meta || typeof meta.streamId !== 'string') { json(res, 404, { code: 'not_found', message: 'Attachment not found' }); return true }
+        streamId = meta.streamId
+        const kind = meta.kind === 'image' && meta.mediaType?.startsWith('image/') ? 'image' : 'file'
         res.writeHead(200, {
-          'content-type': kind === 'image' ? result.mediaType : 'application/octet-stream',
-          'content-length': data.length, 'content-disposition': contentDisposition(kind, result.name ?? 'attachment'),
+          'content-type': kind === 'image' ? meta.mediaType : 'application/octet-stream',
+          'content-length': Number(meta.totalBytes) || 0, 'content-disposition': contentDisposition(kind, meta.name ?? 'attachment'),
           'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox",
         })
-        if (req.method === 'HEAD') res.end(); else res.end(data)
+        headersStarted = true
+        if (req.method === 'HEAD') {
+          res.end()
+        } else {
+          let offset = 0
+          while (true) {
+            const chunk = await hub.readAttachmentChunk(token, streamId, offset)
+            if (!chunk || typeof chunk.dataBase64 !== 'string') throw Object.assign(new Error('Attachment stream ended unexpectedly'), { code: 'stream_error' })
+            const data = Buffer.from(chunk.dataBase64, 'base64')
+            if (data.length > 0) {
+              if (!res.write(data)) await new Promise(resolveDrain => res.once('drain', resolveDrain))
+            }
+            offset = Number(chunk.nextOffset ?? offset + data.length)
+            if (chunk.done === true) break
+            if (data.length === 0) throw Object.assign(new Error('Attachment stream stalled'), { code: 'stream_error' })
+          }
+          res.end()
+        }
       } catch (error) {
-        json(res, bodyErrorStatus(error), errorPayload(error))
+        if (!headersStarted) json(res, bodyErrorStatus(error), errorPayload(error))
+        else try { res.destroy() } catch {}
+      } finally {
+        if (streamId) await hub.closeAttachment(token, streamId)
       }
       return true
     }
@@ -782,6 +818,7 @@ export function createRelayServer(options) {
       return
     }
     if (url.pathname === '/admin/api/live') {
+      if (!checkOrigin(req)) { socketUpgradeError(socket, 403, 'Forbidden'); return }
       const session = adminSessionFromRequest(req)
       if (!session) { socketUpgradeError(socket, 401, 'Unauthorized'); return }
       adminWss.handleUpgrade(req, socket, head, (ws) => {

@@ -1,5 +1,5 @@
 import { WebSocket } from 'ws'
-import { randomToken, randomUUID, verifyInstanceChallenge } from './crypto.js'
+import { digest, randomToken, randomUUID, verifyInstanceChallenge } from './crypto.js'
 
 const OPEN = WebSocket.OPEN
 const PROTOCOL = 1
@@ -35,6 +35,7 @@ export class RelayHub {
     this.rooms = new Map()
     this.adminClients = new Set()
     this.uploads = new Map()
+    this.browserResults = new Map()
     this._adminTimer = null
     this._roomPrepare = new Map()
   }
@@ -81,6 +82,12 @@ export class RelayHub {
     if (this._adminTimer) return
     this._adminTimer = setTimeout(() => {
       this._adminTimer = null
+      for (const ws of [...this.adminClients]) {
+        if (!ws.adminSessionHash || !this.store.isAdminSessionActive(ws.adminSessionHash)) {
+          this.adminClients.delete(ws)
+          try { ws.close(4001, 'admin session expired') } catch {}
+        }
+      }
       let data
       try { data = this.adminOverview() } catch { return }
       for (const ws of this.adminClients) safeSend(ws, { type: 'overview', data })
@@ -90,6 +97,7 @@ export class RelayHub {
 
   attachAdmin(ws, adminSession) {
     this.adminClients.add(ws)
+    ws.adminSessionHash = adminSession.token_hash
     ws.on('close', () => this.adminClients.delete(ws))
     ws.on('error', () => this.adminClients.delete(ws))
     ws.on('message', (raw) => {
@@ -104,6 +112,25 @@ export class RelayHub {
 
   getInstanceConnection(instanceId) {
     return this.instances.get(instanceId)
+  }
+
+  notifyInstance(instanceId, method, params) {
+    const entry = this.instances.get(instanceId)
+    if (entry?.ws?.readyState === OPEN) safeSend(entry.ws, { type: 'notify', method, params })
+  }
+
+  abortUploadsForToken(token) {
+    for (const [id, upload] of [...this.uploads.entries()]) {
+      if (upload.token !== token) continue
+      clearTimeout(upload.timer)
+      this.uploads.delete(id)
+      if (upload.status === 'uploading' || upload.status === 'finishing') {
+        this.sendRequest(upload.instanceId, 'upload.cancel', { sessionId: upload.sessionId, uploadId: id }).catch(() => {})
+      }
+    }
+    for (const key of [...this.browserResults.keys()]) {
+      if (key.startsWith(`${token}:`)) this.browserResults.delete(key)
+    }
   }
 
   async sendRequest(instanceId, method, params, { timeoutMs = UPSTREAM_TIMEOUT_MS } = {}) {
@@ -388,61 +415,80 @@ export class RelayHub {
     return task
   }
 
+  browserAction(token, kind, requestId, work) {
+    const key = `${token}:${kind}:${requestId}`
+    const existing = this.browserResults.get(key)
+    if (existing) return existing.promise
+    const entry = { at: Date.now(), promise: undefined }
+    entry.promise = (async () => {
+      try { return { ok: true, result: await work() } }
+      catch (error) { return { ok: false, error: cleanError(error) } }
+    })()
+    this.browserResults.set(key, entry)
+    entry.promise.then(() => {
+      entry.at = Date.now()
+      const timer = setTimeout(() => {
+        if (this.browserResults.get(key) === entry) this.browserResults.delete(key)
+      }, 10 * 60_000)
+      timer.unref?.()
+    })
+    return entry.promise
+  }
+
   async handleBrowserMessage(ws, token, raw) {
     let message
     try { message = JSON.parse(raw.toString()) } catch { return }
     if (message.type === 'ping') { safeSend(ws, { type: 'pong', at: Date.now() }); return }
     const link = this.store.getLinkByToken(token)
     if (!link || link.disabled_at !== null) { ws.close(4001, 'revoked'); return }
+    const browserRequestId = typeof message.requestId === 'string' && message.requestId.length <= 160 && message.requestId !== ''
+      ? message.requestId : randomUUID()
     if (message.type === 'history.more') {
       try {
         const page = await this.sendRequest(link.instance_id, 'session.history', {
           sessionId: link.session_id, beforeSeq: Number(message.beforeSeq) || undefined, limit: 60,
         })
-        safeSend(ws, { type: 'history', requestId: message.requestId, ...page })
+        safeSend(ws, { type: 'history', requestId: browserRequestId, ...page })
       } catch (error) {
-        safeSend(ws, { type: 'action_result', requestId: message.requestId, ok: false, error: cleanError(error) })
+        safeSend(ws, { type: 'action_result', requestId: browserRequestId, ok: false, error: cleanError(error) })
       }
       return
     }
     if (message.type === 'answer') {
-      try {
-        const result = await this.sendRequest(link.instance_id, 'session.answer', {
-          sessionId: link.session_id, pendingId: String(message.pendingId ?? ''), payload: message.payload ?? {},
-        })
-        safeSend(ws, { type: 'action_result', requestId: message.requestId, ok: true, result })
-      } catch (error) {
-        safeSend(ws, { type: 'action_result', requestId: message.requestId, ok: false, error: cleanError(error) })
-      }
+      const outcome = await this.browserAction(token, 'answer', browserRequestId, () => this.sendRequest(link.instance_id, 'session.answer', {
+        sessionId: link.session_id, pendingId: String(message.pendingId ?? ''), payload: message.payload ?? {},
+      }))
+      safeSend(ws, { type: 'action_result', requestId: browserRequestId, ...outcome })
       return
     }
     if (message.type === 'send') {
-      try {
+      const outcome = await this.browserAction(token, 'send', browserRequestId, async () => {
         const text = typeof message.text === 'string' ? message.text : ''
-        const uploadIds = Array.isArray(message.uploadIds) ? message.uploadIds.slice(0, 30) : []
+        const uploadIds = Array.isArray(message.uploadIds) ? message.uploadIds.slice(0, 30).map(String) : []
         if (text.trim() === '' && uploadIds.length === 0) throw Object.assign(new Error('Message is empty'), { code: 'empty' })
-        const receipts = uploadIds.map(id => {
-          const upload = this.uploads.get(String(id))
-          if (!upload || upload.token !== token || upload.status !== 'ready'
+        const selected = uploadIds.map(id => {
+          const upload = this.uploads.get(id)
+          if (!upload || upload.token !== token || upload.status !== 'ready' || upload.consumed
             || upload.instanceId !== link.instance_id || upload.sessionId !== link.session_id) {
             throw Object.assign(new Error('Attachment is not ready or does not belong to this session'), { code: 'invalid_attachment' })
           }
-          return { receiptId: upload.receiptId, kind: upload.kind, name: upload.name, mediaType: upload.mediaType }
+          return upload
         })
+        const receipts = selected.map(upload => ({ receiptId: upload.receiptId, kind: upload.kind, name: upload.name, mediaType: upload.mediaType }))
+        const requestId = `relay-${digest(`${token}:send:${browserRequestId}`).slice(0, 32)}`
         const result = await this.sendRequest(link.instance_id, 'session.message', {
-          sessionId: link.session_id, text,
-          attachments: receipts,
-          requestId: `relay-${randomUUID()}`,
+          sessionId: link.session_id, text, attachments: receipts, requestId,
         })
-        safeSend(ws, { type: 'action_result', requestId: message.requestId, ok: true, result })
+        for (const upload of selected) upload.consumed = true
         this.broadcastAdmin()
-      } catch (error) {
-        safeSend(ws, { type: 'action_result', requestId: message.requestId, ok: false, error: cleanError(error) })
-      }
+        return result
+      })
+      safeSend(ws, { type: 'action_result', requestId: browserRequestId, ...outcome })
     }
   }
 
   closeRoom(token, code, reason) {
+    this.abortUploadsForToken(token)
     const clients = this.rooms.get(token)
     if (!clients) return
     this.rooms.delete(token)
@@ -469,6 +515,10 @@ export class RelayHub {
     if (!Number.isSafeInteger(size) || size < 0 || size > 128 * 1024 * 1024) {
       throw Object.assign(new Error('Attachment size is outside the accepted range'), { code: 'invalid_size' })
     }
+    const activeForLink = [...this.uploads.values()].filter(item => item.token === token && !item.consumed)
+    if (activeForLink.length >= 30 || activeForLink.reduce((sum, item) => sum + item.bytes, 0) + size > 256 * 1024 * 1024) {
+      throw Object.assign(new Error('Too many pending attachments or the pending total is too large'), { code: 'too_large' })
+    }
     const requestedKind = body?.kind === 'image' ? 'image' : 'file'
     const imageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
     const mediaType = requestedKind === 'image' && imageTypes.includes(body?.mediaType) ? body.mediaType : 'application/octet-stream'
@@ -482,9 +532,10 @@ export class RelayHub {
       id, token, instanceId: link.instance_id, sessionId: link.session_id,
       name, mediaType, kind, bytes: size, received: 0, chunks: [],
       status: 'uploading', receiptId: null, createdAt: Date.now(),
+      consumed: false, busy: false, finishing: false,
     }
     record.timer = setTimeout(() => {
-      if (record.status !== 'ready') {
+      if (record.status !== 'ready' && !record.finishing) {
         this.sendRequest(record.instanceId, 'upload.cancel', { sessionId: record.sessionId, uploadId: id }).catch(() => {})
       }
       this.uploads.delete(id)
@@ -503,10 +554,17 @@ export class RelayHub {
     if (Number(offset) !== upload.received) throw Object.assign(new Error('Chunk offset mismatch'), { code: 'offset_mismatch' })
     if (upload.received + data.length > upload.bytes) throw Object.assign(new Error('Upload exceeds declared size'), { code: 'too_large' })
     if (data.length > 1024 * 1024) throw Object.assign(new Error('Chunk is too large'), { code: 'chunk_too_large' })
-    await this.sendRequest(upload.instanceId, 'upload.chunk', {
-      sessionId: upload.sessionId, uploadId: id, data: data.toString('base64'),
-    }, { timeoutMs: 60_000 })
-    upload.received += data.length
+    if (upload.busy) throw Object.assign(new Error('Another chunk is still being processed'), { code: 'invalid_state' })
+    upload.busy = true
+    try {
+      await this.sendRequest(upload.instanceId, 'upload.chunk', {
+        sessionId: upload.sessionId, uploadId: id, data: data.toString('base64'),
+      }, { timeoutMs: 60_000 })
+      if (this.uploads.get(id) !== upload) throw Object.assign(new Error('Upload was cancelled'), { code: 'revoked' })
+      upload.received += data.length
+    } finally {
+      upload.busy = false
+    }
     return { received: upload.received, bytes: upload.bytes }
   }
 
@@ -514,10 +572,21 @@ export class RelayHub {
     const upload = this.uploads.get(id)
     if (!upload || upload.token !== token) throw Object.assign(new Error('Upload not found'), { code: 'not_found' })
     if (upload.status !== 'uploading') throw Object.assign(new Error('Upload is not in progress'), { code: 'invalid_state' })
+    if (upload.busy) throw Object.assign(new Error('Upload is still receiving a chunk'), { code: 'invalid_state' })
     if (upload.received !== upload.bytes) throw Object.assign(new Error('Upload is incomplete'), { code: 'incomplete' })
-    const result = await this.sendRequest(upload.instanceId, 'upload.finish', {
-      sessionId: upload.sessionId, uploadId: id,
-    }, { timeoutMs: 120_000 })
+    upload.finishing = true
+    let result
+    try {
+      result = await this.sendRequest(upload.instanceId, 'upload.finish', {
+        sessionId: upload.sessionId, uploadId: id,
+      }, { timeoutMs: 120_000 })
+    } catch (error) {
+      upload.finishing = false
+      throw error
+    }
+    if (this.uploads.get(id) !== upload) throw Object.assign(new Error('Upload was cancelled'), { code: 'revoked' })
+    clearTimeout(upload.timer)
+    upload.finishing = false
     upload.status = 'ready'
     upload.receiptId = result.receiptId
     upload.attachment = result.attachment
@@ -528,6 +597,7 @@ export class RelayHub {
   async cancelUpload(token, id) {
     const upload = this.uploads.get(id)
     if (!upload || upload.token !== token) return false
+    if (upload.finishing) throw Object.assign(new Error('Upload is already being finalized'), { code: 'invalid_state' })
     clearTimeout(upload.timer)
     this.uploads.delete(id)
     if (upload.status === 'uploading') {
@@ -537,14 +607,25 @@ export class RelayHub {
     return true
   }
 
-  async readAttachment(token, attachmentId, kindHint) {
+  async openAttachment(token, attachmentId, kindHint) {
     const link = this.store.getLinkByToken(token)
     if (!link || link.disabled_at !== null) throw Object.assign(new Error('Link is not active'), { code: 'revoked' })
     if (!this.instanceOnline(link.instance_id)) throw Object.assign(new Error('DSH instance is offline'), { code: 'offline' })
-    const result = await this.sendRequest(link.instance_id, 'attachment.read', {
+    return await this.sendRequest(link.instance_id, 'attachment.open', {
       sessionId: link.session_id, attachmentId, kind: kindHint === 'image' ? 'image' : 'file',
     }, { timeoutMs: 120_000 })
-    return result
+  }
+
+  async readAttachmentChunk(token, streamId, offset) {
+    const link = this.store.getLinkByToken(token)
+    if (!link || link.disabled_at !== null) throw Object.assign(new Error('Link is not active'), { code: 'revoked' })
+    return await this.sendRequest(link.instance_id, 'attachment.read', { streamId, offset }, { timeoutMs: 30_000 })
+  }
+
+  async closeAttachment(token, streamId) {
+    const link = this.store.getLinkByToken(token)
+    if (!link) return
+    await this.sendRequest(link.instance_id, 'attachment.close', { streamId }, { timeoutMs: 5000 }).catch(() => {})
   }
 
   heartbeat() {

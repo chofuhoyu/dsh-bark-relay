@@ -104,12 +104,19 @@ export function totpCode(secret, time = Date.now(), step = 30, digits = 6) {
 }
 
 export function verifyTotp(secret, token, time = Date.now()) {
+  return verifyTotpCounter(secret, token, time) !== null
+}
+
+/** Return the matched TOTP counter (30s step), or null when the code is invalid. */
+export function verifyTotpCounter(secret, token, time = Date.now()) {
   const normalized = String(token ?? '').replace(/\s+/g, '')
-  if (!/^\d{6}$/.test(normalized)) return false
+  if (!/^\d{6}$/.test(normalized)) return null
+  const base = Math.floor(time / 1000 / 30)
   for (const offset of [-1, 0, 1]) {
-    if (safeEqual(totpCode(secret, time + offset * 30_000), normalized)) return true
+    const counter = base + offset
+    if (counter >= 0 && safeEqual(totpCode(secret, counter * 30_000), normalized)) return counter
   }
-  return false
+  return null
 }
 
 export function totpUri(secret, label = 'admin', issuer = 'DSH Relay') {

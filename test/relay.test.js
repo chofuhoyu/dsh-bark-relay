@@ -112,12 +112,15 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   // A second login requires the second factor and uses a fresh session.
   res = await jsonPost('/admin/api/login', { password: 'correct horse battery staple' })
   assert.equal(res.status, 401)
-  res = await jsonPost('/admin/api/login', { password: 'correct horse battery staple', totp: totpCode(totpSetup.secret) })
+  res = await jsonPost('/admin/api/login', { password: 'correct horse battery staple', totp: totpCode(totpSetup.secret, Date.now() + 30_000) })
   assert.equal(res.status, 200)
   const secondCookie = cookiePair(res)
   const second = await res.json()
   assert.notEqual(secondCookie, adminCookie)
   assert.ok(second.csrf)
+  // The same TOTP counter cannot be replayed for a second login.
+  res = await jsonPost('/admin/api/login', { password: 'correct horse battery staple', totp: totpCode(totpSetup.secret, Date.now() + 30_000) })
+  assert.equal(res.status, 401)
   await adminPost('/admin/api/totp/disable', { password: 'correct horse battery staple', code: totpCode(totpSetup.secret) })
 
   const createdKey = await adminPost('/admin/api/keys', { label: 'Test workstation', ttlMinutes: 15 })
@@ -166,7 +169,15 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
           case 'upload.chunk': result = { received: message.params.data.length }; break
           case 'upload.finish': result = { receiptId: 'receipt-1', attachment: { attachmentId: 'sha256:demo', name: 'note.txt', bytes: 5 }, kind: 'file', name: 'note.txt', mediaType: 'text/plain' }; break
           case 'session.history': result = { messages: [], hasMore: false }; break
-          case 'attachment.read': result = { kind: 'file', mediaType: 'application/octet-stream', name: 'note.txt', dataBase64: Buffer.from('hello').toString('base64') }; break
+          case 'attachment.open': result = { streamId: 'stream-1', totalBytes: 5, kind: 'file', mediaType: 'application/octet-stream', name: 'note.txt', chunkSize: 4 }; break
+          case 'attachment.read': {
+            const offset = Number(message.params.offset) || 0
+            const bytes = Buffer.from('hello').subarray(offset, offset + 2)
+            const nextOffset = offset + bytes.length
+            result = { dataBase64: bytes.toString('base64'), nextOffset, done: nextOffset >= 5 }
+            break
+          }
+          case 'attachment.close': result = { ok: true }; break
           default: throw Object.assign(new Error(`unexpected ${message.method}`), { code: 'unexpected' })
         }
         pluginWss.send(JSON.stringify({ type: 'response', id: message.id, ok: true, result }))

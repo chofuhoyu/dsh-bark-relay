@@ -140,6 +140,7 @@ export class Store {
       VALUES (1, ?, 0, ?, ?)
       ON CONFLICT(id) DO UPDATE SET password_hash = excluded.password_hash, updated_at = excluded.updated_at`).run(passwordHash, now, now)
     this.deleteMeta('bootstrap_code')
+    this.deleteMeta('totp_last_step')
     return this.getAdmin()
   }
 
@@ -162,6 +163,7 @@ export class Store {
     this.db.exec('DELETE FROM admins; DELETE FROM admin_sessions;')
     const code = generateBootstrapCode()
     this.setMeta('bootstrap_code', code)
+    this.deleteMeta('totp_last_step')
     this.db.prepare("DELETE FROM meta WHERE key IN ('totp_pending','totp_recovery')").run()
     return code
   }
@@ -191,6 +193,11 @@ export class Store {
     if (!row) return
     const expiry = Math.min(now + idleMs, row.absolute_expires_at)
     this.db.prepare('UPDATE admin_sessions SET last_seen_at = ?, expires_at = ? WHERE token_hash = ?').run(now, expiry, tokenHash)
+  }
+
+  isAdminSessionActive(tokenHash, now = Date.now()) {
+    const row = this.db.prepare('SELECT 1 AS ok FROM admin_sessions WHERE token_hash = ? AND expires_at > ? AND absolute_expires_at > ?').get(tokenHash, now, now)
+    return row?.ok === 1
   }
 
   deleteAdminSession(token) {
@@ -270,6 +277,26 @@ export class Store {
     }
   }
 
+  /** Atomically consume one unused recovery-code hash while an admin session is being created. */
+  consumeRecoveryCode(codeHash) {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const admin = this.getAdmin()
+      if (!admin || admin.totp_enabled !== 1) { this.db.exec('ROLLBACK'); return false }
+      let codes = []
+      try { codes = JSON.parse(admin.totp_recovery || '[]') } catch {}
+      const index = codes.findIndex(item => item === codeHash)
+      if (index < 0) { this.db.exec('ROLLBACK'); return false }
+      codes.splice(index, 1)
+      this.db.prepare('UPDATE admins SET totp_recovery = ?, updated_at = ? WHERE id = 1').run(JSON.stringify(codes), Date.now())
+      this.db.exec('COMMIT')
+      return true
+    } catch {
+      try { this.db.exec('ROLLBACK') } catch {}
+      return false
+    }
+  }
+
   getInstance(id) {
     return this.db.prepare('SELECT * FROM instances WHERE id = ?').get(id)
   }
@@ -335,6 +362,9 @@ export class Store {
     if (row === undefined) {
       const created = this.ensureLink(instanceId, sessionId, title, now)
       return { previousToken: null, link: created }
+    }
+    if (row.disabled_at !== null && actor === 'plugin') {
+      throw Object.assign(new Error('This session link was disabled by an administrator; it cannot be re-enabled from the DSH panel'), { code: 'link_disabled' })
     }
     const token = randomToken(32)
     const generation = row.generation + 1
