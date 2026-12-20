@@ -50,6 +50,12 @@ const view = {
     { content: '修复 iOS 键盘与换行', status: 'in_progress' },
     { content: '补齐自动化测试', status: 'pending' },
   ],
+  stats: {
+    session: { turns: 2, steps: 247, llmMs: 180000, toolMs: 420000, ttftMs: 2400, ttftSteps: 10, decodeMs: 60000, decodeTokens: 17400 },
+    usage: { uncachedInputTokens: 400000, outputTokens: 5000000, cacheReadTokens: 99600000, cacheWriteTokens: 0 },
+    pressure: { pressureTokens: 40000, projectedTokens: 75520, contextWindow: 128000 },
+    breakdown: { systemTokens: 8000, toolsTokens: 4000, messageTokens: 52000 },
+  },
   pending: [], hasMore: false, oldestSeq: 1,
 }
 
@@ -235,6 +241,13 @@ try {
   assert.equal(await evaluate(`document.querySelectorAll('.queue-item').length`), 2)
   assert.match(await evaluate(`document.querySelector('#composerMode').textContent.replace(/\\s+/g, ' ')`), /回复进行中.*排队发送.*强制插队/)
   assert.equal(await evaluate(`document.querySelector('[data-action="set-send-mode"][data-mode="queue"]').getAttribute('aria-pressed')`), 'true')
+  const statsText = await evaluate(`document.querySelector('#sessionStats').textContent.replace(/\\s+/g, ' ').trim()`)
+  assert.equal(await evaluate(`document.querySelector('#sessionStats').hidden`), false)
+  assert.match(statsText, /2 轮 · 247 步 · 290 tok\/s/)
+  assert.match(statsText, /105M tok · 缓存命中 99\.6%/)
+  assert.match(statsText, /上下文 59% · 对话消息 ~52K/)
+  assert.match(await evaluate(`document.querySelector('#sessionStats .stat-context').title`), /75\.5K \/ 128K/)
+  assert.equal(await evaluate(`document.body.innerText.includes('实时加密传输')`), false, 'old promotional footer still rendered')
 
   // Desktop layout uses the browser width with a centered readable column.
   const desktop = await evaluate(`(() => {
@@ -280,10 +293,13 @@ try {
   assert.equal(sent.text, '这条要强制插队')
 
   // View refreshes must keep existing nodes, typed text and focus intact.
-  await evaluate(`(() => { const input = document.querySelector('#messageInput'); input.focus(); input.value = '我正在输入，不能被刷新打断'; input.setSelectionRange(5, 5); input.dispatchEvent(new Event('input', { bubbles: true })); window.__keepNode = document.querySelector('[data-message-id="m4"]'); window.__keepContext = document.querySelector('[data-message-id="m2"] details'); window.__keepTodo = document.querySelector('#todoDock').firstElementChild; window.__keepComposer = document.querySelector('#composerCard'); window.__keepMode = document.querySelector('.todo-toggle'); })()`)
+  await evaluate(`(() => { const input = document.querySelector('#messageInput'); input.focus(); input.value = '我正在输入，不能被刷新打断'; input.setSelectionRange(5, 5); input.dispatchEvent(new Event('input', { bubbles: true })); window.__keepNode = document.querySelector('[data-message-id="m4"]'); window.__keepContext = document.querySelector('[data-message-id="m2"] details'); window.__keepTodo = document.querySelector('#todoDock').firstElementChild; window.__keepComposer = document.querySelector('#composerCard'); window.__keepMode = document.querySelector('.todo-toggle'); window.__keepStats = document.querySelector('#sessionStats'); })()`)
   const updated = JSON.parse(JSON.stringify(afterSteer))
   updated.revision = 3
   updated.messages.push({ id: 'm7', seq: 7, time: Date.now(), role: 'assistant', blocks: [{ type: 'text', text: '新的回复已经到达。' }] })
+  updated.stats.session.steps = 248
+  updated.stats.session.decodeTokens = 18000
+  updated.stats.pressure.projectedTokens = 76800
   await evaluate(`(() => { window.__fixture = ${JSON.stringify(updated)}; window.__sockets[0].emit({ type: 'view', view: window.__fixture }); })()`)
   await sleep(30)
   const kept = await evaluate(`(() => {
@@ -293,20 +309,25 @@ try {
       sameContext: window.__keepTodo === document.querySelector('#todoDock').firstElementChild,
       sameComposer: window.__keepComposer === document.querySelector('#composerCard'),
       sameToggle: window.__keepMode === document.querySelector('.todo-toggle'),
+      sameStats: window.__keepStats === document.querySelector('#sessionStats'),
       focus: document.activeElement === input, value: input.value, caret: input.selectionStart,
       animation: window.__keepNode.getAnimations().length,
-      queue: document.querySelector('#queueDock').textContent.replace(/\\s+/g, ' ') };
+      queue: document.querySelector('#queueDock').textContent.replace(/\\s+/g, ' '),
+      stats: document.querySelector('#sessionStats').textContent.replace(/\\s+/g, ' ').trim() };
   })()`)
   assert.equal(kept.sameMessage, true)
   assert.equal(kept.newExists, true)
   assert.equal(kept.sameContext, true, 'TODO node was rebuilt on a view refresh')
   assert.equal(kept.sameComposer, true)
   assert.equal(kept.sameToggle, true, 'collapsed TODO row lost node identity')
+  assert.equal(kept.sameStats, true, 'statistics footer was rebuilt')
   assert.equal(kept.focus, true)
   assert.equal(kept.value, '我正在输入，不能被刷新打断')
   assert.equal(kept.caret, 5)
   assert.equal(kept.animation, 0, 'reused message replayed its entrance animation')
   assert.match(kept.queue, /更新后的排队内容/)
+  assert.match(kept.stats, /248 步 · 300 tok\/s/)
+  assert.match(kept.stats, /上下文 60%/)
 
   // Streaming chunks update one persistent bubble body instead of rebuilding the row.
   await evaluate(`(() => { window.__streamSocket = window.__sockets[0]; window.__streamSocket.emit({ type: 'streaming', streaming: { attemptId: 'live', text: '第一段' } }); })()`)

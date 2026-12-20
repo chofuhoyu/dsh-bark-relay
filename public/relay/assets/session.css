@@ -985,8 +985,20 @@ img { max-width: 100%; }
 .send-mode-btn.is-steer.is-active { background: var(--orange-soft); color: var(--orange-deep); }
 .send-mode-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 
-.relay-footnote { margin: 8px 0 0; text-align: center; color: #8e9388; font-size: 9.5px; line-height: 1.5; letter-spacing: 0.035em; }
-.relay-footnote span { margin: 0 4px; opacity: 0.6; }
+.session-stats {
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
+  gap: 4px 14px; max-width: 100%; margin: 8px auto 0; padding: 0 2px;
+  color: #7d897f; font-family: var(--font-mono); font-size: 9.5px; line-height: 1.65; letter-spacing: 0.005em;
+}
+.stat-group { display: inline-flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; }
+.stat-icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; opacity: 0.78; }
+.stat-reading { display: inline-flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 0 4px; }
+.stat-part { white-space: nowrap; }
+.stat-sep { padding: 0 1px; opacity: 0.42; }
+.context-ring { flex: 0 0 auto; }
+.context-ring-track { fill: none; stroke: rgba(23, 38, 31, 0.14); stroke-width: 1.8; }
+.context-ring-fill { fill: none; stroke: var(--forest-soft); stroke-width: 1.8; stroke-linecap: round; }
+.stat-context { color: #647e72; }
 
 /* --------------------------------------------------------------------------
    Lightbox, lock overlay, toasts
@@ -1121,7 +1133,8 @@ img { max-width: 100%; }
   .question-custom input { font-size: 16px; height: 39px; }
   .composer-notice { font-size: 11px; margin: 8px 8px 0; }
   .attachment-tray { padding: 9px 9px 1px; }
-  .relay-footnote { font-size: 9px; margin-top: 7px; }
+  .session-stats { font-size: 9px; margin-top: 7px; gap: 3px 12px; }
+  .stat-group { gap: 4px; }
   .lightbox { padding: 14px; }
   .lightbox-close { top: -8px; right: -6px; width: 36px; height: 36px; }
   .lock-card { padding: 28px 21px 24px; border-radius: 25px; }
@@ -1175,13 +1188,13 @@ img { max-width: 100%; }
   .composer-tool svg { width: 15px; height: 15px; }
   .composer-tool-wide span { display: none; }
   .composer-tool-wide { min-width: 32px; padding: 0; }
-  .relay-footnote { font-size: 8.5px; }
+  .session-stats { font-size: 8.5px; gap: 2px 9px; }
+  .stat-group { gap: 3px; }
   .pending-tag { display: none; }
 }
 
 @media (max-height: 650px) {
   .pending-dock { max-height: 30dvh; }
-  .relay-footnote { display: none; }
   .relay-header-inner { height: 58px; }
   .offline-banner { padding-top: 7px; padding-bottom: 7px; }
 }
@@ -1267,14 +1280,14 @@ textarea, input { -webkit-appearance: none; appearance: none; }
   .composer-input { padding: 15px 18px 5px; }
   .composer-actions { padding: 5px 11px 10px 12px; }
   .composer-mode { padding: 10px 16px 0; }
-  .relay-footnote { margin-top: 9px; font-size: 10px; }
+  .session-stats { justify-content: space-between; margin-top: 10px; padding: 0 4px; gap: 8px 20px; font-size: 10px; }
 }
 
 /* The software keyboard leaves little vertical room on a phone. Drop the
    branding chrome while typing so the visible slice stays conversation +
    composer, and let dense panels scroll inside a smaller bounded area. */
 html.keyboard-open .relay-header { display: none; }
-html.keyboard-open .relay-footnote { display: none; }
+html.keyboard-open .session-stats { display: none; }
 html.keyboard-open .todo-dock { display: none; }
 html.keyboard-open .bottom-dock { padding-top: 6px; padding-bottom: 6px; }
 html.keyboard-open .pending-dock { max-height: min(24dvh, 180px); }

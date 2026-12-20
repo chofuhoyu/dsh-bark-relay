@@ -1,0 +1,53 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  formatCompactTokens, formatTokensPerSecond, formatCacheHitPercent, contextOccupancy, deriveStatsDisplay,
+} from '../public/relay/assets/stats.js'
+
+test('compact tokens and decode speed follow DSH display thresholds', () => {
+  assert.equal(formatCompactTokens(517), '517')
+  assert.equal(formatCompactTokens(12_200), '12.2K')
+  assert.equal(formatCompactTokens(517_000), '517K')
+  assert.equal(formatCompactTokens(1_200_000), '1.2M')
+  assert.equal(formatCompactTokens(-1), '0')
+  assert.equal(formatTokensPerSecond(290.2), '290')
+  assert.equal(formatTokensPerSecond(9.44), '9.4')
+  assert.equal(formatTokensPerSecond(-4), '0')
+})
+
+test('cache hit never rounds a partial hit up to 100 percent', () => {
+  assert.equal(formatCacheHitPercent(0, 0), null)
+  assert.equal(formatCacheHitPercent(996, 1000), '99.6')
+  assert.equal(formatCacheHitPercent(9960, 10000), '99.6')
+  assert.equal(formatCacheHitPercent(500, 1000), '50')
+  assert.equal(formatCacheHitPercent(9999, 10000), '99.99')
+  assert.equal(formatCacheHitPercent(1000, 1000), '100')
+})
+
+test('context occupancy prefers projected tokens and clamps display percent', () => {
+  assert.equal(contextOccupancy(undefined), null)
+  assert.deepEqual(contextOccupancy({ pressureTokens: 40_000, projectedTokens: 75_520, contextWindow: 128_000 }), {
+    percent: 59, usedTokens: 75_520, contextWindow: 128_000,
+  })
+  assert.deepEqual(contextOccupancy({ pressureTokens: 10_000, contextWindow: 8_000 }), {
+    percent: 100, usedTokens: 10_000, contextWindow: 8_000,
+  })
+})
+
+test('footer groups carry activity, cumulative usage, and context message estimate', () => {
+  const display = deriveStatsDisplay({
+    session: { turns: 2, steps: 247, decodeMs: 60_000, decodeTokens: 17_400 },
+    usage: { uncachedInputTokens: 400_000, outputTokens: 5_000_000, cacheReadTokens: 99_600_000, cacheWriteTokens: 0 },
+    pressure: { pressureTokens: 40_000, projectedTokens: 75_520, contextWindow: 128_000 },
+    breakdown: { systemTokens: 8_000, toolsTokens: 4_000, messageTokens: 52_000 },
+  })
+  assert.deepEqual(display.activity.parts, ['2 轮 · 247 步', '290 tok/s'])
+  assert.deepEqual(display.usage.parts, ['105M tok', '缓存命中 99.6%'])
+  assert.deepEqual(display.context.parts, ['上下文 59%', '对话消息 ~52K'])
+  assert.match(display.usage.title, /105,000,000 tokens/)
+  assert.match(display.context.title, /~75\.5K \/ 128K/)
+  assert.deepEqual(deriveStatsDisplay({}), { activity: null, usage: null, context: null })
+  assert.deepEqual(deriveStatsDisplay({ session: { steps: 0, decodeMs: 0 }, usage: {}, pressure: {}, breakdown: null }), {
+    activity: null, usage: null, context: null,
+  })
+})

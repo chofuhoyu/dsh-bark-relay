@@ -150,6 +150,12 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
     sessionId: 'session-demo', title: '测试会话', revision: 1, running: false, streamingText: '',
     messages: [{ id: 'm1', seq: 1, role: 'assistant', blocks: [{ type: 'text', text: '你好' }] }],
     queue: [], todos: [], hasMore: false, oldestSeq: 1,
+    stats: {
+      session: { turns: 2, steps: 12, llmMs: 5000, toolMs: 2000, ttftMs: 600, ttftSteps: 2, decodeMs: 2000, decodeTokens: 500 },
+      usage: { uncachedInputTokens: 1000, outputTokens: 500, cacheReadTokens: 9000, cacheWriteTokens: 0 },
+      pressure: { pressureTokens: 30000, projectedTokens: 32000, contextWindow: 128000 },
+      breakdown: { systemTokens: 5000, toolsTokens: 3000, messageTokens: 24000 },
+    },
     pending: [{ id: 'q1', kind: 'question', questions: [{ id: 'approach', question: '选择方法', options: [{ label: 'A' }, { label: 'B' }] }] }],
   }
   const pluginCalls = []
@@ -233,6 +239,9 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   while (initial.type === 'presence' || initial.type === 'pong') initial = await browser.next()
   assert.equal(initial.type, 'view')
   assert.equal(initial.view.pending[0].id, 'q1')
+  assert.equal(initial.view.stats.session.steps, 12)
+  assert.equal(initial.view.stats.usage.cacheReadTokens, 9000)
+  assert.equal(initial.view.stats.breakdown.messageTokens, 24000)
   await waitFor(() => pluginCalls.some(call => call.method === 'session.attach'), 'session.attach')
 
   // Answer submission is scoped to the browser's link/session.

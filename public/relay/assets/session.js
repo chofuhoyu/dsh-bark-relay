@@ -3,6 +3,7 @@
  */
 
 import { computeViewportFrame } from './viewport.js';
+import { deriveStatsDisplay, contextOccupancy } from './stats.js';
 
 function readTokenFromPath() {
   const segments = location.pathname.split('/').filter(Boolean);
@@ -58,6 +59,7 @@ const state = {
   sendMode: 'queue',
   todos: [],
   todoCollapsed: true,
+  stats: null,
   forceScrollOnNextView: false,
   unseen: false,
   locked: null,
@@ -87,6 +89,8 @@ const ICONS = {
   queue: '<path d="M5 7h14M5 12h14M5 17h9"/><circle cx="19" cy="17" r="1"/>',
   checklist: '<path d="m4 7 1.6 1.6L8 6M4 12l1.6 1.6L8 11M4 17l1.6 1.6L8 16M11.5 7H20M11.5 12H20M11.5 17H20"/>',
   bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/>',
+  gauge: '<path d="M4.5 17a9 9 0 1 1 15 0"/><path d="m12 13 4-4"/><circle cx="12" cy="14" r="1.5"/>',
+  database: '<ellipse cx="12" cy="5.5" rx="7" ry="3"/><path d="M5 5.5v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6M5 11.5v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/>',
 };
 
 /* --------------------------------------------------------------------------
@@ -1277,6 +1281,53 @@ function renderComposerMode() {
   host._lastHtml = html;
 }
 
+function renderStatsFooter() {
+  const host = $('#sessionStats');
+  if (!host) return;
+  if (state.locked || !isObj(state.stats)) {
+    if (!host.hidden || host.firstElementChild) {
+      host.hidden = true;
+      host.replaceChildren();
+      host._lastHtml = '';
+    }
+    return;
+  }
+  const display = deriveStatsDisplay(state.stats);
+  const partsHtml = (parts) => parts
+    .map((part) => `<span class="stat-part">${esc(part)}</span>`)
+    .join(' <span class="stat-sep" aria-hidden="true">·</span> ');
+  const groups = [];
+  if (display.activity) {
+    groups.push(`<span class="stat-group stat-activity" title="${esc(display.activity.title)}"><span class="stat-icon" aria-hidden="true">${icon('gauge', 13)}</span><span class="stat-reading">${partsHtml(display.activity.parts)}</span></span>`);
+  }
+  if (display.usage) {
+    groups.push(`<span class="stat-group stat-usage" title="${esc(display.usage.title)}"><span class="stat-icon" aria-hidden="true">${icon('database', 12)}</span><span class="stat-reading">${partsHtml(display.usage.parts)}</span></span>`);
+  }
+  if (display.context) {
+    const occupancy = contextOccupancy(state.stats.pressure);
+    let meter = `<span class="stat-icon" aria-hidden="true">${icon('layers', 12)}</span>`;
+    if (occupancy) {
+      const circumference = 2 * Math.PI * 5.5;
+      const filled = circumference * occupancy.percent / 100;
+      meter = `<svg class="context-ring" viewBox="0 0 14 14" width="13" height="13" aria-hidden="true"><circle class="context-ring-track" cx="7" cy="7" r="5.5"/><circle class="context-ring-fill" cx="7" cy="7" r="5.5" stroke-dasharray="${filled.toFixed(2)} ${circumference.toFixed(2)}" transform="rotate(-90 7 7)"/></svg>`;
+    }
+    groups.push(`<span class="stat-group stat-context" title="${esc(display.context.title)}">${meter}<span class="stat-reading">${partsHtml(display.context.parts)}</span></span>`);
+  }
+  if (!groups.length) {
+    if (!host.hidden || host.firstElementChild) {
+      host.hidden = true;
+      host.replaceChildren();
+      host._lastHtml = '';
+    }
+    return;
+  }
+  const html = groups.join(' ');
+  host.hidden = false;
+  if (host._lastHtml === html) return;
+  host.innerHTML = html;
+  host._lastHtml = html;
+}
+
 /* --------------------------------------------------------------------------
    Composer, attachments, notices
    -------------------------------------------------------------------------- */
@@ -1469,6 +1520,7 @@ function updateConnectivityUI() {
   syncComposerControls();
   syncComposerNotice();
   renderAttachments();
+  renderStatsFooter();
 }
 
 /* --------------------------------------------------------------------------
@@ -1722,6 +1774,7 @@ function handleView(view) {
   if (typeof view.hasMore === 'boolean') state.hasMore = view.hasMore;
   state.queue = normalizeQueue(view.queue);
   state.todos = normalizeTodos(view.todos);
+  state.stats = isObj(view.stats) ? view.stats : null;
   if (!state.running) state.sendMode = 'queue';
   if (state.queueBusyId && !state.queue.some((item) => item.id === state.queueBusyId)) state.queueBusyId = '';
 

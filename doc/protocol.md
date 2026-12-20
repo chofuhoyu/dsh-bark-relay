@@ -127,6 +127,12 @@ view = {
     { id, placement: "queued"|"steering", blocks: [...] }
   ],
   todos: [{ content, status: "pending"|"in_progress"|"completed" }],
+  stats: {
+    session: { turns, steps, llmMs, toolMs, ttftMs, ttftSteps, decodeMs, decodeTokens },
+    usage: { uncachedInputTokens, outputTokens, cacheReadTokens, cacheWriteTokens },
+    pressure: { pressureTokens?, projectedTokens?, contextWindow? },
+    breakdown: { systemTokens, toolsTokens, messageTokens } | null
+  },
   pending: [
     { id, kind: "approval", toolName, reason, callId?, createdAt },
     { id, kind: "question", callId?, createdAt, questions: [{ id, question, detail?, header?, options?, multiSelect?, intent? }] }
@@ -138,6 +144,8 @@ view = {
 `role: "user"` 只用于真实用户输入。DSH 以 `user/message` 记录的上下文注入（工作区指令、运行时上下文、技能目录、时间上下文等）按其 `source.kind` 标为 `role: "context"`，只携带折叠行所需的短标签与模型可见正文，网页端默认收起，展开后才显示原文。未知来源仍降级为上下文注入，不会伪装成用户消息。
 
 `queue` 来自 DSH `inbox` 投影及实时 `agent/inbox/spliced` 事件，只暴露 `next-turn` 的待发送消息与 `next-step` 中的人类 steering 消息；`todos` 来自 `todos` 投影与 `todo/write` 事件，并在下一次 `turn/start` 时清空。视图中不包含系统提示、隐藏推理或工具参数之外的服务端内部信息。过长的工具输出在归一化时截断；历史可通过 `session.history` 分页。
+
+`stats` 是 DSH 全日志统计投影的只读副本：`sessionStats` 提供轮次、已结束步数、解码耗时与输出 Token；`tokenUsage` 提供未缓存输入、输出、缓存读取和缓存写入四个互斥桶；`contextPressure` 提供最近请求压力、下一请求预估占用与上下文容量；`contextBreakdown` 提供系统提示词、工具定义与对话消息的启发式 Token 占比。网页端据此显示轮次/步数、解码速度、累计 Token、缓存命中率、上下文占用百分比和对话消息估算；缺失或尚未产生的字段不显示。插件在开场快照读取这些投影，并通过 `session.observeProjections` / `session.projections` 的带序号更新保持实时一致。
 
 ## 会话网页
 
