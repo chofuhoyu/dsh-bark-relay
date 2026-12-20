@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { WebSocket } from 'ws'
@@ -80,6 +80,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   const initialBoot = await res.json()
   assert.equal(initialBoot.setupRequired, true)
   assert.equal(initialBoot.passkeyCount, 0)
+  assert.equal(initialBoot.version, JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version)
 
   const setupCode = app.store.getMeta('bootstrap_code')
   res = await jsonPost('/admin/api/setup/passkey/options', { code: 'WRONG-CODE' })
