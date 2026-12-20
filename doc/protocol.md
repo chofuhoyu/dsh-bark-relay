@@ -103,7 +103,7 @@
 | 方法 | 参数 |
 | --- | --- |
 | `session.view` | `sessionId`, `view`：完整最新投影 |
-| `session.streaming` | `sessionId`, `streaming: {attemptId,text} \| null` |
+| `session.streaming` | `sessionId`, `streaming: {attemptId,text,reasoning} \| null` |
 | `session.history_error` | `sessionId`, `message` |
 
 中继按 `sessionId` 与实例连接找到活动链接，把视图广播给该链接的全部页面。无浏览器时不推送。中继不持久化视图。
@@ -112,10 +112,11 @@
 
 ```text
 view = {
-  sessionId, title, revision, running, streamingText,
+  sessionId, title, revision, running, streamingText, streamingReasoningText,
   messages: [
     { id, seq, time, role: "user"|"assistant", blocks: [
       { type: "text", text },
+      { type: "reasoning", text },
       { type: "image", attachment: { attachmentId, mediaType, name?, bytes?, width?, height? } },
       { type: "file", attachment: { attachmentId, name, bytes? } }
     ] },
@@ -145,7 +146,7 @@ view = {
 
 `role: "user"` 只用于真实用户输入。DSH 以 `user/message` 记录的上下文注入（工作区指令、运行时上下文、技能目录、时间上下文等）按其 `source.kind` 标为 `role: "context"`，只携带折叠行所需的短标签与模型可见正文，网页端默认收起，展开后才显示原文。未知来源仍降级为上下文注入，不会伪装成用户消息。
 
-`queue` 来自 DSH `inbox` 投影及实时 `agent/inbox/spliced` 事件，只暴露 `next-turn` 的待发送消息与 `next-step` 中的人类 steering 消息；`todos` 来自 `todos` 投影与 `todo/write` 事件，并在下一次 `turn/start` 时清空。视图中不包含系统提示、隐藏推理或工具参数之外的服务端内部信息。过长的工具输出在归一化时截断；历史可通过 `session.history` 分页。
+`reasoning` 块保留助手的思考正文（去掉 provider 的 `<signature>` 包装），网页端以默认收起、可展开的「思考」区块呈现；流式的 `reasoning` 会随 `text` 一起推送，并在当前生成轮次中自动展开。`queue` 来自 DSH `inbox` 投影及实时 `agent/inbox/spliced` 事件，只暴露 `next-turn` 的待发送消息与 `next-step` 中的人类 steering 消息；`todos` 来自 `todos` 投影与 `todo/write` 事件，并在下一次 `turn/start` 时清空。视图中不包含系统提示或工具参数之外的服务端内部信息。过长的工具输出在归一化时截断；历史可通过 `session.history` 分页。
 
 `stats` 是 DSH 全日志统计投影的只读副本：`sessionStats` 提供轮次、已结束步数、解码耗时与输出 Token；`tokenUsage` 提供未缓存输入、输出、缓存读取和缓存写入四个互斥桶；`contextPressure` 提供最近请求压力、下一请求预估占用与上下文容量；`contextBreakdown` 提供系统提示词、工具定义与对话消息的启发式 Token 占比。网页端用单行状态条概括上下文占用、对话消息 Token、缓存命中率与解码速度；点击后弹出的详情面板先给出当前会话标题、运行状态、已加载消息数与会话 ID，再展开轮次/步数、解码明细、累计 Token 用量及上下文构成。缺失或尚未产生的字段不显示；数值直接写成紧凑形式，不加估算波浪号。插件在开场快照读取这些投影，并通过 `session.observeProjections` / `session.projections` 的带序号更新保持实时一致。
 
@@ -162,7 +163,7 @@ view = {
 - `welcome {protocol, sessionId, title, online, generation}`
 - `presence {online}`
 - `view {view}`
-- `streaming {streaming: {attemptId,text} | null}`
+- `streaming {streaming: {attemptId,text,reasoning} | null}`
 - `history {requestId, messages, hasMore, oldestSeq}`
 - `action_result {requestId, ok, result?, error?}`
 - `error {code, message}`

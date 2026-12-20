@@ -37,7 +37,10 @@ const view = {
       context: { kind: 'agent-instructions', form: 'instructions', role: 'inject', label: 'AGENTS.md', summary: null },
       blocks: [{ type: 'text', text: '<system-reminder>\nThe following workspace instructions may be relevant to your work.\n</system-reminder>' }],
     },
-    { id: 'm4', seq: 4, time: Date.now() - 50000, role: 'assistant', blocks: [{ type: 'text', text: '先核对 **键盘适配** 和上下文折叠。' }] },
+    { id: 'm4', seq: 4, time: Date.now() - 50000, role: 'assistant', blocks: [
+      { type: 'reasoning', text: '先看键盘布局，再核对上下文折叠。' },
+      { type: 'text', text: '先核对 **键盘适配** 和上下文折叠。' },
+    ] },
     { id: 't5', seq: 5, time: Date.now() - 49000, role: 'tool', callId: 'c1', name: 'bash', arguments: '{"command":"node --check session.js"}', result: 'ok', pending: false },
     { id: 'm6', seq: 6, time: Date.now() - 40000, role: 'assistant', blocks: [{ type: 'text', text: '正在更新界面与排队逻辑。' }] },
   ],
@@ -239,6 +242,24 @@ try {
   assert.equal(await evaluate(`document.querySelector('.msg-row.is-context details').open`), true)
   await screenshot('desktop-expanded.png')
   await evaluate(`document.querySelector('.msg-row.is-context details summary').click()`)
+
+  // Assistant reasoning is relayed as a collapsed disclosure with a preview.
+  const thinkClosed = await evaluate(`(() => {
+    const details = document.querySelector('[data-message-id="m4"] .think-disclosure');
+    return { exists: Boolean(details), open: details?.open,
+      summary: details?.querySelector('.think-summary')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+      bodyVisible: Boolean(details?.querySelector('.think-body')?.checkVisibility()) };
+  })()`)
+  assert.equal(thinkClosed.exists, true)
+  assert.equal(thinkClosed.open, false)
+  assert.match(thinkClosed.summary, /思考/)
+  assert.match(thinkClosed.summary, /先看键盘布局/)
+  assert.equal(thinkClosed.bodyVisible, false)
+  await evaluate(`document.querySelector('[data-message-id="m4"] .think-summary').click()`)
+  assert.equal(await evaluate(`document.querySelector('[data-message-id="m4"] .think-disclosure').open`), true)
+  assert.match(await evaluate(`document.querySelector('[data-message-id="m4"] .think-body').innerText`), /先看键盘布局，再核对上下文折叠/)
+  await screenshot('desktop-think.png')
+  await evaluate(`document.querySelector('[data-message-id="m4"] .think-summary').click()`)
 
   // TODO and queue docks render real session state and can expand.
   assert.equal(await evaluate(`document.querySelector('#todoDock').hidden`), false)
@@ -463,15 +484,28 @@ try {
   assert.equal(await evaluate(`document.querySelector('#statsLayer').hidden`), true)
 
   // Streaming chunks update one persistent bubble body instead of rebuilding the row.
-  await evaluate(`(() => { window.__streamSocket = window.__sockets[0]; window.__streamSocket.emit({ type: 'streaming', streaming: { attemptId: 'live', text: '第一段' } }); })()`)
+  await evaluate(`(() => { window.__streamSocket = window.__sockets[0]; window.__streamSocket.emit({ type: 'streaming', streaming: { attemptId: 'live', reasoning: '先想一想下一步。', text: '第一段' } }); })()`)
   await sleep(30)
-  const streamBefore = await evaluate(`(() => { window.__streamRow = document.querySelector('.msg-row.is-streaming'); return { text: document.querySelector('.streaming-body').textContent, hasRow: Boolean(window.__streamRow) }; })()`)
+  const streamBefore = await evaluate(`(() => {
+    window.__streamRow = document.querySelector('.msg-row.is-streaming');
+    window.__streamThink = document.querySelector('.think-disclosure.is-streaming');
+    return { text: document.querySelector('.streaming-body').textContent,
+      hasRow: Boolean(window.__streamRow),
+      reasoning: document.querySelector('.streaming-reasoning')?.innerText || '',
+      thinkOpen: window.__streamThink?.open === true,
+      thinkVisible: !(window.__streamThink?.hidden ?? true) };
+  })()`)
   assert.equal(streamBefore.hasRow, true)
   assert.match(streamBefore.text, /第一段/)
-  await evaluate(`window.__sockets[0].emit({ type: 'streaming', streaming: { attemptId: 'live', text: '第一段，第二段' } })`)
+  assert.match(streamBefore.reasoning, /先想一想下一步/)
+  assert.equal(streamBefore.thinkOpen, true, 'streaming reasoning did not open for the running turn')
+  assert.equal(streamBefore.thinkVisible, true)
+  await evaluate(`window.__sockets[0].emit({ type: 'streaming', streaming: { attemptId: 'live', reasoning: '先想一想下一步。再检查一下。', text: '第一段，第二段' } })`)
   await sleep(30)
   assert.equal(await evaluate(`window.__streamRow === document.querySelector('.msg-row.is-streaming')`), true)
+  assert.equal(await evaluate(`window.__streamThink === document.querySelector('.think-disclosure.is-streaming')`), true)
   assert.match(await evaluate(`document.querySelector('.streaming-body').textContent`), /第二段/)
+  assert.match(await evaluate(`document.querySelector('.streaming-reasoning').innerText`), /再检查一下/)
   await screenshot('desktop-streaming.png')
 
   // A response can be lost when iOS swaps the browser socket on foreground.

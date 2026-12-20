@@ -96,6 +96,7 @@ const ICONS = {
   bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/>',
   gauge: '<path d="M4.5 17a9 9 0 1 1 15 0"/><path d="m12 13 4-4"/><circle cx="12" cy="14" r="1.5"/>',
   database: '<ellipse cx="12" cy="5.5" rx="7" ry="3"/><path d="M5 5.5v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6M5 11.5v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/>',
+  spark: '<path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8L12 3Z"/><path d="M18.5 15l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9.9-2.1Z"/>',
 };
 
 /* --------------------------------------------------------------------------
@@ -438,6 +439,38 @@ function compactPreview(text) {
   return single.length > 96 ? `${single.slice(0, 96)}…` : single;
 }
 
+/** Hide a provider-issued signature wrapper while keeping displayable reasoning. */
+function reasoningDisplayText(value) {
+  const text = typeof value === 'string' ? value : '';
+  if (text[0] !== '<') return text;
+  if ('<signature>'.startsWith(text)) return '';
+  if (!text.startsWith('<signature>')) return text;
+  const end = text.indexOf('</signature>', '<signature>'.length);
+  if (end === -1) return '';
+  let start = end + '</signature>'.length;
+  while (start < text.length) {
+    if (text[start] === '\n') start += 1;
+    else if (text[start] === '\r' && text[start + 1] === '\n') start += 2;
+    else break;
+  }
+  return text.slice(start);
+}
+
+function renderReasoningBlock(rawText) {
+  const text = reasoningDisplayText(String(rawText ?? ''));
+  if (text.trim() === '') return '';
+  const preview = compactPreview(text).replace(/\*\*/g, '');
+  return `<details class="think-disclosure">
+    <summary class="think-summary">
+      <span class="think-icon" aria-hidden="true">${icon('spark', 13)}</span>
+      <span class="think-label">思考</span>
+      <span class="think-preview">${esc(preview)}</span>
+      <span class="think-chevron" aria-hidden="true">${icon('arrowDown', 13)}</span>
+    </summary>
+    <div class="think-body"><div class="md">${renderMarkdown(text)}</div></div>
+  </details>`;
+}
+
 function renderImageBlock(block) {
   const att = isObj(block.attachment) ? block.attachment : block;
   const remoteSrc = attachmentSrc(att, 'image');
@@ -492,6 +525,10 @@ function renderMessageBlocks(message) {
       flushImages(); flushFiles();
       const text = String(block.text ?? '');
       if (text !== '') html += `<div class="md">${renderMarkdown(text)}</div>`;
+    } else if (block.type === 'reasoning') {
+      flushImages(); flushFiles();
+      const rendered = renderReasoningBlock(block.text);
+      if (rendered) html += rendered;
     } else if (block.type === 'image') {
       flushFiles();
       const rendered = renderImageBlock(block);
@@ -846,11 +883,15 @@ function renderStreaming() {
     if (host.firstElementChild) host.replaceChildren();
     delete host.dataset.streamDay;
     host._streamingText = undefined;
+    host._streamingReasoning = undefined;
+    host._streamingAttemptId = undefined;
+    host._reasoningAutoOpened = false;
     renderEmptyAndSkeleton();
     updateScrollButton();
     return;
   }
   const text = typeof state.streaming.text === 'string' ? state.streaming.text : '';
+  const reasoning = typeof state.streaming.reasoning === 'string' ? state.streaming.reasoning : '';
   const messages = getThreadMessages();
   const last = messages[messages.length - 1];
   const today = Date.now();
@@ -862,11 +903,58 @@ function renderStreaming() {
       <span class="msg-avatar" aria-hidden="true">DSH</span>
       <div class="msg-main">
         <div class="msg-meta"><span class="msg-author">DSH</span><span class="msg-time">正在生成</span></div>
-        <div class="bubble bubble-assistant"><div class="streaming-body"></div></div>
+        <div class="bubble bubble-assistant">
+          <details class="think-disclosure is-streaming" hidden>
+            <summary class="think-summary">
+              <span class="think-icon" aria-hidden="true">${icon('spark', 13)}</span>
+              <span class="think-label">思考中</span>
+              <span class="think-preview"></span>
+              <span class="think-chevron" aria-hidden="true">${icon('arrowDown', 13)}</span>
+            </summary>
+            <div class="think-body"><div class="md streaming-reasoning"></div></div>
+          </details>
+          <div class="streaming-body"></div>
+        </div>
       </div>
     </div>`;
     host.dataset.streamDay = streamDay;
     host._streamingText = undefined;
+    host._streamingReasoning = undefined;
+    host._streamingAttemptId = undefined;
+    host._reasoningAutoOpened = false;
+  }
+  const attemptId = state.streaming.attemptId === undefined || state.streaming.attemptId === null
+    ? ''
+    : String(state.streaming.attemptId);
+  if (host._streamingAttemptId !== attemptId) {
+    host._streamingAttemptId = attemptId;
+    host._streamingText = undefined;
+    host._streamingReasoning = undefined;
+    host._reasoningAutoOpened = false;
+    const box = host.querySelector('.think-disclosure');
+    if (box) { box.open = false; box.hidden = true; }
+  }
+  if (host._streamingReasoning !== reasoning) {
+    host._streamingReasoning = reasoning;
+    const display = reasoningDisplayText(reasoning);
+    const box = host.querySelector('.think-disclosure');
+    if (box) {
+      const body = host.querySelector('.streaming-reasoning');
+      const preview = host.querySelector('.think-preview');
+      if (display.trim() !== '') {
+        box.hidden = false;
+        if (body) body.innerHTML = renderMarkdown(display);
+        if (preview) preview.textContent = compactPreview(display).replace(/\*\*/g, '');
+        if (!host._reasoningAutoOpened) {
+          host._reasoningAutoOpened = true;
+          box.open = true;
+        }
+      } else {
+        box.hidden = true;
+        if (body) body.innerHTML = '';
+        if (preview) preview.textContent = '';
+      }
+    }
   }
   if (host._streamingText !== text) {
     host._streamingText = text;
@@ -1970,10 +2058,11 @@ function handleStreaming(streaming) {
   const scroller = $('#threadScroll');
   const stick = scroller ? (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 140) : true;
   const prevTop = scroller ? scroller.scrollTop : 0;
-  if (isObj(streaming) && typeof streaming.text === 'string' && state.online !== false) {
+  if (isObj(streaming) && (typeof streaming.text === 'string' || typeof streaming.reasoning === 'string') && state.online !== false) {
     state.streaming = {
       attemptId: streaming.attemptId !== undefined && streaming.attemptId !== null ? String(streaming.attemptId) : (state.streaming?.attemptId || ''),
-      text: streaming.text,
+      text: typeof streaming.text === 'string' ? streaming.text : '',
+      reasoning: typeof streaming.reasoning === 'string' ? streaming.reasoning : '',
     };
   } else {
     state.streaming = null;
@@ -2023,9 +2112,10 @@ function handleView(view) {
   if (state.queueBusyId && !state.queue.some((item) => item.id === state.queueBusyId)) state.queueBusyId = '';
 
   const viewStreaming = typeof view.streamingText === 'string' ? view.streamingText : '';
+  const viewStreamingReasoning = typeof view.streamingReasoningText === 'string' ? view.streamingReasoningText : '';
   if (state.running === false || newAssistant) state.streaming = null;
-  else if (viewStreaming !== '') {
-    state.streaming = { attemptId: state.streaming?.attemptId || 'view', text: viewStreaming };
+  else if (viewStreaming !== '' || viewStreamingReasoning !== '') {
+    state.streaming = { attemptId: state.streaming?.attemptId || 'view', text: viewStreaming, reasoning: viewStreamingReasoning };
   }
 
   if (state.historyCursor === null || state.historyCursor === undefined) {
