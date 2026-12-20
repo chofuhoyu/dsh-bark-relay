@@ -42,7 +42,20 @@ const view = {
       { type: 'text', text: '先核对 **键盘适配** 和上下文折叠。' },
     ] },
     { id: 't5', seq: 5, time: Date.now() - 49000, role: 'tool', callId: 'c1', name: 'bash', arguments: '{"command":"node --check session.js"}', result: 'ok', pending: false },
-    { id: 'm6', seq: 6, time: Date.now() - 40000, role: 'assistant', blocks: [{ type: 'text', text: '正在更新界面与排队逻辑。' }] },
+    { id: 'm6', seq: 6, time: Date.now() - 40000, role: 'assistant', blocks: [{ type: 'text', text: [
+      '正在更新界面与排队逻辑。',
+      '',
+      '**粗体含 `code`** 与 *斜体*。',
+      '',
+      '| 列 | 说明 | 状态 |',
+      '| :--- | :---: | ---: |',
+      '| 粗体 | **仍然可读** | 完成 |',
+      '| 代码 | `a\\|b` | 待办 |',
+      '',
+      '| 很长的第一列内容 | 很长的第二列内容 | 很长的第三列内容 | 很长的第四列内容 |',
+      '| --- | --- | --- | --- |',
+      '| 表格需要横向滚动才看得完 | 表格需要横向滚动才看得完 | 表格需要横向滚动才看得完 | 表格需要横向滚动才看得完 |',
+    ].join('\n') }] },
   ],
   queue: [
     { id: 'inbox-1', placement: 'queued', blocks: [{ type: 'text', text: '等这一步结束后继续检查桌面布局。' }] },
@@ -265,6 +278,42 @@ try {
   assert.match(compactTurn.visibleText, /请帮我修复手机端的问题/)
   assert.match(compactTurn.visibleText, /正在更新界面与排队逻辑/)
   assert.doesNotMatch(compactTurn.visibleText, /先核对|node --check|Current working directory/)
+
+  // Assistant markdown keeps emphasis that wraps inline code, and GFM tables
+  // use a scrollable wrapper instead of leaking their pipe text.
+  const markdownView = await evaluate(`(() => {
+    const bubble = [...document.querySelectorAll('#messageList .msg-row.is-assistant .bubble')]
+      .find((el) => el.textContent.includes('正在更新界面与排队逻辑'));
+    if (!bubble) return null;
+    const strong = [...bubble.querySelectorAll('.md strong')].find((el) => el.textContent.includes('粗体含'));
+    const wraps = bubble.querySelectorAll('.md .md-table-wrap');
+    const first = wraps[0];
+    return {
+      strongText: strong?.textContent ?? '',
+      strongCode: strong?.querySelector('code')?.textContent ?? '',
+      rawBold: bubble.innerText.includes('**'),
+      tableCount: wraps.length,
+      headers: [...first.querySelectorAll('th')].map((th) => th.textContent),
+      aligns: [...first.querySelectorAll('th')].map((th) => th.getAttribute('align')),
+      cells: [...first.querySelectorAll('td')].map((td) => td.innerHTML),
+      role: first.getAttribute('role'), tabIndex: first.tabIndex,
+      overflowX: getComputedStyle(first).overflowX,
+    };
+  })()`)
+  assert.ok(markdownView, 'markdown fixture bubble missing')
+  assert.equal(markdownView.strongText, '粗体含 code')
+  assert.equal(markdownView.strongCode, 'code')
+  assert.equal(markdownView.rawBold, false)
+  assert.equal(markdownView.tableCount, 2)
+  assert.deepEqual(markdownView.headers, ['列', '说明', '状态'])
+  assert.deepEqual(markdownView.aligns, ['left', 'center', 'right'])
+  assert.equal(markdownView.cells[0], '粗体')
+  assert.match(markdownView.cells[1], /<strong>仍然可读<\/strong>/)
+  assert.equal(markdownView.cells[2], '完成')
+  assert.match(markdownView.cells[4], /<code>a\|b<\/code>/)
+  assert.equal(markdownView.role, 'region')
+  assert.equal(markdownView.tabIndex, 0)
+  assert.equal(markdownView.overflowX, 'auto')
 
   await screenshot('desktop-compact-closed.png')
   await evaluate(`document.querySelector('#messageList .process-card > summary').click()`)
@@ -1382,6 +1431,25 @@ try {
   assert.ok(mobile.composerBottom <= 500.5)
   assert.ok(mobile.composerTop >= 200, 'composer was pushed above the visible app')
   assert.ok(mobile.scrollWidth <= mobile.innerWidth)
+  const mobileTable = await evaluate(`(() => {
+    const bubble = [...document.querySelectorAll('#messageList .msg-row.is-assistant .bubble')]
+      .find((el) => el.textContent.includes('正在更新界面与排队逻辑'));
+    const wraps = bubble ? [...bubble.querySelectorAll('.md-table-wrap')] : [];
+    const wide = wraps.at(-1);
+    return {
+      count: wraps.length,
+      viewport: innerWidth,
+      pageWidth: document.documentElement.scrollWidth,
+      wrapperWidth: wide?.clientWidth ?? 0,
+      contentWidth: wide?.scrollWidth ?? 0,
+      firstWidth: wraps[0]?.clientWidth ?? 0,
+    };
+  })()`)
+  assert.equal(mobileTable.count, 2)
+  assert.ok(mobileTable.firstWidth <= mobileTable.viewport)
+  assert.ok(mobileTable.wrapperWidth <= mobileTable.viewport)
+  assert.ok(mobileTable.contentWidth > mobileTable.wrapperWidth, 'wide table should scroll inside its wrapper on a phone')
+  assert.ok(mobileTable.pageWidth <= mobileTable.viewport, 'table must not widen the phone page')
   // There is real conversation space above the bottom dock when the keyboard is open.
   assert.ok(mobile.dockTop - mobile.top >= 90, `dock consumed too much of the keyboard-open viewport: ${mobile.dockTop - mobile.top}`)
   await screenshot('mobile-keyboard.png')
