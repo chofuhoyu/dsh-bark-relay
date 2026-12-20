@@ -2230,6 +2230,7 @@ function failOptimisticSend(requestId, message) {
   if (echo) {
     discardOptimisticEcho(echo);
     restoreDraftFromEcho(echo);
+    renderMessagesDom();
   } else {
     syncComposerControls();
     syncComposerNotice();
@@ -2319,6 +2320,15 @@ function handleActionResult(message) {
     } else {
       const reason = localizeError(message.error, '请稍后重试。');
       failOptimisticSend(request.requestId, `消息发送失败：${reason}`);
+      // A server rejection leaves the draft in the composer; make its
+      // attachments re-upload so a later retry cannot reuse a staged upload
+      // that expired or was already consumed.
+      for (const att of state.attachments) {
+        if (att.status === 'ready') { att.status = 'pending'; att.progress = 0; att.uploadId = null; }
+      }
+      renderAttachments();
+      syncComposerControls();
+      syncComposerNotice();
       showToast('消息发送失败，草稿与附件已保留。', 'error');
     }
     return;

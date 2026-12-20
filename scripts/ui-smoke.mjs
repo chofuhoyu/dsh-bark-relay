@@ -82,6 +82,12 @@ const fakeSocket = `(() => {
         window.__dropSendResult = false;
         return;
       }
+      if (message.type === 'send' && window.__failSendOnce) {
+        window.__failSendOnce = false;
+        window.setTimeout(() => this.emit({ type: 'action_result', requestId: message.requestId, ok: false,
+          error: { code: 'invalid_attachment', message: '附件已失效' } }), 8);
+        return;
+      }
       if (message.type === 'send' || message.type === 'queue.steer') {
         window.setTimeout(() => this.emit({ type: 'action_result', requestId: message.requestId, ok: true, result: { accepted: true } }), 8);
       }
@@ -551,6 +557,38 @@ try {
   assert.match(imageSwap.src, /^blob:/, 'the local image preview was replaced before the server image was ready')
   assert.match(imageSwap.remote, /att-local-preview/)
   assert.match(imageSwap.buttonSrc, /att-local-preview/)
+
+  // A rejected send removes the optimistic row and restores the draft with
+  // attachments marked for re-upload rather than reusing a stale upload.
+  await evaluate(`(() => {
+    window.__failSendOnce = true;
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['x'], 'retry.png', { type: 'image/png' }));
+    const input = document.querySelector('#imageInput');
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`)
+  await sleep(80)
+  await evaluate(`(() => { const input = document.querySelector('#messageInput'); input.value = '发送失败也要保留草稿'; input.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#composerForm').requestSubmit(); })()`)
+  assert.match(await evaluate(`[...document.querySelectorAll('.msg-row.is-local')].at(-1)?.textContent || ''`), /发送失败也要保留草稿/)
+  await sleep(50)
+  const failedSend = await evaluate(`(() => ({
+    input: document.querySelector('#messageInput').value,
+    inputDisabled: document.querySelector('#messageInput').disabled,
+    chip: document.querySelector('.attachment-chip')?.className || '',
+    chipText: document.querySelector('.attachment-chip')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+    notice: document.querySelector('#composerNotice').textContent.replace(/\\s+/g, ' ').trim(),
+    localText: [...document.querySelectorAll('.msg-row.is-local')].map(row => row.textContent).join(' '),
+  }))()`)
+  assert.equal(failedSend.input, '发送失败也要保留草稿')
+  assert.equal(failedSend.inputDisabled, false)
+  assert.match(failedSend.chip, /is-pending/)
+  assert.match(failedSend.chipText, /retry\.png.*待上传/)
+  assert.match(failedSend.notice, /消息发送失败/)
+  assert.doesNotMatch(failedSend.localText, /发送失败也要保留草稿/)
+  await evaluate(`document.querySelector('.attachment-chip .chip-remove')?.click()`)
+  await evaluate(`(() => { const input = document.querySelector('#messageInput'); input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); })()`)
+  await sleep(20)
 
   // Desktop Enter sends; a touch-primary device lets Enter insert a newline
   // and only the explicit Send path may dispatch a send request.
