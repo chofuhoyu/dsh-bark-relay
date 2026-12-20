@@ -190,15 +190,17 @@ view = {
 
 ## 会话网页
 
-页面地址：`GET /relay/<token>`。令牌不存在、已停用或所属实例撤销时返回失效页面/`410 Gone`。
+页面地址：`GET /relay/<token>`。访问前必须拥有统一账号 `chofu` 的登录 Cookie（`dsh_relay_session`）：页面未登录会 302 到 `/?next=<原路径>`，`/relay/<token>/*` 的 API 返回 `401 unauthorized`，WebSocket 握手同样需要该 Cookie 并返回 `401`。登录后回到原链接。令牌不存在、已停用或所属实例撤销时返回失效页面/`410 Gone`。
+
+登录状态与 `/admin/` 共用同一个账号与会话 Cookie，不需要每次打开会话重新登录。Cookie 为 `HttpOnly; Secure; SameSite=Lax; Path=/`，闲置 30 天失效、绝对有效期 90 天，活动会续期。页面头部的「会话」聚合面板复用管理 API 获取实例、工作区与会话，并可新建空白会话、退出登录或进入管理后台；它不新增浏览器 WebSocket 消息。
 
 ### 浏览器 WebSocket
 
-连接：`wss://<host>/relay/<token>/ws`。支持多条连接，同一链接的所有页面接收到相同广播。浏览器无需 Cookie 或登录。
+连接：`wss://<host>/relay/<token>/ws`。支持多条连接，同一链接的所有页面接收到相同广播。握手必须携带统一账号的 `dsh_relay_session` Cookie，未登录返回 401。
 
 服务器消息：
 
-- `welcome {protocol, sessionId, title, online, generation, displayMode}`
+- `welcome {protocol, sessionId, title, online, generation, displayMode, instanceId, instanceLabel}`
 - `settings {settings: {displayMode: "compact"|"standard"|"detailed"|"verbose"}}`
 - `presence {online}`
 - `view {view}`
@@ -249,16 +251,18 @@ view = {
 
 ## 管理 API
 
-所有管理 API 位于 `/admin/api/`。除 `bootstrap-state` 与管理员通行密钥注册/登录的 options/verify 接口外，都需要 Cookie `dsh_relay_admin`；除只读 GET 外，还必须带 `x-csrf-token` 并校验 `Origin`。
+所有管理 API 位于 `/admin/api/`。除 `bootstrap-state` 与通行密钥注册/登录的 options/verify 接口外，都需要统一账号 `chofu` 的登录 Cookie `dsh_relay_session`；除只读 GET 外，还必须带 `x-csrf-token` 并校验 `Origin`。会话页面的聚合面板通过同一 Cookie 调用这些接口来列出实例/工作区/会话、打开或新建会话，以及进入管理后台操作。
 
 管理员认证只使用 WebAuthn 通行密钥。中继保存 credential ID、COSE 公钥、签名计数器、transports、设备类型与显示名称，从不接收私钥。每次 options 调用生成短时（5 分钟）且只能使用一次的 `flowId` 与挑战，验证响应后立即销毁。
 
 注册/登录的 expected origin 与 RP ID 由请求的 `Origin` 推导（`checkOrigin` 只接受与当前 Host 或公开地址一致的同源页面）；无 `Origin` 时回退到 `public_url`，因此本地通过 `http://localhost` 首次设置时也无需先修改公开地址。
 
-- 状态：`GET /admin/api/bootstrap-state` → `{setupRequired, authenticated, passkeyCount, publicUrl, version}`
-- 首次登记通行密钥：`POST /admin/api/setup/passkey/options {code}` → `{flowId, options}`；浏览器 `navigator.credentials.create(options.publicKey)`；`POST /admin/api/setup/passkey/verify {flowId, response}` → 建立管理员会话并 `Set-Cookie`
-- 通行密钥登录：`POST /admin/api/login/passkey/options {}` → `{flowId, options}`；`POST /admin/api/login/passkey/verify {flowId, response}` → 建立管理员会话
-- 当前状态：`GET /admin/api/me` → `{authenticated, csrf, passkeyCount}`、`GET /admin/api/overview`
+系统只配置一个账号 `chofu`，角色为 `admin`。用户名在登录时提交并校验；管理后台和会话页面共用这一个账号、同一张 Cookie 与同一套会话记录。登录 Cookie 设置 `HttpOnly; Secure; SameSite=Lax; Path=/`，闲置 30 天失效、绝对有效期 90 天，页面访问与 API 调用会顺延闲置时间。
+
+- 状态：`GET /admin/api/bootstrap-state` → `{setupRequired, authenticated, passkeyCount, username, publicUrl, version}`
+- 首次登记通行密钥：`POST /admin/api/setup/passkey/options {code}` → `{flowId, options}`；浏览器 `navigator.credentials.create(options.publicKey)`；`POST /admin/api/setup/passkey/verify {flowId, response}` → 创建 `chofu` 账号、建立登录会话并 `Set-Cookie`
+- 通行密钥登录：`POST /admin/api/login/passkey/options {username:"chofu"}` → `{flowId, options}`（用户名不存在返回 401）；`POST /admin/api/login/passkey/verify {flowId, response}` → 建立登录会话并 `Set-Cookie`
+- 当前状态：`GET /admin/api/me` → `{authenticated, csrf, passkeyCount, username, role}`、`GET /admin/api/overview`
 - 通行密钥管理：`GET /admin/api/passkeys`、`POST /admin/api/passkeys/options`、`POST /admin/api/passkeys {flowId,response,name?}`、`POST /admin/api/passkeys/rename {id,name}`、`POST /admin/api/passkeys/delete {id}`（至少保留一个登录通行密钥）
 - 远程会话：`GET /admin/api/remote/catalog?instanceId=…` → `{instanceId,label,workspaces,otherSessions}`；`POST /admin/api/remote/open {instanceId,sessionId,title?}` → `{url,token,…}`；`POST /admin/api/remote/create {instanceId,workspaceId}` → `{sessionId,url,token,…}`。实例离线时返回 `503 offline`。
 - 会话存储：`GET /admin/api/storage` → `{total, database, instances:[{id,label,status,online,sessionCount,messageCount,bytes,lastUpdatedAt,sessions:[…]}]}`；`POST /admin/api/storage/clear {instanceId?, sessionId?, all?}` → `{ok,removed,bytes}`
