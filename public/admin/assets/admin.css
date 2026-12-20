@@ -1150,9 +1150,10 @@ select.input {
 .confirm-warning svg { flex: 0 0 auto; margin-top: 1px; }
 
 .modal-secret-hero { display: flex; align-items: center; gap: 11px; margin-bottom: 15px; }
-.modal-secret-icon { display: inline-flex; align-items: center; justify-content: center; width: 42px; height: 42px; border-radius: 13px; background: var(--forest); color: var(--lime); }
+.modal-secret-icon { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; width: 42px; height: 42px; border-radius: 13px; background: var(--forest); color: var(--lime); line-height: 0; }
+.modal-secret-icon svg { display: block; margin: auto; }
 .modal-secret-hero strong { display: block; color: var(--ink); font-size: 13px; font-weight: 650; }
-.modal-secret-hero span { display: block; margin-top: 1px; color: var(--muted); font-size: 11px; }
+.modal-secret-hero > div > span { display: block; margin-top: 1px; color: var(--muted); font-size: 11px; }
 .secret-display { display: flex; align-items: stretch; gap: 8px; padding: 7px; border-radius: 14px; background: #142a23; border: 1px solid #29433a; }
 .secret-code { flex: 1; min-width: 0; padding: 8px 10px; color: #e2efcf; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.65; word-break: break-all; user-select: all; align-self: center; }
 .secret-copy { flex: 0 0 auto; align-self: center; height: 35px; padding: 0 11px; border-radius: 9px; border: 1px solid rgba(234, 242, 218, 0.22); background: rgba(234, 242, 218, 0.08); color: #e8f1db; font-size: 11.5px; font-weight: 650; display: inline-flex; align-items: center; gap: 5px; }
