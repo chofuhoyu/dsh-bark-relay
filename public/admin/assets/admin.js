@@ -1,0 +1,3353 @@
+/* DSH Relay — Admin Console
+ * Pure ES module. No external dependencies. All API data is treated as untrusted.
+ */
+
+const VIEW_META = {
+  overview: { title: '概览', kicker: 'OVERVIEW', desc: '' },
+  instances: { title: 'DSH 实例', kicker: 'INSTANCES', desc: '查看每个接入中继的 DSH 实例、插件版本与实时连接状态。重命名仅影响控制台显示。' },
+  keys: { title: '连接密钥', kicker: 'ENROLLMENT KEYS', desc: '生成一次性连接密钥，让新的 DSH 实例安全接入中继。密钥明文只在创建时显示一次。' },
+  links: { title: '会话链接', kicker: 'SESSION LINKS', desc: '管理发送到 Bark 通知中的会话入口。令牌等同访问凭证，默认脱敏显示；可随时重置或停用。' },
+  audit: { title: '审计日志', kicker: 'AUDIT TRAIL', desc: '追踪管理员操作、实例接入与链接变更。事件详情以 JSON 记录，便于核对与排查。' },
+  settings: { title: '设置', kicker: 'SETTINGS', desc: '管理中继公开地址、临时上传时限，以及管理员密码、二次验证与登录会话。' },
+};
+
+const AUDIT_META = {
+  'admin.created': { label: '完成控制台初始化', category: 'auth' },
+  'admin.logged_in': { label: '管理员登录成功', category: 'auth' },
+  'admin.logged_out': { label: '管理员退出登录', category: 'auth' },
+  'admin.login_failed': { label: '管理员登录失败', category: 'auth', danger: true },
+  'admin.setup_failed': { label: '初始化码验证失败', category: 'auth', danger: true },
+  'admin.password_changed': { label: '管理员修改密码', category: 'auth' },
+  'admin.session_revoked': { label: '撤销管理员会话', category: 'auth', danger: true },
+  'admin.totp_enabled': { label: '启用二次验证', category: 'auth' },
+  'admin.totp_disabled': { label: '关闭二次验证', category: 'auth', danger: true },
+  'enrollment_key.created': { label: '生成连接密钥', category: 'key' },
+  'enrollment_key.revoked': { label: '撤销连接密钥', category: 'key', danger: true },
+  'instance.enrolled': { label: 'DSH 实例完成接入', category: 'instance' },
+  'instance.enroll_failed': { label: 'DSH 实例接入失败', category: 'instance', danger: true },
+  'instance.auth_failed': { label: 'DSH 实例认证失败', category: 'instance', danger: true },
+  'instance.connected': { label: 'DSH 实例已连接', category: 'instance' },
+  'instance.disconnected': { label: 'DSH 实例已断开', category: 'instance' },
+  'instance.renamed': { label: '重命名 DSH 实例', category: 'instance' },
+  'instance.revoked': { label: '撤销 DSH 实例', category: 'instance', danger: true },
+  'instance.restored': { label: '恢复 DSH 实例', category: 'instance' },
+  'link.created': { label: '创建会话链接', category: 'link' },
+  'link.rotated': { label: '重置会话链接', category: 'link' },
+  'link.disabled': { label: '停用会话链接', category: 'link', danger: true },
+  'link.disabled_for_instance': { label: '随实例撤销停用链接', category: 'link', danger: true },
+  'session_page.opened': { label: '打开会话页面', category: 'link' },
+  'settings.updated': { label: '更新系统设置', category: 'system' },
+};
+
+const ICONS = {
+  arrowRight: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  arrowUpRight: '<path d="M7 17 17 7M8 7h9v9"/>',
+  refresh: '<path d="M20 11a8 8 0 0 0-14.8-4M4 4v4h4M4 13a8 8 0 0 0 14.8 4M20 20v-4h-4"/>',
+  logout: '<path d="M10 5H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l7.5-7.5M15.5 7.5l2.5 2.5M18 5l2 2"/>',
+  link: '<path d="M10 13.5a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1.5 1.5"/><path d="M14 10.5a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1.5-1.5"/>',
+  copy: '<rect x="8" y="8" width="11" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2"/>',
+  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  checkCircle: '<circle cx="12" cy="12" r="9"/><path d="m8.2 12.3 2.6 2.6 5-5.3"/>',
+  eye: '<path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.7"/>',
+  eyeOff: '<path d="m3 3 18 18M10.6 6.2c.5-.1.9-.2 1.4-.2 6 0 9.5 6 9.5 6a17 17 0 0 1-2.6 3.4M6.3 7.5A17 17 0 0 0 2.5 12s3.5 6 9.5 6c1.3 0 2.5-.3 3.6-.7M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+  external: '<path d="M14 5h5v5M19 5l-8 8M10 6H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/>',
+  shield: '<path d="M12 3 5 6v5c0 4.4 2.9 8 7 10 4.1-2 7-5.6 7-10V6l-7-3Z"/><path d="m9 12 2.2 2.2L15.2 10"/>',
+  lock: '<rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
+  alert: '<path d="M12 3 2.8 19h18.4L12 3Z"/><path d="M12 9v4.5M12 16.5h.01"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+  x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  chevronDown: '<path d="m6 9 6 6 6-6"/>',
+  chevronRight: '<path d="m9 6 6 6-6 6"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',
+  trash: '<path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v5M14 11v5"/>',
+  server: '<rect x="4" y="4" width="16" height="6" rx="2"/><rect x="4" y="14" width="16" height="6" rx="2"/><path d="M8 7h.01M8 17h.01M12 7h4M12 17h4"/>',
+  activity: '<path d="M3 12h4l2.5-7 5 14 2.5-7h4"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/>',
+  monitor: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+  upload: '<path d="M12 16V4M7 9l5-5 5 5M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
+  download: '<path d="M12 4v12M7 11l5 5 5-5M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/>',
+  fileText: '<path d="M6 3h8l4 4v14H6V3Z"/><path d="M14 3v4h4M9 12h6M9 16h6"/>',
+  settings: '<path d="M4 7h8M16 7h4M4 17h4M12 17h8"/><circle cx="14" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/>',
+  rotate: '<path d="M20 11a8 8 0 0 0-14.8-4M4 4v4h4M4 13a8 8 0 0 0 14.8 4M20 20v-4h-4"/>',
+  ban: '<circle cx="12" cy="12" r="9"/><path d="m5.5 5.5 13 13"/>',
+  shieldCheck: '<path d="M12 3 5 6v5c0 4.4 2.9 8 7 10 4.1-2 7-5.6 7-10V6l-7-3Z"/><path d="m9 12 2.2 2.2L15.2 10"/>',
+  wifiOff: '<path d="m3 3 18 18M8.5 14.5a5 5 0 0 1 7 0M5 11a10 10 0 0 1 3-2M14.5 8.9A10 10 0 0 1 19 11M12 19h.01"/>',
+  pause: '<path d="M8 5v14M16 5v14"/>',
+  play: '<path d="m7 4 13 8-13 8V4Z"/>',
+  lockOpen: '<rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 7.4-2"/>',
+};
+
+const state = {
+  boot: null,
+  authenticated: false,
+  csrf: '',
+  totpEnabled: false,
+  currentView: 'overview',
+  navSeq: 0,
+  viewLoading: false,
+  viewError: null,
+  overview: null,
+  recentAudit: [],
+  auditTotal: 0,
+  instances: null,
+  keys: null,
+  links: null,
+  settingsData: null,
+  audit: { events: [], total: 0, query: '', type: '', loading: false, error: null, expanded: new Set(), loaded: false },
+  filters: { linksQuery: '', linksFilter: 'all', linksInstance: null, keysQuery: '', keysFilter: 'all' },
+  revealedTokens: new Set(),
+  lastUpdated: null,
+  lastLiveFp: '',
+  live: { ws: null, status: 'connecting', retry: 0, reconnectTimer: null, pingTimer: null },
+  modal: null,
+  expiring: false,
+  refreshing: false,
+};
+
+const SESSION_NOTICE_KEY = 'dsh-relay-admin-notice';
+let auditFetchSeq = 0;
+let auditDebounce = null;
+let auditLiveDebounce = null;
+
+/* --------------------------------------------------------------------------
+   Basic helpers
+   -------------------------------------------------------------------------- */
+
+const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => ESC_MAP[ch]);
+}
+function icon(name, size = 18, className = '') {
+  const body = ICONS[name] || ICONS.info;
+  return `<svg${className ? ` class="${className}"` : ''} viewBox="0 0 24 24" width="${Number(size) || 18}" height="${Number(size) || 18}" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+}
+function $(selector, root = document) { return root.querySelector(selector); }
+function $all(selector, root = document) { return [...root.querySelectorAll(selector)]; }
+function isObj(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
+function asArray(value) { return Array.isArray(value) ? value : []; }
+function num(value, fallback = 0) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+function clamp(n, min, max) { return Math.min(max, Math.max(min, n)); }
+
+function fmtBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return '—';
+  if (n < 1024) return `${n} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let value = n / 1024;
+  let i = 0;
+  while (value >= 1024 && i < units.length - 1) { value /= 1024; i += 1; }
+  return `${value >= 100 ? value.toFixed(0) : value >= 10 ? value.toFixed(1) : value.toFixed(2)} ${units[i]}`;
+}
+
+function fmtDuration(totalSeconds) {
+  const s = Math.max(0, Math.floor(num(totalSeconds)));
+  const days = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const clock = [h, m, sec].map((v) => String(v).padStart(2, '0')).join(':');
+  return days > 0 ? `${days} 天 ${clock}` : clock;
+}
+
+function fmtCpu(ms) {
+  const n = num(ms);
+  if (n < 1000) return `${n} ms`;
+  return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)} s`;
+}
+
+const dtfFull = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+const dtfShort = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+const dtfClock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+function validDate(ms) { return Number.isFinite(Number(ms)) && Number(ms) > 0; }
+function fmtFull(ms) { return validDate(ms) ? dtfFull.format(new Date(Number(ms))) : '—'; }
+function fmtShort(ms) {
+  if (!validDate(ms)) return '—';
+  const d = new Date(Number(ms));
+  if (d.getFullYear() !== new Date().getFullYear()) return dtfFull.format(d).replace(/:\d{2}$/, '');
+  return dtfShort.format(d);
+}
+function fmtClock(ms) { return validDate(ms) ? dtfClock.format(new Date(Number(ms))) : '—'; }
+function fmtDateTime(ms) { return validDate(ms) ? dtfFull.format(new Date(Number(ms))).replace(/\//g, '-') : '—'; }
+
+function relTime(ms) {
+  if (!validDate(ms)) return '—';
+  const target = Number(ms);
+  const diff = target - Date.now();
+  const abs = Math.abs(diff);
+  const suffix = diff >= 0 ? '后' : '前';
+  if (abs < 45_000) return diff >= 0 ? '即将' : '刚刚';
+  if (abs < 3_600_000) return `${Math.max(1, Math.round(abs / 60_000))} 分钟${suffix}`;
+  if (abs < 86_400_000) return `${Math.max(1, Math.round(abs / 3_600_000))} 小时${suffix}`;
+  if (abs < 30 * 86_400_000) return `${Math.max(1, Math.round(abs / 86_400_000))} 天${suffix}`;
+  return fmtShort(target);
+}
+
+function relTag(ms, fallback = '—') {
+  if (!validDate(ms)) return `<span class="muted">${esc(fallback)}</span>`;
+  return `<span data-reltime="${Number(ms)}" title="${esc(fmtFull(ms))}">${esc(relTime(ms))}</span>`;
+}
+function relTextTag(ms, fallback = '—') {
+  if (!validDate(ms)) return `<span class="muted">${esc(fallback)}</span>`;
+  return `<span data-reltime="${Number(ms)}" title="${esc(fmtFull(ms))}">${esc(relTime(ms))}</span>`;
+}
+
+function updateRelativeTimes() {
+  $all('[data-reltime]').forEach((el) => {
+    const ms = Number(el.dataset.reltime);
+    if (Number.isFinite(ms)) el.textContent = relTime(ms);
+  });
+}
+
+function shortId(value, length = 8) {
+  const s = String(value ?? '');
+  if (!s) return '—';
+  return s.length > length ? `${s.slice(0, length)}…` : s;
+}
+
+function maskToken(token) {
+  const s = String(token ?? '');
+  if (!s) return '—';
+  if (s.length <= 10) return `${s.slice(0, 2)}••••${s.slice(-2)}`;
+  return `${s.slice(0, 4)}••••••••••${s.slice(-4)}`;
+}
+
+function labelOfInstance(inst) {
+  const label = String(inst?.label ?? '').trim();
+  return label || '未命名实例';
+}
+
+function linkUrl(link) {
+  if (link && typeof link.url === 'string' && link.url) return link.url;
+  const base = String(state.overview?.publicUrl || state.boot?.publicUrl || location.origin).replace(/\/+$/, '');
+  return `${base}/relay/${encodeURIComponent(String(link?.token ?? ''))}`;
+}
+
+function linkTitle(link) {
+  return String(link?.title ?? '').trim() || '未命名会话';
+}
+
+function actorLabel(actor) {
+  switch (actor) {
+    case 'admin': return '管理员';
+    case 'instance': return 'DSH 实例';
+    case 'link': return '会话链接';
+    case 'system': return '系统';
+    case 'anonymous': return '匿名请求';
+    default: return String(actor || '系统');
+  }
+}
+function actorClass(actor) {
+  return ['admin', 'instance', 'link', 'anonymous'].includes(actor) ? actor : 'other';
+}
+function getAuditMeta(event) {
+  const known = AUDIT_META[event?.type];
+  if (known) return known;
+  const raw = String(event?.type || 'unknown');
+  return { label: raw.replace(/[._]+/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase()), category: 'system' };
+}
+function auditCategoryClass(meta) {
+  return meta.danger ? 'danger' : (['auth', 'link', 'instance', 'key'].includes(meta.category) ? meta.category : 'system');
+}
+function auditIconName(meta) {
+  if (meta.danger) return 'alert';
+  switch (meta.category) {
+    case 'auth': return 'shield';
+    case 'key': return 'key';
+    case 'instance': return 'server';
+    case 'link': return 'link';
+    default: return 'activity';
+  }
+}
+function auditContext(event) {
+  const parts = [];
+  if (event?.instanceId) parts.push(`实例 ${shortId(event.instanceId, 10)}`);
+  if (event?.sessionId) parts.push(`会话 ${shortId(event.sessionId, 10)}`);
+  if (!parts.length && event?.detail && typeof event.detail === 'object' && event.detail.ip) parts.push(`IP ${event.detail.ip}`);
+  return parts.join(' · ');
+}
+
+function prettyDetail(detail) {
+  if (detail === undefined || detail === null) return '{}';
+  if (typeof detail === 'string') return detail || '{}';
+  try { return JSON.stringify(detail, null, 2); } catch { return String(detail); }
+}
+
+/* --------------------------------------------------------------------------
+   Clipboard, toasts, API
+   -------------------------------------------------------------------------- */
+
+async function copyText(text, sourceEl = null) {
+  const value = String(text ?? '');
+  let ok = false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(value);
+      ok = true;
+    }
+  } catch { ok = false; }
+  if (!ok) {
+    try {
+      const area = document.createElement('textarea');
+      area.value = value;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      area.style.pointerEvents = 'none';
+      document.body.appendChild(area);
+      area.select();
+      ok = document.execCommand('copy');
+      area.remove();
+    } catch { ok = false; }
+  }
+  if (!ok) {
+    showToast('复制失败，请手动选择文本后复制。', 'error');
+    return false;
+  }
+  showToast('已复制到剪贴板', 'success', { duration: 2400 });
+  if (sourceEl && sourceEl.isConnected) {
+    if (sourceEl.dataset.copyBusy === '1') return true;
+    sourceEl.dataset.copyBusy = '1';
+    const oldHtml = sourceEl.innerHTML;
+    const oldLabel = sourceEl.getAttribute('aria-label');
+    const labelled = sourceEl.hasAttribute('data-copy-label') || sourceEl.classList.contains('secret-copy');
+    sourceEl.classList.add('copied');
+    sourceEl.innerHTML = `${icon('check', 15)}${labelled ? '<span>已复制</span>' : ''}`;
+    if (!labelled) sourceEl.setAttribute('aria-label', '已复制');
+    window.setTimeout(() => {
+      if (sourceEl.isConnected) {
+        sourceEl.innerHTML = oldHtml;
+        sourceEl.classList.remove('copied');
+        if (!labelled) {
+          if (oldLabel !== null) sourceEl.setAttribute('aria-label', oldLabel);
+          else sourceEl.removeAttribute('aria-label');
+        }
+      }
+      delete sourceEl.dataset.copyBusy;
+    }, 1500);
+  }
+  return true;
+}
+
+function downloadText(filename, content) {
+  try {
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    return true;
+  } catch {
+    showToast('下载失败，请复制内容后手动保存。', 'error');
+    return false;
+  }
+}
+
+function showToast(message, tone = 'success', { duration = 4600 } = {}) {
+  const region = $('#toasts');
+  if (!region) return;
+  const node = document.createElement('div');
+  node.className = `toast ${tone}`;
+  node.setAttribute('role', tone === 'error' ? 'alert' : 'status');
+  const iconName = tone === 'error' ? 'alert' : tone === 'info' ? 'info' : 'checkCircle';
+  node.innerHTML = `<span class="toast-icon">${icon(iconName, 17)}</span><span class="toast-text">${esc(message)}</span><button type="button" class="toast-close" aria-label="关闭提示">${icon('x', 14)}</button>`;
+  const close = () => {
+    if (!node.isConnected || node.classList.contains('is-leaving')) return;
+    node.classList.add('is-leaving');
+    window.setTimeout(() => node.remove(), 210);
+  };
+  node.querySelector('.toast-close')?.addEventListener('click', close);
+  region.appendChild(node);
+  while (region.children.length > 4) region.firstElementChild?.remove();
+  window.setTimeout(close, Math.max(1500, duration));
+}
+
+function setFormAlert(container, message = '', tone = 'error') {
+  if (!container) return;
+  if (!message) {
+    container.innerHTML = '';
+    container.className = 'form-alert';
+    container.hidden = true;
+    return;
+  }
+  container.hidden = false;
+  container.className = `form-alert ${tone === 'error' ? '' : tone}`.trim();
+  const iconName = tone === 'error' || tone === 'warning' ? 'alert' : tone === 'success' ? 'checkCircle' : 'info';
+  container.innerHTML = `${icon(iconName, 16)}<span>${esc(message)}</span>`;
+}
+
+function setBusy(button, busy, busyText = '处理中…') {
+  if (!button) return;
+  if (busy) {
+    if (button.dataset.busy === '1') return;
+    button.dataset.busy = '1';
+    button.dataset.originalHtml = button.innerHTML;
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    const spinnerClass = button.classList.contains('btn-sm') ? 'spinner spinner-sm' : 'spinner';
+    button.innerHTML = `<span class="${spinnerClass}" aria-hidden="true"></span><span>${esc(busyText)}</span>`;
+  } else {
+    if (button.dataset.busy !== '1') return;
+    button.disabled = false;
+    delete button.dataset.busy;
+    button.removeAttribute('aria-busy');
+    if (button.dataset.originalHtml !== undefined) button.innerHTML = button.dataset.originalHtml;
+    delete button.dataset.originalHtml;
+  }
+}
+
+class UiError extends Error {
+  constructor(message, status = 0, code = 'error', data = null) {
+    super(message);
+    this.name = 'UiError';
+    this.status = status;
+    this.code = code;
+    this.data = data;
+  }
+}
+
+async function parseResponse(res) {
+  let data = null;
+  try { data = await res.json(); } catch { data = null; }
+  return data;
+}
+
+async function api(path, { method = 'GET', body, csrf = false, signal, quietAuth = false } = {}) {
+  const headers = { Accept: 'application/json' };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (csrf) {
+    if (!state.csrf) {
+      expireSession('登录状态已更新，请重新登录。');
+      throw new UiError('登录状态已失效，请重新登录。', 401, 'unauthorized');
+    }
+    headers['x-csrf-token'] = state.csrf;
+  }
+  let res;
+  try {
+    res = await fetch(path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal,
+    });
+  } catch (error) {
+    if (error?.name === 'AbortError') throw error;
+    throw new UiError('无法连接到中继服务，请检查网络后重试。', 0, 'network');
+  }
+  const data = await parseResponse(res);
+  if (!res.ok) {
+    const message = (data && typeof data.message === 'string' && data.message) || `请求失败（HTTP ${res.status}）`;
+    const code = data && typeof data.code === 'string' ? data.code : 'http_error';
+    const authLost = res.status === 401 && code === 'unauthorized';
+    if (authLost && !quietAuth) expireSession('登录已过期，请重新登录。');
+    const error = new UiError(message, res.status, code, data);
+    error.isAuth = authLost;
+    throw error;
+  }
+  if (data === null || typeof data !== 'object') throw new UiError('服务器返回了无法识别的数据。', res.status, 'bad_response');
+  return data;
+}
+
+function expireSession(notice = '登录已过期，请重新登录。') {
+  if (state.expiring) return;
+  state.expiring = true;
+  state.authenticated = false;
+  state.csrf = '';
+  try { sessionStorage.setItem(SESSION_NOTICE_KEY, notice); } catch { /* storage can be unavailable */ }
+  disconnectLive();
+  closeModal({ silent: true, restoreFocus: false, skipOnClose: true });
+  window.location.replace('/');
+}
+
+/* --------------------------------------------------------------------------
+   Modal system (focus management, Escape, focus trap, restore focus)
+   -------------------------------------------------------------------------- */
+
+function modalMarkup({ title = '', eyebrow = '', body = '', footer = '', size = '', dismissible = true }) {
+  const wideClass = size ? ` modal-${esc(size)}` : '';
+  return `
+    <div class="modal-backdrop" data-modal-backdrop></div>
+    <section class="modal-card${wideClass}" role="dialog" aria-modal="true" aria-labelledby="modalTitle" tabindex="-1">
+      <div class="modal-head">
+        <div class="modal-head-copy">
+          ${eyebrow ? `<span class="modal-eyebrow">${esc(eyebrow)}</span>` : ''}
+          <h2 class="modal-title" id="modalTitle">${esc(title)}</h2>
+        </div>
+        ${dismissible ? `<button type="button" class="modal-close" data-modal-close aria-label="关闭对话框" title="关闭（Esc）">${icon('x', 18)}</button>` : ''}
+      </div>
+      <div class="modal-body" data-modal-body>${body}</div>
+      ${footer ? `<div class="modal-foot" data-modal-footer>${footer}</div>` : ''}
+    </section>`;
+}
+
+function currentModalRoot() { return $('#modalRoot'); }
+
+function wireModalRoot() {
+  const root = currentModalRoot();
+  if (!root) return;
+  root.querySelector('[data-modal-backdrop]')?.addEventListener('click', () => {
+    if (state.modal?.dismissible) closeModal();
+  });
+  root.querySelector('[data-modal-close]')?.addEventListener('click', () => closeModal());
+}
+
+function focusModalStart(initialFocus = null) {
+  const root = currentModalRoot();
+  if (!root || !state.modal) return;
+  const card = root.querySelector('.modal-card');
+  window.requestAnimationFrame(() => {
+    if (!state.modal || !root.querySelector('.modal-card')) return;
+    const target = (initialFocus && card.querySelector(initialFocus))
+      || card.querySelector('[data-autofocus]')
+      || card.querySelector('input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])')
+      || card;
+    if (target) {
+      try { target.focus({ preventScroll: true }); } catch { target.focus(); }
+    }
+  });
+}
+
+function openModal({ title = '', eyebrow = '', body = '', footer = '', size = '', dismissible = true, onClose = null, initialFocus = null, keepLastFocus = false }) {
+  const root = currentModalRoot();
+  if (!root) return;
+  const previous = state.modal;
+  const originalFocus = keepLastFocus && previous ? previous.lastFocus : (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+  if (previous) {
+    previous.onClose = null;
+    previous.lastFocus = null;
+  }
+  root.innerHTML = modalMarkup({ title, eyebrow, body, footer, size, dismissible });
+  root.hidden = false;
+  document.body.classList.add('modal-open');
+  state.modal = { lastFocus: originalFocus, dismissible: Boolean(dismissible), onClose };
+  wireModalRoot();
+  focusModalStart(initialFocus);
+}
+
+function closeModal({ silent = false, restoreFocus = true, skipOnClose = false } = {}) {
+  const root = currentModalRoot();
+  const current = state.modal;
+  if (!current || !root) return;
+  state.modal = null;
+  root.hidden = true;
+  root.innerHTML = '';
+  document.body.classList.remove('modal-open');
+  if (restoreFocus && !silent && current.lastFocus instanceof HTMLElement && current.lastFocus.isConnected) {
+    try { current.lastFocus.focus({ preventScroll: true }); } catch { /* no-op */ }
+  }
+  if (!skipOnClose && typeof current.onClose === 'function') {
+    try { current.onClose(); } catch (error) { console.error(error); }
+  }
+}
+
+function replaceModalContent({ title = '', eyebrow = '', body = '', footer = '', size = '', dismissible = true, initialFocus = null }) {
+  const root = currentModalRoot();
+  const current = state.modal;
+  if (!root || !current) { openModal({ title, eyebrow, body, footer, size, dismissible, initialFocus, keepLastFocus: true }); return; }
+  current.dismissible = Boolean(dismissible);
+  root.innerHTML = modalMarkup({ title, eyebrow, body, footer, size, dismissible });
+  state.modal = current;
+  wireModalRoot();
+  focusModalStart(initialFocus);
+}
+
+function confirmDialog({ title, eyebrow = '请确认', message, confirmText = '确认', cancelText = '取消', tone = 'danger', warning = '' }) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      const current = state.modal;
+      if (current) current.onClose = null;
+      closeModal();
+      resolve(value);
+    };
+    openModal({
+      title,
+      eyebrow,
+      size: 'sm',
+      dismissible: true,
+      body: `<p class="confirm-copy">${message}</p>${warning ? `<div class="confirm-warning">${icon('alert', 17)}<span>${warning}</span></div>` : ''}`,
+      footer: `<button type="button" class="btn btn-ghost" data-confirm-cancel>${esc(cancelText)}</button><button type="button" class="btn ${tone === 'danger' ? 'btn-danger' : 'btn-primary'}" data-confirm-ok data-autofocus>${esc(confirmText)}</button>`,
+      onClose: () => finish(false),
+    });
+    const root = currentModalRoot();
+    root.querySelector('[data-confirm-cancel]')?.addEventListener('click', () => finish(false));
+    root.querySelector('[data-confirm-ok]')?.addEventListener('click', () => finish(true));
+  });
+}
+
+function onGlobalKeydown(event) {
+  if (state.modal) {
+    const root = currentModalRoot();
+    const card = root?.querySelector('.modal-card');
+    if (!card) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      if (state.modal.dismissible) closeModal();
+      return;
+    }
+    if (event.key === 'Tab') {
+      const focusable = $all('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])', card)
+        .filter((el) => !el.hidden && el.getClientRects().length > 0);
+      if (!focusable.length) { event.preventDefault(); card.focus(); return; }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey) {
+        if (active === first || !card.contains(active)) { event.preventDefault(); last.focus(); }
+      } else if (active === last || !card.contains(active)) {
+        event.preventDefault(); first.focus();
+      }
+    }
+    return;
+  }
+  if (event.key === 'Escape' && document.body.classList.contains('nav-open')) {
+    closeNav();
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Auth screens
+   -------------------------------------------------------------------------- */
+
+function hideBoot() { const el = $('#bootScreen'); if (el) el.hidden = true; }
+function showAuthShell() {
+  hideBoot();
+  const shell = $('#appShell'); if (shell) shell.hidden = true;
+  const auth = $('#authView'); if (auth) auth.hidden = false;
+  document.body.classList.remove('nav-open', 'modal-open');
+}
+function revealAppShell() {
+  hideBoot();
+  const auth = $('#authView'); if (auth) auth.hidden = true;
+  const shell = $('#appShell'); if (shell) shell.hidden = false;
+}
+
+function setAuthVersion(version) {
+  const el = $('#authVersion');
+  if (el) el.textContent = version ? `· v${version}` : '';
+}
+
+function readSessionNotice() {
+  try {
+    const notice = sessionStorage.getItem(SESSION_NOTICE_KEY);
+    if (notice) sessionStorage.removeItem(SESSION_NOTICE_KEY);
+    return notice || '';
+  } catch { return ''; }
+}
+
+function renderLogin(notice = '') {
+  showAuthShell();
+  const card = $('#authCard');
+  if (!card) return;
+  card.className = 'auth-card';
+  card.innerHTML = `
+    <form id="loginForm" class="auth-form" novalidate>
+      <div class="auth-card-head">
+        <p class="auth-card-eyebrow">Welcome back</p>
+        <h2>欢迎回来</h2>
+        <p class="auth-card-sub">使用管理员密码登录，继续管理你的中继服务。</p>
+      </div>
+      <div id="loginAlert" class="form-alert" role="alert" aria-live="assertive" ${notice ? '' : 'hidden'}>${notice ? `${icon('info', 16)}<span>${esc(notice)}</span>` : ''}</div>
+      <div class="field">
+        <label class="field-label" for="loginPassword">管理员密码</label>
+        <div class="input-group">
+          <input class="input" id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="输入管理员密码" required maxlength="256" aria-describedby="loginPasswordHint">
+          <button type="button" class="reveal-btn" data-toggle-secret data-target="loginPassword" aria-label="显示密码" aria-pressed="false">${icon('eye', 18)}</button>
+        </div>
+        <p class="field-hint" id="loginPasswordHint">密码只发送到本机中继服务，不会保存在浏览器中。</p>
+      </div>
+      <div class="field">
+        <label class="field-label" for="loginTotp">二次验证码（启用后填写）</label>
+        <input class="input" id="loginTotp" name="totp" type="text" inputmode="text" autocomplete="one-time-code" maxlength="24" placeholder="6 位动态验证码或恢复码" aria-describedby="loginTotpHint" spellcheck="false">
+        <p class="field-hint" id="loginTotpHint">尚未启用二次验证时留空即可；启用后也可使用一次性恢复码。</p>
+      </div>
+      <button class="btn btn-primary btn-block btn-lg auth-submit" type="submit">
+        <span>进入控制台</span>${icon('arrowRight', 17, 'arrow')}
+      </button>
+      <div class="auth-hint-box">
+        ${icon('shield', 16)}
+        <p>首次使用？请先在服务器终端获取一次性初始化码，再刷新本页完成初始化。</p>
+      </div>
+    </form>
+    <p class="auth-footnote">连续尝试次数受限。若无法登录，请检查服务状态或稍后再试。</p>`;
+  const form = $('#loginForm', card);
+  form.addEventListener('submit', handleLoginSubmit);
+  const password = $('#loginPassword', card);
+  if (password) window.setTimeout(() => { try { password.focus({ preventScroll: true }); } catch { /* no-op */ } }, 60);
+}
+
+async function handleLoginSubmit(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const alertBox = $('#loginAlert', form);
+  const passwordInput = $('#loginPassword', form);
+  const totpInput = $('#loginTotp', form);
+  const submit = form.querySelector('button[type="submit"]');
+  const password = passwordInput.value;
+  const totp = totpInput.value.trim();
+  if (!password) {
+    setFormAlert(alertBox, '请输入管理员密码。');
+    passwordInput.focus();
+    return;
+  }
+  setFormAlert(alertBox, '');
+  setBusy(submit, true, '正在验证…');
+  try {
+    const data = await api('/admin/api/login', { method: 'POST', body: { password, totp } });
+    setBusy(submit, false);
+    history.replaceState(null, '', '/admin/');
+    enterAdmin({ csrf: data.csrf, totpEnabled: data.totpEnabled });
+  } catch (error) {
+    setBusy(submit, false);
+    if (error?.status === 409 && error?.code === 'setup-required') {
+      try { await boot(); } catch { /* boot renders its own error */ }
+      return;
+    }
+    setFormAlert(alertBox, error?.message || '登录失败，请稍后重试。');
+    passwordInput.setAttribute('aria-invalid', 'true');
+    if (error?.status === 401) {
+      passwordInput.value = '';
+      if (totpInput.value.trim()) {
+        totpInput.value = '';
+      }
+      totpInput.focus();
+    } else {
+      passwordInput.focus();
+    }
+  }
+}
+
+function updateSetupRules() {
+  const form = $('#setupForm');
+  if (!form) return;
+  const password = form.querySelector('[name="password"]')?.value || '';
+  const confirm = form.querySelector('[name="confirm"]')?.value || '';
+  const code = form.querySelector('[name="code"]')?.value.trim() || '';
+  const rules = {
+    length: password.length >= 12,
+    max: password.length > 0 && password.length <= 256,
+    match: confirm.length > 0 && password === confirm,
+  };
+  $all('[data-setup-rule]', form).forEach((el) => {
+    const key = el.dataset.setupRule;
+    el.classList.toggle('is-ok', Boolean(rules[key]));
+    el.classList.toggle('is-bad', (key === 'match' || key === 'length') && (key === 'match' ? confirm.length > 0 : password.length > 0) && !rules[key]);
+  });
+  const submit = form.querySelector('button[type="submit"]');
+  if (submit) submit.disabled = !(code && rules.length && rules.max && rules.match);
+  return { password, confirm, code, rules };
+}
+
+function renderSetup() {
+  showAuthShell();
+  const card = $('#authCard');
+  if (!card) return;
+  card.className = 'auth-card auth-card-wide';
+  card.innerHTML = `
+    <form id="setupForm" class="auth-form" novalidate>
+      <div class="auth-card-head">
+        <p class="auth-card-eyebrow">First-run setup</p>
+        <h2>初始化控制台</h2>
+        <p class="auth-card-sub">这是第一次启动。请设置管理员密码，完成后将自动登录控制台。</p>
+      </div>
+      <div id="setupAlert" class="form-alert" role="alert" aria-live="assertive" hidden></div>
+      <div class="field">
+        <label class="field-label" for="setupCode">一次性初始化码</label>
+        <input class="input" id="setupCode" name="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="从服务器终端获取的初始化码" required maxlength="128">
+        <p class="field-hint">在部署主机的项目目录执行初始化命令获取，仅可使用一次。</p>
+      </div>
+      <div class="field">
+        <label class="field-label" for="setupPassword">管理员密码</label>
+        <div class="input-group">
+          <input class="input" id="setupPassword" name="password" type="password" autocomplete="new-password" placeholder="至少 12 个字符" required maxlength="256" aria-describedby="setupRulesHint">
+          <button type="button" class="reveal-btn" data-toggle-secret data-target="setupPassword" aria-label="显示密码" aria-pressed="false">${icon('eye', 18)}</button>
+        </div>
+        <ul class="auth-requirements" id="setupRulesHint" aria-label="密码要求">
+          <li class="auth-rule" data-setup-rule="length">至少 12 个字符</li>
+          <li class="auth-rule" data-setup-rule="match">两次输入一致</li>
+        </ul>
+      </div>
+      <div class="field">
+        <label class="field-label" for="setupConfirm">确认密码</label>
+        <div class="input-group">
+          <input class="input" id="setupConfirm" name="confirm" type="password" autocomplete="new-password" placeholder="再次输入管理员密码" required maxlength="256">
+          <button type="button" class="reveal-btn" data-toggle-secret data-target="setupConfirm" aria-label="显示密码" aria-pressed="false">${icon('eye', 18)}</button>
+        </div>
+      </div>
+      <button class="btn btn-primary btn-block btn-lg auth-submit" type="submit" disabled>
+        <span>创建管理员并进入</span>${icon('arrowRight', 17, 'arrow')}
+      </button>
+      <p class="auth-footnote">初始化完成后，请妥善保存密码。建议在「设置」中启用二次验证。</p>
+    </form>`;
+  const form = $('#setupForm', card);
+  form.addEventListener('submit', handleSetupSubmit);
+  updateSetupRules();
+  window.setTimeout(() => { try { form.querySelector('[name="code"]')?.focus({ preventScroll: true }); } catch { /* no-op */ } }, 60);
+}
+
+async function handleSetupSubmit(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const alertBox = $('#setupAlert', form);
+  const submit = form.querySelector('button[type="submit"]');
+  const result = updateSetupRules();
+  if (!result) return;
+  const { password, confirm, code, rules } = result;
+  if (!code) { setFormAlert(alertBox, '请输入一次性初始化码。'); form.querySelector('[name="code"]')?.focus(); return; }
+  if (!rules.length) { setFormAlert(alertBox, '密码至少需要 12 个字符。'); form.querySelector('[name="password"]')?.focus(); return; }
+  if (password.length > 256) { setFormAlert(alertBox, '密码过长，请控制在 256 个字符以内。'); return; }
+  if (!rules.match) { setFormAlert(alertBox, '两次输入的密码不一致。'); form.querySelector('[name="confirm"]')?.focus(); return; }
+  setFormAlert(alertBox, '');
+  setBusy(submit, true, '正在创建管理员…');
+  try {
+    const data = await api('/admin/api/setup', { method: 'POST', body: { code, password } });
+    setBusy(submit, false);
+    history.replaceState(null, '', '/admin/');
+    enterAdmin({ csrf: data.csrf, totpEnabled: Boolean(data.totpEnabled) });
+    showToast('管理员已创建，欢迎使用 DSH Relay。', 'success');
+  } catch (error) {
+    setBusy(submit, false);
+    if (error?.status === 409) {
+      state.boot = { ...(state.boot || {}), setupRequired: false };
+      showToast('管理员已经初始化，请直接登录。', 'info');
+      renderLogin();
+      return;
+    }
+    setFormAlert(alertBox, error?.message || '初始化失败，请稍后重试。');
+    updateSetupRules();
+  }
+}
+
+function renderAuthError(error) {
+  showAuthShell();
+  const card = $('#authCard');
+  if (!card) return;
+  card.className = 'auth-card';
+  card.innerHTML = `
+    <div class="auth-card-head">
+      <span class="auth-card-error-icon">${icon('wifiOff', 22)}</span>
+      <p class="auth-card-eyebrow">Connection problem</p>
+      <h2>暂时无法连接</h2>
+      <p class="auth-card-sub">${esc(error?.message || '无法连接到中继服务。')} 请确认服务正在运行，并检查当前网络后重试。</p>
+    </div>
+    <div class="auth-form">
+      <button type="button" class="btn btn-primary btn-block btn-lg auth-submit" data-action="retry-boot">${icon('refresh', 17)}<span>重新连接</span></button>
+    </div>
+    <p class="auth-footnote">如果你正在配置反向代理，请确认 /admin/ 与 /admin/api/ 均已正确转发。</p>`;
+}
+
+async function rawBootstrap() {
+  let res;
+  try {
+    res = await fetch('/admin/api/bootstrap-state', { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } });
+  } catch {
+    throw new UiError('无法连接到中继服务，请检查网络或服务状态。', 0, 'network');
+  }
+  const data = await parseResponse(res);
+  if (!res.ok || !data || typeof data !== 'object') {
+    throw new UiError((data && data.message) || `无法获取控制台状态（HTTP ${res.status}）。`, res.status, 'bootstrap_failed');
+  }
+  return data;
+}
+
+async function boot() {
+  const bootEl = $('#bootScreen');
+  if (bootEl) bootEl.hidden = false;
+  const authEl = $('#authView'); if (authEl) authEl.hidden = true;
+  const shellEl = $('#appShell'); if (shellEl) shellEl.hidden = true;
+  state.authenticated = false;
+  state.expiring = false;
+  state.modal = null;
+  try {
+    const info = await rawBootstrap();
+    state.boot = info;
+    setAuthVersion(info.version);
+    if (info.setupRequired) {
+      renderSetup();
+      return;
+    }
+    if (info.authenticated) {
+      if (location.pathname === '/' || location.pathname === '/admin') {
+        window.location.replace('/admin/');
+        return;
+      }
+      try {
+        const me = await api('/admin/api/me', { quietAuth: true });
+        enterAdmin(me);
+        return;
+      } catch (error) {
+        if (error?.status !== 401) throw error;
+      }
+    }
+    renderLogin(readSessionNotice());
+  } catch (error) {
+    renderAuthError(error);
+  }
+}
+
+function enterAdmin(me) {
+  state.authenticated = true;
+  state.expiring = false;
+  state.csrf = String(me?.csrf || '');
+  state.totpEnabled = Boolean(me?.totpEnabled);
+  if (!state.csrf) {
+    expireSession('登录状态已失效，请重新登录。');
+    return;
+  }
+  revealAppShell();
+  updateSidebarMeta();
+  const rawHash = location.hash.replace(/^#\/?/, '');
+  if (!Object.prototype.hasOwnProperty.call(VIEW_META, rawHash)) {
+    history.replaceState(null, '', `${location.pathname}${location.search}#overview`);
+  }
+  connectLive();
+  handleRoute({ initial: true });
+}
+
+/* --------------------------------------------------------------------------
+   Sidebar, top bar, navigation and live connection
+   -------------------------------------------------------------------------- */
+
+function openNav() {
+  document.body.classList.add('nav-open');
+  const menuBtn = $('#menuBtn');
+  if (menuBtn) menuBtn.setAttribute('aria-expanded', 'true');
+  window.setTimeout(() => { try { $('#sidebarClose')?.focus({ preventScroll: true }); } catch { /* no-op */ } }, 120);
+}
+
+function closeNav() {
+  if (!document.body.classList.contains('nav-open')) return;
+  document.body.classList.remove('nav-open');
+  const menuBtn = $('#menuBtn');
+  if (menuBtn) menuBtn.setAttribute('aria-expanded', 'false');
+}
+
+function updateSidebarMeta() {
+  const ov = state.overview;
+  const sideUrl = $('#sideUrl');
+  const sideVersion = $('#sideVersion');
+  if (sideUrl) sideUrl.textContent = String(ov?.publicUrl || state.boot?.publicUrl || '—');
+  if (sideVersion) sideVersion.textContent = `v${String(ov?.version || state.boot?.version || '—')}`;
+  const instanceCount = $('#navInstanceCount');
+  if (instanceCount) {
+    const total = num(ov?.counts?.instances);
+    const online = num(ov?.counts?.instancesOnline);
+    instanceCount.textContent = `${online}/${total}`;
+    instanceCount.hidden = total <= 0;
+    instanceCount.title = `${online} 个在线，共 ${total} 个实例`;
+  }
+  const linkCount = $('#navLinkCount');
+  if (linkCount) {
+    const active = num(ov?.counts?.linksActive);
+    linkCount.textContent = String(active);
+    linkCount.hidden = active <= 0;
+    linkCount.title = `${active} 条已启用的会话链接`;
+  }
+  if (!ov && state.boot?.version) setAuthVersion(state.boot.version);
+}
+
+function updateLastUpdated() {
+  const el = $('#lastUpdated');
+  if (!el) return;
+  el.textContent = state.lastUpdated ? `更新于 ${fmtClock(state.lastUpdated)}` : '';
+  el.title = state.lastUpdated ? `最近同步：${fmtFull(state.lastUpdated)}` : '';
+}
+
+function applyOverviewMeta(overview) {
+  if (!isObj(overview)) return;
+  state.overview = overview;
+  state.lastUpdated = Date.now();
+  if (overview.admin && typeof overview.admin.totpEnabled === 'boolean') state.totpEnabled = overview.admin.totpEnabled;
+  if (overview.version || overview.publicUrl) {
+    state.boot = { ...(state.boot || {}), version: overview.version || state.boot?.version, publicUrl: overview.publicUrl || state.boot?.publicUrl };
+  }
+  updateSidebarMeta();
+  updateLastUpdated();
+}
+
+function setLiveState(status) {
+  state.live.status = status;
+  const pill = $('#livePill');
+  const text = $('#liveText');
+  const labels = { connected: '实时同步', connecting: '正在连接', reconnecting: '重连中' };
+  if (pill) {
+    pill.dataset.state = status;
+    pill.setAttribute('aria-label', `${labels[status] || status}，点击刷新数据`);
+    pill.title = status === 'connected' ? '实时连接正常，点击刷新数据' : '实时连接暂时中断，点击重试并刷新数据';
+  }
+  if (text) text.textContent = labels[status] || status;
+}
+
+function clearLiveTimers() {
+  if (state.live.reconnectTimer) { window.clearTimeout(state.live.reconnectTimer); state.live.reconnectTimer = null; }
+  if (state.live.pingTimer) { window.clearInterval(state.live.pingTimer); state.live.pingTimer = null; }
+}
+
+function disconnectLive() {
+  clearLiveTimers();
+  const ws = state.live.ws;
+  state.live.ws = null;
+  if (ws) {
+    ws.onopen = null; ws.onmessage = null; ws.onerror = null; ws.onclose = null;
+    try { ws.close(); } catch { /* already closed */ }
+  }
+}
+
+function scheduleReconnect() {
+  if (!state.authenticated) return;
+  if (state.live.reconnectTimer) window.clearTimeout(state.live.reconnectTimer);
+  const delay = Math.min(20000, 1000 * (2 ** Math.min(state.live.retry, 4))) + Math.round(Math.random() * 320);
+  state.live.retry += 1;
+  state.live.reconnectTimer = window.setTimeout(() => {
+    state.live.reconnectTimer = null;
+    if (state.authenticated) connectLive();
+  }, delay);
+}
+
+function connectLive() {
+  if (!state.authenticated) return;
+  clearLiveTimers();
+  const previous = state.live.ws;
+  if (previous) {
+    previous.onopen = null; previous.onmessage = null; previous.onerror = null; previous.onclose = null;
+    try { previous.close(); } catch { /* no-op */ }
+  }
+  setLiveState(state.live.retry > 0 ? 'reconnecting' : 'connecting');
+  let ws;
+  try {
+    const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(`${scheme}//${location.host}/admin/api/live`);
+  } catch {
+    scheduleReconnect();
+    return;
+  }
+  state.live.ws = ws;
+  ws.onopen = () => {
+    if (state.live.ws !== ws) return;
+    state.live.retry = 0;
+    setLiveState('connected');
+    if (state.live.pingTimer) window.clearInterval(state.live.pingTimer);
+    state.live.pingTimer = window.setInterval(() => {
+      if (ws.readyState === WebSocket.OPEN) {
+        try { ws.send(JSON.stringify({ type: 'ping' })); } catch { /* no-op */ }
+      }
+    }, 20000);
+  };
+  ws.onmessage = (event) => {
+    if (state.live.ws !== ws) return;
+    let message;
+    try { message = JSON.parse(event.data); } catch { return; }
+    handleLiveMessage(message);
+  };
+  ws.onerror = () => { /* onclose schedules reconnect */ };
+  ws.onclose = () => {
+    if (state.live.ws !== ws) return;
+    state.live.ws = null;
+    if (state.live.pingTimer) { window.clearInterval(state.live.pingTimer); state.live.pingTimer = null; }
+    if (!state.authenticated) return;
+    setLiveState('reconnecting');
+    scheduleReconnect();
+    api('/admin/api/me', { quietAuth: false }).then((me) => {
+      if (!state.authenticated) return;
+      if (me && typeof me.csrf === 'string' && me.csrf) state.csrf = me.csrf;
+    }).catch(() => { /* network failure: backoff handles it; auth failure redirects */ });
+  };
+}
+
+function canLiveRerender() {
+  if (state.modal) return false;
+  const active = document.activeElement;
+  if (active && active !== document.body) {
+    const tag = active.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable) return false;
+  }
+  return true;
+}
+
+function handleLiveMessage(message) {
+  if (!isObj(message)) return;
+  if (message.type === 'overview' && isObj(message.data)) {
+    if (message.admin && typeof message.admin.csrf === 'string' && message.admin.csrf) state.csrf = message.admin.csrf;
+    const fingerprint = overviewFingerprint(message.data);
+    const changed = fingerprint !== state.lastLiveFp;
+    state.lastLiveFp = fingerprint;
+    applyOverviewMeta(message.data);
+    if (Array.isArray(message.data.instances)) state.instances = message.data.instances;
+    if (Array.isArray(message.data.links)) state.links = message.data.links;
+    if (!state.authenticated || state.viewLoading) return;
+    const view = state.currentView;
+    if ((view === 'overview' || view === 'instances' || view === 'links') && canLiveRerender()) {
+      renderCurrentView();
+    } else if (view === 'audit' && changed) {
+      scheduleAuditLiveRefresh();
+    } else if (view === 'settings' && changed) {
+      updateTotpBadgeOnly();
+    }
+  } else if (message.type === 'pong') {
+    // Keepalive acknowledgement; nothing to render.
+  }
+}
+
+function updateTotpBadgeOnly() {
+  const badge = $('#settingsTotpBadge');
+  if (!badge) return;
+  badge.className = `status-pill ${state.totpEnabled ? 'tone-online' : 'tone-offline'}`;
+  badge.textContent = state.totpEnabled ? '已启用' : '未启用';
+}
+
+function parseViewHash() {
+  const raw = location.hash.replace(/^#\/?/, '');
+  return Object.prototype.hasOwnProperty.call(VIEW_META, raw) ? raw : 'overview';
+}
+
+function updateNav(view) {
+  $all('.nav-link').forEach((link) => {
+    const active = link.dataset.view === view;
+    link.classList.toggle('active', active);
+    if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
+  });
+  const meta = VIEW_META[view] || VIEW_META.overview;
+  const section = $('#topbarSection');
+  const title = $('#topbarTitle');
+  if (section) section.textContent = meta.title;
+  if (title) title.textContent = meta.title;
+  document.title = `${meta.title} · DSH Relay`;
+}
+
+function handleRoute({ initial = false } = {}) {
+  if (!state.authenticated) return;
+  closeNav();
+  const view = parseViewHash();
+  const raw = location.hash.replace(/^#\/?/, '');
+  if (raw !== view) history.replaceState(null, '', `${location.pathname}${location.search}#${view}`);
+  if (!initial && view === state.currentView) return;
+  state.currentView = view;
+  state.viewError = null;
+  state.viewLoading = false;
+  updateNav(view);
+  loadView(view, { skeleton: true });
+}
+
+/* --------------------------------------------------------------------------
+   View loading, skeletons and errors
+   -------------------------------------------------------------------------- */
+
+function skeletonLine(width = '100%', height = 12) {
+  return `<span class="skeleton skel-line" style="display:block;width:${esc(width)};height:${Number(height)}px"></span>`;
+}
+
+function renderSkeleton(view) {
+  const meta = VIEW_META[view] || VIEW_META.overview;
+  if (view === 'overview') {
+    return `
+      <div class="skeleton-page" aria-busy="true" aria-label="正在加载概览">
+        <div class="skeleton skel-hero"></div>
+        <div class="skel-cards">
+          <div class="skeleton skel-card"></div><div class="skeleton skel-card"></div>
+          <div class="skeleton skel-card"></div><div class="skeleton skel-card"></div>
+        </div>
+        <div class="overview-layout">
+          <div class="overview-col"><div class="skeleton skel-panel"></div><div class="skeleton" style="height:220px;border-radius:22px"></div></div>
+          <div class="overview-col"><div class="skeleton" style="height:330px;border-radius:22px"></div><div class="skeleton" style="height:190px;border-radius:22px"></div></div>
+        </div>
+      </div>`;
+  }
+  return `
+    <div class="view-head">
+      <div class="view-head-copy">
+        <p class="eyebrow">${esc(meta.kicker)}</p>
+        <h1>${esc(meta.title)}</h1>
+        <p>${esc(meta.desc)}</p>
+      </div>
+    </div>
+    <div class="skeleton-page" aria-busy="true" aria-label="正在加载${esc(meta.title)}">
+      <div class="skeleton" style="height:60px;border-radius:18px;margin-bottom:18px"></div>
+      <div class="panel" style="overflow:hidden">
+        <div class="skel-row"><span class="skeleton"></span><div>${skeletonLine('42%', 13)}${skeletonLine('26%', 10)}</div><span class="skeleton" style="width:68px;height:22px;border-radius:999px"></span></div>
+        <div class="skel-row"><span class="skeleton"></span><div>${skeletonLine('54%', 13)}${skeletonLine('30%', 10)}</div><span class="skeleton" style="width:68px;height:22px;border-radius:999px"></span></div>
+        <div class="skel-row"><span class="skeleton"></span><div>${skeletonLine('35%', 13)}${skeletonLine('22%', 10)}</div><span class="skeleton" style="width:68px;height:22px;border-radius:999px"></span></div>
+        <div class="skel-row"><span class="skeleton"></span><div>${skeletonLine('48%', 13)}${skeletonLine('28%', 10)}</div><span class="skeleton" style="width:68px;height:22px;border-radius:999px"></span></div>
+      </div>
+    </div>`;
+}
+
+function renderViewError(view, error) {
+  const meta = VIEW_META[view] || VIEW_META.overview;
+  return `
+    <div class="view-head">
+      <div class="view-head-copy">
+        <p class="eyebrow">${esc(meta.kicker)}</p>
+        <h1>${esc(meta.title)}</h1>
+        <p>${esc(meta.desc)}</p>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="empty-state">
+        <span class="empty-icon orange">${icon('wifiOff', 25)}</span>
+        <h3>数据加载失败</h3>
+        <p>${esc(error || '暂时无法获取数据，请稍后重试。')}</p>
+        <button type="button" class="btn btn-primary btn-sm" data-action="retry-view">${icon('refresh', 15)}<span>重新加载</span></button>
+      </div>
+    </div>`;
+}
+
+function renderCurrentView() {
+  const root = $('#viewRoot');
+  if (!root || !state.authenticated) return;
+  if (state.viewLoading) {
+    root.innerHTML = renderSkeleton(state.currentView);
+    return;
+  }
+  if (state.viewError && state.currentView !== 'audit') {
+    root.innerHTML = renderViewError(state.currentView, state.viewError);
+    return;
+  }
+  switch (state.currentView) {
+    case 'overview': root.innerHTML = renderOverview(); break;
+    case 'instances': root.innerHTML = renderInstances(); break;
+    case 'keys': root.innerHTML = renderKeys(); break;
+    case 'links': root.innerHTML = renderLinks(); break;
+    case 'audit': root.innerHTML = renderAudit(); break;
+    case 'settings': root.innerHTML = renderSettings(); break;
+    default: root.innerHTML = renderViewError('overview', '未知页面'); break;
+  }
+}
+
+async function loadView(view = state.currentView, { skeleton = true, quiet = false } = {}) {
+  if (!state.authenticated || view !== state.currentView) return false;
+  const seq = ++state.navSeq;
+  if (skeleton) {
+    state.viewLoading = true;
+    state.viewError = null;
+    renderCurrentView();
+  }
+  try {
+    if (view === 'overview') {
+      const [overview, audit] = await Promise.all([api('/admin/api/overview'), api('/admin/api/audit?limit=8')]);
+      if (seq !== state.navSeq || state.currentView !== view) return true;
+      applyOverviewMeta(overview);
+      if (Array.isArray(overview.instances)) state.instances = overview.instances;
+      if (Array.isArray(overview.links)) state.links = overview.links;
+      state.recentAudit = Array.isArray(audit.events) ? audit.events : [];
+      state.auditTotal = num(audit.total);
+    } else if (view === 'instances') {
+      const [data, overview] = await Promise.all([api('/admin/api/instances'), api('/admin/api/overview')]);
+      if (seq !== state.navSeq || state.currentView !== view) return true;
+      state.instances = Array.isArray(data.instances) ? data.instances : [];
+      applyOverviewMeta(overview);
+      if (Array.isArray(overview.links)) state.links = overview.links;
+    } else if (view === 'keys') {
+      const data = await api('/admin/api/keys');
+      if (seq !== state.navSeq || state.currentView !== view) return true;
+      state.keys = Array.isArray(data.keys) ? data.keys : [];
+    } else if (view === 'links') {
+      const [data, overview] = await Promise.all([api('/admin/api/links'), api('/admin/api/overview')]);
+      if (seq !== state.navSeq || state.currentView !== view) return true;
+      state.links = Array.isArray(data.links) ? data.links : [];
+      applyOverviewMeta(overview);
+      if (Array.isArray(overview.instances)) state.instances = overview.instances;
+    } else if (view === 'settings') {
+      const [settings, sessions, overview] = await Promise.all([
+        api('/admin/api/settings'), api('/admin/api/sessions'), api('/admin/api/overview'),
+      ]);
+      if (seq !== state.navSeq || state.currentView !== view) return true;
+      state.settingsData = {
+        settings: isObj(settings.settings) ? settings.settings : {},
+        sessions: Array.isArray(sessions.sessions) ? sessions.sessions : [],
+      };
+      applyOverviewMeta(overview);
+      state.totpEnabled = Boolean(overview.admin?.totpEnabled ?? state.totpEnabled);
+    } else if (view === 'audit') {
+      if (skeleton) {
+        state.audit.loading = true;
+        state.audit.error = null;
+      }
+      const ok = await fetchAuditOnly({ quiet });
+      if (seq !== state.navSeq || state.currentView !== view) return ok;
+      state.viewLoading = false;
+      state.viewError = null;
+      if (skeleton) renderCurrentView();
+      return ok;
+    } else {
+      return false;
+    }
+    if (seq !== state.navSeq || state.currentView !== view) return true;
+    state.viewLoading = false;
+    state.viewError = null;
+    renderCurrentView();
+    return true;
+  } catch (error) {
+    if (error?.isAuth) return false;
+    if (seq !== state.navSeq || state.currentView !== view) return false;
+    const wasLoading = state.viewLoading;
+    state.viewLoading = false;
+    if (skeleton || wasLoading) {
+      state.viewError = error?.message || '加载失败，请稍后重试。';
+      renderCurrentView();
+    } else if (!quiet) {
+      showToast(error?.message || '刷新失败，请稍后重试。', 'error');
+    }
+    return false;
+  }
+}
+
+async function refreshAll({ manual = true } = {}) {
+  if (!state.authenticated || state.refreshing) return;
+  state.refreshing = true;
+  const btn = $('#refreshBtn');
+  btn?.querySelector('svg')?.classList.add('spin');
+  try {
+    if (!state.live.ws || state.live.ws.readyState === WebSocket.CLOSED || state.live.ws.readyState === WebSocket.CLOSING) {
+      connectLive();
+    }
+    const ok = await loadView(state.currentView, { skeleton: false, quiet: !manual });
+    if (ok && manual) showToast('数据已刷新', 'success', { duration: 2200 });
+  } finally {
+    state.refreshing = false;
+    btn?.querySelector('svg')?.classList.remove('spin');
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Overview
+   -------------------------------------------------------------------------- */
+
+function instanceStatus(inst) {
+  if (inst?.status === 'revoked') return { label: '已撤销', tone: 'revoked' };
+  if (inst?.online) return { label: '在线', tone: 'online' };
+  return { label: '离线', tone: 'offline' };
+}
+
+function renderRecentAuditItem(event) {
+  const meta = getAuditMeta(event);
+  const cat = auditCategoryClass(meta);
+  const context = auditContext(event);
+  const metaLine = [actorLabel(event.actor), context].filter(Boolean).join(' · ');
+  return `
+    <a class="recent-item" href="#audit" title="查看审计日志">
+      <span class="audit-mark ${cat}">${icon(auditIconName(meta), 15)}</span>
+      <span class="recent-main">
+        <span class="recent-title">${esc(meta.label)}</span>
+        <span class="recent-meta">${esc(metaLine || event.type || '')}</span>
+      </span>
+      <span class="recent-time">${relTag(event.at)}</span>
+    </a>`;
+}
+
+function renderOverview() {
+  const ov = state.overview;
+  if (!ov) return renderSkeleton('overview');
+  const counts = isObj(ov.counts) ? ov.counts : {};
+  const sys = isObj(ov.system) ? ov.system : {};
+  const db = isObj(sys.database) ? sys.database : {};
+  const instances = Array.isArray(ov.instances) ? ov.instances : asArray(state.instances);
+  const online = num(counts.instancesOnline);
+  const totalInstances = num(counts.instances);
+  const notOnline = Math.max(0, totalInstances - online);
+  const browserPages = num(counts.browserPages);
+  const browserConnections = num(counts.browserConnections);
+  const sessionsOnline = num(counts.sessionsOnline);
+  const linksActive = num(counts.linksActive);
+  const linksTotal = num(counts.links);
+  const revokedCount = instances.filter((inst) => inst?.status === 'revoked').length;
+  const heapUsed = num(sys.heapUsedBytes);
+  const heapTotal = num(sys.heapTotalBytes);
+  const memPercent = heapTotal > 0 ? clamp(Math.round((heapUsed / heapTotal) * 100), 0, 100) : 0;
+  const publicUrl = String(ov.publicUrl || state.boot?.publicUrl || '');
+  const safePublic = safeHttpUrl(publicUrl);
+  let publicHost = publicUrl;
+  try { publicHost = new URL(publicUrl).host; } catch { /* keep raw */ }
+  const dbExists = db.exists !== false;
+  const dbBytes = num(db.bytes);
+  const dbHealthy = dbExists && dbBytes > 0;
+  const shownInstances = instances.slice(0, 6);
+  const recent = asArray(state.recentAudit).slice(0, 6);
+
+  const instanceRows = shownInstances.map((inst) => {
+    const st = instanceStatus(inst);
+    const versionParts = [];
+    if (inst.plugin_version) versionParts.push(`plugin ${inst.plugin_version}`);
+    if (inst.dsh_version) versionParts.push(`DSH ${inst.dsh_version}`);
+    return `
+      <tr>
+        <td data-label="实例">
+          <div class="compact-instance">
+            <span class="instance-avatar">${esc((labelOfInstance(inst).trim()[0] || 'D').toUpperCase())}</span>
+            <div class="grow">
+              <strong title="${esc(labelOfInstance(inst))}">${esc(labelOfInstance(inst))}</strong>
+              <span>${esc(shortId(inst.id, 14))}</span>
+            </div>
+          </div>
+        </td>
+        <td data-label="状态"><span class="status-pill tone-${st.tone}">${st.label}</span></td>
+        <td data-label="版本"><span class="version-row">${versionParts.length ? `<span class="version-pill">${esc(versionParts.join(' · '))}</span>` : '<span class="version-pill empty">版本未上报</span>'}</span></td>
+        <td data-label="会话"><span class="cell-count">${num(inst.activeSessions)}<small>会话 · ${num(inst.browserClients)} 页面</small></span></td>
+        <td data-label="最近在线">${relTag(inst.last_seen_at, '尚未连接')}</td>
+      </tr>`;
+  }).join('');
+
+  const instancesTable = shownInstances.length ? `
+    <div class="table-scroll">
+      <table class="data-table compact-table responsive">
+        <thead><tr><th>实例</th><th>状态</th><th>版本</th><th>活跃会话</th><th>最近在线</th></tr></thead>
+        <tbody>${instanceRows}</tbody>
+      </table>
+    </div>` : `
+    <div class="empty-state">
+      <span class="empty-icon">${icon('server', 25)}</span>
+      <h3>还没有 DSH 实例接入</h3>
+      <p>生成一枚连接密钥，在 DSH 插件中完成接入。实例上线后，这里会实时显示它的状态。</p>
+      <a href="#keys" class="btn btn-primary btn-sm">${icon('plus', 15)}<span>生成连接密钥</span></a>
+    </div>`;
+
+  const recentHtml = recent.length ? `<div class="recent-stream">${recent.map(renderRecentAuditItem).join('')}</div>` : `
+    <div class="empty-state">
+      <span class="empty-icon orange">${icon('activity', 24)}</span>
+      <h3>暂无审计事件</h3>
+      <p>登录、接入实例或创建链接后，操作记录会出现在这里。</p>
+    </div>`;
+
+  return `
+    <section class="overview-hero" aria-labelledby="overviewHeroTitle">
+      <div class="hero-copy">
+        <p class="hero-eyebrow"><span class="signal-dot"></span>实时总览 · NETWORK PULSE</p>
+        <h1 class="hero-title" id="overviewHeroTitle">让每一条会话，<br><em>都有回响。</em></h1>
+        <p class="hero-lead">中继服务运行中。当前有 ${online} 个 DSH 实例在线，${browserPages} 个浏览器页面正在接收实时更新。</p>
+        <div class="hero-actions">
+          <a class="btn btn-on-dark" href="#keys">${icon('plus', 16)}<span>生成连接密钥</span></a>
+          <a class="btn btn-ghost-on-dark" href="#links"><span>管理会话链接</span>${icon('arrowRight', 15)}</a>
+        </div>
+        <div class="hero-meta">
+          <span>${icon('globe', 12)} ${esc(publicHost || '公开地址未设置')}</span>
+          <span>${icon('clock', 12)} 服务运行 ${esc(fmtDuration(ov.uptimeSeconds))}</span>
+        </div>
+      </div>
+      <div class="hero-metrics">
+        <div class="hero-main-metric">
+          <div class="hero-metric-label"><span>在线 DSH 实例</span><span class="pulse-label"><i></i> LIVE</span></div>
+          <div class="hero-num-row"><span class="hero-num">${online}</span><span class="hero-den">/ ${totalInstances}</span></div>
+          <p class="hero-num-note"><strong>${online > 0 ? '信号在线，实时同步中' : '等待第一个实例接入'}</strong> · ${notOnline} 个实例未在线${revokedCount ? `（含 ${revokedCount} 个已撤销）` : ''}</p>
+        </div>
+        <div class="hero-submetrics">
+          <div class="hero-submetric"><strong>${browserPages}</strong><span>浏览器页面 · ${browserConnections} 个连接</span></div>
+          <div class="hero-submetric"><strong>${sessionsOnline}</strong><span>活跃会话 · ${linksActive} 条启用链接</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="stats-grid" aria-label="关键指标">
+      <article class="stat-card accent-mint">
+        <span class="stat-icon">${icon('server', 19)}</span>
+        <div class="stat-content">
+          <span class="stat-label">DSH 实例</span>
+          <span class="stat-value">${online}<small>/ ${totalInstances} 在线</small></span>
+          <span class="stat-note">全部接入实例与实时在线数</span>
+        </div>
+      </article>
+      <article class="stat-card accent-orange">
+        <span class="stat-icon">${icon('monitor', 19)}</span>
+        <div class="stat-content">
+          <span class="stat-label">浏览器客户端</span>
+          <span class="stat-value">${browserPages}<small>个页面</small></span>
+          <span class="stat-note">${browserConnections} 个 WebSocket 连接</span>
+        </div>
+      </article>
+      <article class="stat-card accent-blue">
+        <span class="stat-icon">${icon('link', 19)}</span>
+        <div class="stat-content">
+          <span class="stat-label">活跃会话</span>
+          <span class="stat-value">${sessionsOnline}<small>个</small></span>
+          <span class="stat-note">启用链接 ${linksActive} / 全部 ${linksTotal}</span>
+        </div>
+      </article>
+      <article class="stat-card accent-gold">
+        <span class="stat-icon">${icon('upload', 19)}</span>
+        <div class="stat-content">
+          <span class="stat-label">临时上传</span>
+          <span class="stat-value">${num(counts.uploadsActive)}<small>个进行中</small></span>
+          <span class="stat-note">管理员会话 ${num(counts.adminSessions)} 个</span>
+        </div>
+      </article>
+    </section>
+
+    <div class="overview-layout">
+      <div class="overview-col">
+        <section class="panel panel-flush" aria-labelledby="overviewInstancesTitle">
+          <div class="panel-head">
+            <div class="panel-heading">
+              <span class="panel-kicker">CONNECTED INSTANCES</span>
+              <h2 class="panel-title" id="overviewInstancesTitle">DSH 实例</h2>
+              <p class="panel-sub">${online} 个在线，共 ${totalInstances} 个实例${revokedCount ? ` · ${revokedCount} 个已撤销` : ''}</p>
+            </div>
+            <a class="link-arrow" href="#instances"><span>查看全部</span>${icon('arrowRight', 14)}</a>
+          </div>
+          <div class="panel-body" style="padding:14px 0 0">${instancesTable}</div>
+        </section>
+
+        <section class="panel panel-flush" aria-labelledby="overviewAuditTitle">
+          <div class="panel-head">
+            <div class="panel-heading">
+              <span class="panel-kicker">RECENT ACTIVITY</span>
+              <h2 class="panel-title" id="overviewAuditTitle">最近动态</h2>
+              <p class="panel-sub">来自中继服务的最新审计事件</p>
+            </div>
+            <a class="link-arrow" href="#audit"><span>全部日志</span>${icon('arrowRight', 14)}</a>
+          </div>
+          <div class="panel-body" style="padding:14px 0 6px">${recentHtml}</div>
+        </section>
+      </div>
+
+      <div class="overview-col overview-col-right">
+        <section class="panel system-panel" aria-labelledby="systemPanelTitle">
+          <div class="panel-head">
+            <div class="panel-heading">
+              <span class="panel-kicker">SYSTEM VITALS</span>
+              <h2 class="panel-title" id="systemPanelTitle">服务体征</h2>
+              <p class="panel-sub">中继进程与本地存储的即时状态</p>
+            </div>
+            <span class="system-signal" title="${dbHealthy ? '服务状态正常' : '请留意存储状态'}"><span class="system-signal-dot ${dbHealthy ? '' : 'warn'}"></span><span class="status-pill no-dot tone-${dbHealthy ? 'online' : 'expired'}">${dbHealthy ? '运行正常' : '需要关注'}</span></span>
+          </div>
+          <div class="panel-body">
+            <div class="memory-block">
+              <div class="memory-head"><span>堆内存使用</span><strong>${esc(fmtBytes(heapUsed))} / ${esc(fmtBytes(heapTotal))} · ${memPercent}%</strong></div>
+              <div class="memory-track" role="progressbar" aria-label="堆内存使用率" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${memPercent}"><div class="memory-fill" style="width:${memPercent}%"></div></div>
+              <div class="memory-foot"><span>RSS ${esc(fmtBytes(sys.rssBytes))}</span><span>CPU 累计 ${esc(fmtCpu(num(sys.cpuUserMs) + num(sys.cpuSystemMs)))}</span></div>
+            </div>
+            <div class="metric-grid">
+              <div class="metric-item"><span class="metric-label">VERSION</span><span class="metric-value mono">v${esc(ov.version ?? '—')}</span></div>
+              <div class="metric-item"><span class="metric-label">UPTIME</span><span class="metric-value mono">${esc(fmtDuration(ov.uptimeSeconds))}</span></div>
+              <div class="metric-item"><span class="metric-label">DATABASE</span><span class="metric-value ${dbHealthy ? 'ok' : ''}">${dbHealthy ? '已就绪' : dbExists ? '空数据库' : '尚未创建'} · ${esc(fmtBytes(dbBytes))}</span></div>
+              <div class="metric-item"><span class="metric-label">RUNTIME</span><span class="metric-value mono">Node ${esc(sys.node ?? '—')} · ${esc(sys.platform ?? '—')}/${esc(sys.arch ?? '—')}</span></div>
+              <div class="metric-item"><span class="metric-label">PROCESS</span><span class="metric-value mono">PID ${esc(sys.pid ?? '—')}</span></div>
+              <div class="metric-item"><span class="metric-label">ADMIN SESSIONS</span><span class="metric-value mono">${num(counts.adminSessions)} 个登录会话</span></div>
+            </div>
+            <div class="system-foot">
+              <span class="db-state"><i class="${dbHealthy ? '' : 'warn'}"></i>${dbHealthy ? 'SQLite 存储正常' : '请检查数据库文件'}</span>
+              <span class="public-url-line">${safePublic ? `<a href="${esc(safePublic)}" target="_blank" rel="noopener noreferrer" title="${esc(publicUrl)}">${esc(publicHost)}</a>` : `<span class="mono">${esc(publicHost || '—')}</span>`}<button type="button" class="inline-icon-btn" data-copy="${esc(publicUrl)}" aria-label="复制公开地址" title="复制公开地址">${icon('copy', 14)}</button></span>
+            </div>
+          </div>
+        </section>
+
+        <section class="quick-card" aria-labelledby="quickStartTitle">
+          <span class="quick-kicker">QUICK START</span>
+          <h3 id="quickStartTitle">三步，接通你的 DSH</h3>
+          <p>把本机会话带到手边，从生成第一枚连接密钥开始。</p>
+          <div class="quick-steps">
+            <div class="quick-step"><b>1</b><span>生成一次性连接密钥，并设置有效时长。</span></div>
+            <div class="quick-step"><b>2</b><span>在 DSH 插件中填入中继地址与连接密钥，完成接入。</span></div>
+            <div class="quick-step"><b>3</b><span>收到 Bark 提醒后打开会话链接，实时审批与回复。</span></div>
+          </div>
+          <div class="quick-actions">
+            <a href="#keys" class="btn btn-primary btn-sm">生成连接密钥 ${icon('arrowRight', 14)}</a>
+            <a href="#settings" class="btn btn-ghost btn-sm">检查服务设置</a>
+          </div>
+        </section>
+      </div>
+    </div>`;
+}
+
+function safeHttpUrl(value) {
+  try {
+    const url = new URL(String(value ?? ''));
+    return (url.protocol === 'http:' || url.protocol === 'https:') ? url.href : '';
+  } catch { return ''; }
+}
+
+/* --------------------------------------------------------------------------
+   DSH instances
+   -------------------------------------------------------------------------- */
+
+function renderInstances() {
+  const instances = Array.isArray(state.instances) ? state.instances : [];
+  const meta = VIEW_META.instances;
+  const online = instances.filter((inst) => inst?.online && inst?.status !== 'revoked').length;
+  const revoked = instances.filter((inst) => inst?.status === 'revoked').length;
+  const offline = instances.length - online - revoked;
+  const head = `
+    <div class="view-head">
+      <div class="view-head-copy">
+        <p class="eyebrow">${esc(meta.kicker)}</p>
+        <h1>${esc(meta.title)}</h1>
+        <p>${esc(meta.desc)}</p>
+      </div>
+      <div class="view-actions">
+        <a class="btn btn-primary" href="#keys">${icon('plus', 16)}<span>生成连接密钥</span></a>
+      </div>
+    </div>`;
+  if (!instances.length) {
+    return `${head}
+      <div class="summary-strip" aria-label="实例概况">
+        <div class="summary-item"><strong>0</strong><span>全部实例</span></div>
+        <div class="summary-item"><strong>0</strong><span>在线实例</span></div>
+        <div class="summary-item"><strong>0</strong><span>离线实例</span></div>
+        <div class="summary-item"><strong>0</strong><span>已撤销</span></div>
+      </div>
+      <div class="panel panel-flush">
+        <div class="empty-state">
+          <span class="empty-icon">${icon('server', 26)}</span>
+          <h3>还没有 DSH 实例接入</h3>
+          <p>生成一枚一次性连接密钥，在 DSH Relay 插件中完成配置。实例接入后，可以在这里查看版本、重命名或撤销访问。</p>
+          <a class="btn btn-primary btn-sm" href="#keys">${icon('key', 15)}<span>生成第一枚连接密钥</span></a>
+        </div>
+      </div>`;
+  }
+  const rows = instances.map((inst) => {
+    const st = instanceStatus(inst);
+    const id = String(inst.id ?? '');
+    const name = labelOfInstance(inst);
+    const revokedRow = inst.status === 'revoked';
+    const pluginVersion = String(inst.plugin_version || '').trim();
+    const dshVersion = String(inst.dsh_version || '').trim();
+    return `
+      <tr class="${revokedRow ? 'row-muted' : ''}">
+        <td data-label="实例" class="instance-name-col">
+          <div class="cell-inline" style="align-items:flex-start;gap:9px;flex-wrap:nowrap">
+            <span class="instance-avatar" style="margin-top:2px">${esc((name.trim()[0] || 'D').toUpperCase())}</span>
+            <div class="grow">
+              <form class="name-edit-form" data-form="rename-instance" data-id="${esc(id)}" data-original="${esc(String(inst.label ?? ''))}" novalidate>
+                <input class="name-edit-input" name="label" type="text" value="${esc(String(inst.label ?? ''))}" maxlength="80" placeholder="未命名实例" autocomplete="off" spellcheck="false" aria-label="实例名称，可直接修改后保存" ${revokedRow ? '' : ''}>
+                <button type="submit" class="name-edit-save" disabled title="保存名称">保存</button>
+              </form>
+              <div class="id-line" style="margin-top:3px">
+                <span class="copy-text" title="${esc(id)}">${esc(id)}</span>
+                <button type="button" class="inline-icon-btn" data-copy="${esc(id)}" aria-label="复制实例 ID" title="复制实例 ID">${icon('copy', 13)}</button>
+              </div>
+            </div>
+          </div>
+        </td>
+        <td data-label="状态">
+          <div class="cell-stack">
+            <span><span class="status-pill tone-${st.tone}">${st.label}</span></span>
+            <span class="cell-sub">${inst.online ? '实时连接中' : revokedRow ? '访问已撤销' : '等待插件上线'}</span>
+          </div>
+        </td>
+        <td data-label="版本">
+          <div class="version-row">
+            ${pluginVersion ? `<span class="version-pill" title="插件版本">plugin ${esc(pluginVersion)}</span>` : '<span class="version-pill empty">plugin 未上报</span>'}
+            ${dshVersion ? `<span class="version-pill" title="DSH 版本">DSH ${esc(dshVersion)}</span>` : '<span class="version-pill empty">DSH 未上报</span>'}
+          </div>
+        </td>
+        <td data-label="最近连接">
+          <div class="cell-stack">
+            <span class="cell-strong">${relTag(inst.last_seen_at, '尚未连接')}</span>
+            <span class="cell-sub" title="最近连接 IP">${esc(inst.last_ip || inst.enrolled_ip || '暂无 IP 记录')}</span>
+          </div>
+        </td>
+        <td data-label="会话 / 页面">
+          <div class="instance-counts">
+            <span><strong>${num(inst.activeSessions)}</strong>活跃会话</span>
+            <span><strong>${num(inst.browserClients)}</strong>浏览器</span>
+            <span class="muted">共 ${num(inst.session_count)} 链接</span>
+          </div>
+        </td>
+        <td data-label="操作" class="cell-actions">
+          <div class="row-actions">
+            <a class="btn btn-soft btn-sm" href="#links" data-action="view-instance-links" data-id="${esc(id)}">${icon('link', 14)}<span>会话链接</span></a>
+            ${revokedRow
+              ? `<button type="button" class="btn btn-soft btn-sm" data-action="restore-instance" data-id="${esc(id)}" data-label="${esc(name)}">${icon('play', 13)}<span>恢复实例</span></button>`
+              : `<button type="button" class="btn btn-outline-danger btn-sm" data-action="revoke-instance" data-id="${esc(id)}" data-label="${esc(name)}">${icon('ban', 14)}<span>撤销</span></button>`}
+          </div>
+        </td>
+      </tr>`;
+  }).join('');
+  return `${head}
+    <div class="summary-strip" aria-label="实例概况">
+      <div class="summary-item"><strong>${instances.length}</strong><span>全部实例</span></div>
+      <div class="summary-item"><strong class="summary-accent">${online}</strong><span>在线实例</span></div>
+      <div class="summary-item"><strong>${offline}</strong><span>离线实例</span></div>
+      <div class="summary-item"><strong>${revoked}</strong><span>已撤销</span></div>
+    </div>
+    <section class="panel panel-flush instances-panel" aria-labelledby="instancesTableTitle">
+      <div class="panel-head">
+        <div class="panel-heading">
+          <span class="panel-kicker">ENROLLED INSTANCES</span>
+          <h2 class="panel-title" id="instancesTableTitle">已接入的实例</h2>
+          <p class="panel-sub">点击名称即可就地重命名；按 Enter 保存，Esc 取消。名称仅用于控制台展示。</p>
+        </div>
+      </div>
+      <div class="panel-body" style="padding:14px 0 0">
+        <div class="table-scroll">
+          <table class="data-table responsive">
+            <thead><tr><th>实例</th><th>状态</th><th>版本</th><th>最近连接</th><th>会话 / 页面</th><th style="text-align:right">操作</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      </div>
+      <div class="instances-note">${icon('info', 15)}<span>撤销实例会立即断开其插件连接，并关闭该实例名下所有打开的会话页面；恢复后需要等待插件重新上线。</span></div>
+    </section>`;
+}
+
+function updateRenameFormState(form) {
+  if (!form) return;
+  const input = form.querySelector('[name="label"]');
+  const save = form.querySelector('.name-edit-save');
+  if (!input || !save) return;
+  const value = input.value.trim();
+  save.disabled = !value || value === String(form.dataset.original ?? '');
+}
+
+async function submitRenameInstance(form) {
+  const id = form.dataset.id || '';
+  const input = form.querySelector('[name="label"]');
+  const save = form.querySelector('.name-edit-save');
+  const original = String(form.dataset.original ?? '');
+  if (!input) return;
+  const label = input.value.trim();
+  if (!label) {
+    setFormAlert(null, '');
+    showToast('实例名称不能为空。', 'error');
+    input.value = original;
+    updateRenameFormState(form);
+    input.focus();
+    return;
+  }
+  if (label === original) { updateRenameFormState(form); return; }
+  setBusy(save, true, '保存中…');
+  try {
+    await api('/admin/api/instances/rename', { method: 'POST', csrf: true, body: { id, label } });
+    showToast('实例名称已更新', 'success', { duration: 2600 });
+    await loadView('instances', { skeleton: false, quiet: true });
+  } catch (error) {
+    if (save?.isConnected) setBusy(save, false);
+    if (!error?.isAuth) showToast(error?.message || '重命名失败，请稍后重试。', 'error');
+  }
+}
+
+async function instanceStatusFlow(btn, restore) {
+  const id = btn.dataset.id || '';
+  const label = btn.dataset.label || '该实例';
+  const confirmed = await confirmDialog(restore ? {
+    title: '恢复 DSH 实例？',
+    eyebrow: '恢复访问',
+    message: `将恢复实例「<strong>${esc(label)}</strong>」的接入资格。`,
+    confirmText: '恢复实例',
+    tone: 'primary',
+    warning: '恢复不会自动重新启用已停用的会话链接；插件需要重新连接后，实例才会显示在线。',
+  } : {
+    title: '撤销 DSH 实例？',
+    eyebrow: '撤销访问',
+    message: `将撤销实例「<strong>${esc(label)}</strong>」的接入资格，并立即断开它的插件连接。`,
+    confirmText: '确认撤销',
+    warning: '该实例名下所有正在打开的会话页面都会被关闭，相关会话链接将被停用，无法继续通过旧链接访问。',
+  });
+  if (!confirmed) return;
+  setBusy(btn, true, restore ? '恢复中…' : '撤销中…');
+  try {
+    await api('/admin/api/instances/status', { method: 'POST', csrf: true, body: { id, status: restore ? 'active' : 'revoked' } });
+    showToast(restore ? '实例已恢复，等待插件重新连接。' : '实例已撤销，相关会话已断开。', 'success');
+    await loadView('instances', { skeleton: false, quiet: true });
+  } catch (error) {
+    if (btn?.isConnected) setBusy(btn, false);
+    if (!error?.isAuth) showToast(error?.message || '操作失败，请稍后重试。', 'error');
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Enrollment keys
+   -------------------------------------------------------------------------- */
+
+const KEY_STATUS = {
+  unused: { label: '待使用', tone: 'unused' },
+  used: { label: '已使用', tone: 'used' },
+  expired: { label: '已过期', tone: 'expired' },
+  revoked: { label: '已撤销', tone: 'revoked' },
+};
+
+function getFilteredKeys() {
+  const keys = Array.isArray(state.keys) ? state.keys : [];
+  const filter = state.filters.keysFilter || 'all';
+  let list = keys.filter((key) => filter === 'all' || key.status === filter);
+  const q = state.filters.keysQuery.trim().toLowerCase();
+  if (q) {
+    list = list.filter((key) => [key.label, key.id, key.instanceLabel, key.usedBy]
+      .some((value) => String(value ?? '').toLowerCase().includes(q)));
+  }
+  return list;
+}
+
+function renderKeysTable(keys) {
+  if (!keys.length) {
+    const hasAny = Array.isArray(state.keys) && state.keys.length > 0;
+    if (hasAny) {
+      return `<div class="empty-state">
+        <span class="empty-icon orange">${icon('search', 24)}</span>
+        <h3>没有符合条件的密钥</h3>
+        <p>换一个关键词，或清除当前筛选条件后再试。</p>
+        <button type="button" class="btn btn-soft btn-sm" data-action="reset-key-filters">清除筛选条件</button>
+      </div>`;
+    }
+    return `<div class="empty-state">
+      <span class="empty-icon orange">${icon('key', 25)}</span>
+      <h3>还没有连接密钥</h3>
+      <p>在左侧填写实例名称并选择有效期，生成第一枚一次性连接密钥。</p>
+    </div>`;
+  }
+  const rows = keys.map((key) => {
+    const st = KEY_STATUS[key.status] || { label: '未知状态', tone: 'neutral' };
+    const id = String(key.id ?? '');
+    const label = String(key.label || '未命名密钥');
+    const statusTime = key.status === 'used' && validDate(key.usedAt)
+      ? `使用于 ${fmtShort(key.usedAt)}`
+      : key.status === 'revoked' && validDate(key.revokedAt)
+        ? `撤销于 ${fmtShort(key.revokedAt)}`
+        : `到期 ${relTime(key.expiresAt)}`;
+    const linked = key.usedBy || key.instanceLabel
+      ? `<span class="cell-strong">${esc(key.instanceLabel || '已关联实例')}</span><span class="cell-sub mono">${esc(shortId(key.usedBy, 12))}</span>`
+      : key.status === 'unused' ? '<span class="cell-sub">等待 DSH 接入</span>' : '<span class="muted">—</span>';
+    return `
+      <tr class="${key.status === 'revoked' ? 'row-muted' : ''}">
+        <td data-label="名称" class="key-label-cell">
+          <span class="cell-strong">${esc(label)}</span>
+          <span class="id-line" style="margin-top:2px">
+            <span class="copy-text" title="${esc(id)}">${esc(shortId(id, 15))}</span>
+            <button type="button" class="inline-icon-btn" data-copy="${esc(id)}" aria-label="复制密钥 ID" title="复制密钥 ID">${icon('copy', 13)}</button>
+          </span>
+        </td>
+        <td data-label="状态"><span class="status-pill tone-${st.tone}">${esc(st.label)}</span></td>
+        <td data-label="创建 / 到期" class="key-status-time">
+          <div class="cell-stack">
+            <span class="cell-strong">${esc(fmtShort(key.createdAt))}</span>
+            <span class="cell-sub" title="到期：${esc(fmtFull(key.expiresAt))}">${esc(statusTime)}</span>
+          </div>
+        </td>
+        <td data-label="关联实例"><div class="cell-stack">${linked}</div></td>
+        <td data-label="操作" class="cell-actions">
+          ${key.status === 'unused'
+            ? `<button type="button" class="btn btn-outline-danger btn-sm" data-action="revoke-key" data-id="${esc(id)}">${icon('ban', 14)}<span>撤销</span></button>`
+            : '<span class="muted">—</span>'}
+        </td>
+      </tr>`;
+  }).join('');
+  return `<div class="table-scroll">
+    <table class="data-table responsive">
+      <thead><tr><th>名称</th><th>状态</th><th>创建 / 到期</th><th>关联实例</th><th style="text-align:right">操作</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+  </div>`;
+}
+
+function renderKeysListHostText() {
+  const all = Array.isArray(state.keys) ? state.keys : [];
+  const count = getFilteredKeys().length;
+  const filtered = state.filters.keysFilter !== 'all' || state.filters.keysQuery.trim() !== '';
+  return filtered ? `显示 ${count} / ${all.length} 枚` : `共 ${all.length} 枚连接密钥`;
+}
+
+function updateKeysListHost() {
+  const host = $('#keysListHost');
+  if (host) host.innerHTML = renderKeysTable(getFilteredKeys());
+  const count = $('#keysResultCount');
+  if (count) count.textContent = renderKeysListHostText();
+  const clear = $('#keySearchClear');
+  if (clear) clear.hidden = !state.filters.keysQuery;
+}
+
+function renderKeys() {
+  if (!Array.isArray(state.keys)) return renderSkeleton('keys');
+  const keys = state.keys;
+  const meta = VIEW_META.keys;
+  const counts = { all: keys.length, unused: 0, used: 0, expired: 0, revoked: 0 };
+  keys.forEach((key) => { if (Object.prototype.hasOwnProperty.call(counts, key.status)) counts[key.status] += 1; });
+  const filterButtons = [['all', '全部'], ['unused', '待使用'], ['used', '已使用'], ['expired', '已过期'], ['revoked', '已撤销']]
+    .map(([value, label]) => `<button type="button" class="filter-chip ${state.filters.keysFilter === value ? 'is-active' : ''}" data-action="set-keys-filter" data-filter="${value}" aria-pressed="${state.filters.keysFilter === value}">${label} ${counts[value]}</button>`).join('');
+  return `
+    <div class="view-head">
+      <div class="view-head-copy">
+        <p class="eyebrow">${esc(meta.kicker)}</p>
+        <h1>${esc(meta.title)}</h1>
+        <p>${esc(meta.desc)}</p>
+      </div>
+      <div class="view-actions">
+        <span class="status-pill no-dot tone-info">${icon('key', 13)} 一次性凭证</span>
+      </div>
+    </div>
+    <div class="keys-layout">
+      <section class="create-key-panel" aria-labelledby="createKeyTitle">
+        <span class="panel-kicker">NEW ENROLLMENT KEY</span>
+        <h2 id="createKeyTitle">接入新的 DSH 实例</h2>
+        <p>创建一枚一次性密钥并交给 DSH 插件。密钥仅在生成时完整显示一次，服务端只保存它的摘要。</p>
+        <form class="create-key-form" data-form="create-key" novalidate>
+          <div class="form-alert on-dark" data-form-alert role="alert" hidden></div>
+          <div class="field">
+            <label class="field-label" for="keyLabel">实例名称</label>
+            <input class="input" id="keyLabel" name="label" type="text" maxlength="80" placeholder="例如：我的工作电脑" autocomplete="off" required>
+          </div>
+          <div class="field">
+            <label class="field-label" for="keyTtl">有效期</label>
+            <select class="input" id="keyTtl" name="ttlMinutes">
+              <option value="5">5 分钟</option>
+              <option value="15" selected>15 分钟</option>
+              <option value="60">1 小时（60 分钟）</option>
+              <option value="1440">24 小时（1440 分钟）</option>
+            </select>
+          </div>
+          <button type="submit" class="btn btn-on-dark btn-block btn-lg">${icon('key', 17)}<span>生成连接密钥</span></button>
+        </form>
+        <ol class="key-steps">
+          <li><b>1</b><span>生成密钥，并立即复制或保存到安全位置。</span></li>
+          <li><b>2</b><span>在 DSH 插件配置中填写中继地址与这枚密钥。</span></li>
+          <li><b>3</b><span>实例完成接入后，密钥自动标记为「已使用」。</span></li>
+        </ol>
+      </section>
+
+      <section class="panel panel-flush key-list-panel" aria-labelledby="keyListTitle">
+        <div class="panel-head">
+          <div class="panel-heading">
+            <span class="panel-kicker">ENROLLMENT KEY LEDGER</span>
+            <h2 class="panel-title" id="keyListTitle">连接密钥记录</h2>
+            <p class="panel-sub">待使用的密钥可以撤销；已使用、已过期或已撤销的密钥会保留用于追溯。</p>
+          </div>
+          <span class="chip" id="keysResultCount">${esc(renderKeysListHostText())}</span>
+        </div>
+        ${keys.length ? `
+          <div class="toolbar">
+            <div class="toolbar-left" style="flex:1 1 240px">
+              <div class="search-box">
+                ${icon('search', 16)}
+                <input class="input" id="keySearch" type="search" value="${esc(state.filters.keysQuery)}" placeholder="搜索名称、密钥 ID 或关联实例…" autocomplete="off" aria-label="搜索连接密钥">
+                <button type="button" class="search-clear" id="keySearchClear" data-action="clear-keys-search" aria-label="清除搜索" ${state.filters.keysQuery ? '' : 'hidden'}>${icon('x', 14)}</button>
+              </div>
+            </div>
+            <div class="filter-chips" role="group" aria-label="按状态筛选连接密钥">${filterButtons}</div>
+          </div>` : ''}
+        <div id="keysListHost">${renderKeysTable(getFilteredKeys())}</div>
+      </section>
+    </div>`;
+}
+
+function openSecretModal(key, ttlMinutes) {
+  const secret = String(key?.secret ?? '');
+  const ttl = Number(key?.ttlMinutes || ttlMinutes || 0);
+  openModal({
+    title: '连接密钥已生成',
+    eyebrow: '仅显示一次 · ONE-TIME SECRET',
+    size: 'md',
+    body: `
+      <div class="modal-secret-hero">
+        <span class="modal-secret-icon">${icon('key', 21)}</span>
+        <div>
+          <strong>${esc(key.label || '新 DSH 实例')}</strong>
+          <span>请立即复制并妥善保存这枚密钥</span>
+        </div>
+      </div>
+      <div class="secret-display">
+        <code class="secret-code">${esc(secret)}</code>
+        <button type="button" class="secret-copy" data-copy="${esc(secret)}" data-copy-label aria-label="复制连接密钥">${icon('copy', 15)}<span>复制密钥</span></button>
+      </div>
+      <div class="one-time-note">${icon('alert', 17)}<span>关闭此窗口后将无法再次查看完整密钥。中继服务器只保存它的摘要，遗失后需要重新生成。</span></div>
+      <ul class="secret-meta">
+        <li><strong>有效期</strong> · ${ttl > 0 ? `${esc(ttl >= 60 ? `${ttl / 60} 小时` : `${ttl} 分钟`)}` : '按默认设置'}</li>
+        <li><strong>到期时间</strong> · ${esc(fmtFull(key.expiresAt))}</li>
+        <li><strong>密钥 ID</strong> · <span class="mono">${esc(shortId(key.id, 16))}</span></li>
+      </ul>`,
+    footer: `<button type="button" class="btn btn-primary" data-action="close-modal">${icon('check', 16)}<span>我已保存，关闭</span></button>`,
+  });
+}
+
+async function submitCreateKey(form) {
+  const alertBox = form.querySelector('[data-form-alert]');
+  const labelInput = form.querySelector('[name="label"]');
+  const ttlSelect = form.querySelector('[name="ttlMinutes"]');
+  const submit = form.querySelector('button[type="submit"]');
+  const label = String(labelInput?.value || '').trim();
+  if (!label) {
+    setFormAlert(alertBox, '请先填写实例名称。');
+    labelInput?.focus();
+    return;
+  }
+  const allowedTtl = [5, 15, 60, 1440];
+  let ttlMinutes = Number(ttlSelect?.value);
+  if (!allowedTtl.includes(ttlMinutes)) ttlMinutes = 15;
+  setFormAlert(alertBox, '');
+  setBusy(submit, true, '正在生成…');
+  try {
+    const data = await api('/admin/api/keys', { method: 'POST', csrf: true, body: { label, ttlMinutes } });
+    const key = isObj(data.key) ? data.key : {};
+    const listEntry = {
+      id: key.id, label: key.label || label, status: 'unused',
+      createdAt: key.createdAt, expiresAt: key.expiresAt,
+      usedAt: null, usedBy: null, revokedAt: null, instanceLabel: null,
+    };
+    state.keys = [listEntry, ...(Array.isArray(state.keys) ? state.keys : [])];
+    state.filters.keysQuery = '';
+    state.filters.keysFilter = 'all';
+    renderCurrentView();
+    openSecretModal({ ...key, label: label }, ttlMinutes);
+  } catch (error) {
+    if (submit?.isConnected) setBusy(submit, false);
+    if (!error?.isAuth) {
+      if (alertBox?.isConnected) setFormAlert(alertBox, error?.message || '生成失败，请稍后重试。'); else showToast(error?.message || '生成失败，请稍后重试。', 'error');
+    }
+  }
+}
+
+async function revokeKeyFlow(btn) {
+  const id = btn.dataset.id || '';
+  const key = (state.keys || []).find((item) => item.id === id);
+  if (!key) return;
+  const confirmed = await confirmDialog({
+    title: '撤销连接密钥？',
+    eyebrow: '撤销密钥',
+    message: `将撤销密钥「<strong>${esc(key.label || '未命名密钥')}</strong>」。撤销后，这枚密钥不能再用于接入新的 DSH 实例。`,
+    confirmText: '确认撤销',
+    warning: '此操作不可恢复；已经完成接入的实例不会受到影响。',
+  });
+  if (!confirmed) return;
+  setBusy(btn, true, '撤销中…');
+  try {
+    await api('/admin/api/keys/revoke', { method: 'POST', csrf: true, body: { id } });
+    showToast('连接密钥已撤销', 'success');
+    await loadView('keys', { skeleton: false, quiet: true });
+  } catch (error) {
+    if (btn?.isConnected) setBusy(btn, false);
+    if (!error?.isAuth) showToast(error?.message || '撤销失败，请稍后重试。', 'error');
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Session links
+   -------------------------------------------------------------------------- */
+
+function getFilteredLinks() {
+  const all = Array.isArray(state.links) ? state.links : [];
+  let list = all;
+  const instanceId = state.filters.linksInstance;
+  if (instanceId) list = list.filter((link) => link.instance_id === instanceId);
+  if (state.filters.linksFilter === 'active') list = list.filter((link) => !link.disabled_at && link.instance_status !== 'revoked');
+  else if (state.filters.linksFilter === 'disabled') list = list.filter((link) => Boolean(link.disabled_at) || link.instance_status === 'revoked');
+  const q = state.filters.linksQuery.trim().toLowerCase();
+  if (q) {
+    list = list.filter((link) => [link.title, link.instance_label, link.session_id, link.token, link.id]
+      .some((value) => String(value ?? '').toLowerCase().includes(q)));
+  }
+  return list;
+}
+
+function linkIsDisabled(link) {
+  return Boolean(link?.disabled_at) || link?.instance_status === 'revoked';
+}
+
+function renderLinksTable(links) {
+  const all = Array.isArray(state.links) ? state.links : [];
+  if (!links.length) {
+    if (!all.length) {
+      return `<div class="empty-state">
+        <span class="empty-icon">${icon('link', 25)}</span>
+        <h3>还没有会话链接</h3>
+        <p>当在线的 DSH 会话触发 Bark 提醒时，中继会为它创建会话链接。先确认已有 DSH 实例成功接入。</p>
+        <a class="btn btn-primary btn-sm" href="#instances">${icon('server', 15)}<span>查看 DSH 实例</span></a>
+      </div>`;
+    }
+    return `<div class="empty-state">
+      <span class="empty-icon orange">${icon('search', 24)}</span>
+      <h3>没有符合条件的链接</h3>
+      <p>调整关键词或筛选条件，查看其他会话链接。</p>
+      <button type="button" class="btn btn-soft btn-sm" data-action="reset-link-filters">清除全部筛选</button>
+    </div>`;
+  }
+  const rows = links.map((link) => {
+    const token = String(link.token ?? '');
+    const revealed = state.revealedTokens.has(token);
+    const url = linkUrl(link);
+    const safeUrl = safeHttpUrl(url);
+    const disabled = linkIsDisabled(link);
+    const instanceRevoked = link.instance_status === 'revoked';
+    const title = linkTitle(link);
+    const instLabel = String(link.instance_label || '').trim() || labelOfInstance((state.instances || []).find((inst) => inst.id === link.instance_id));
+    let statusPill;
+    if (instanceRevoked) statusPill = '<span class="status-pill tone-revoked">实例已撤销</span>';
+    else if (link.disabled_at) statusPill = '<span class="status-pill tone-revoked">已停用</span>';
+    else if (link.instanceOnline) statusPill = '<span class="status-pill tone-online">在线</span>';
+    else statusPill = '<span class="status-pill tone-offline">DSH 离线</span>';
+    const gen = Math.max(1, Math.round(num(link.generation, 1)));
+    return `
+      <tr class="${disabled ? 'row-muted row-disabled' : ''}">
+        <td data-label="会话 / 令牌">
+          <div class="link-title-cell">
+            <span class="link-mark">${icon('link', 14)}</span>
+            <div class="grow">
+              <strong title="${esc(title)}">${esc(title)}</strong>
+              <span>会话 ${esc(shortId(link.session_id, 12))}${disabled && link.disabled_at ? ` · 停用于 ${esc(fmtShort(link.disabled_at))}` : ''}</span>
+              <div class="token-line" data-token="${esc(token)}">
+                <code class="token-mono ${revealed ? 'is-revealed' : ''}" data-token-mono title="${revealed ? '当前显示完整访问令牌' : '访问令牌已脱敏'}">${esc(revealed ? token : maskToken(token))}</code>
+                <span class="generation-badge" title="当前链接的旋转代数">G${gen}</span>
+                <span class="token-actions">
+                  <button type="button" class="inline-icon-btn" data-action="toggle-token" data-token="${esc(token)}" aria-label="${revealed ? '隐藏访问令牌' : '显示完整访问令牌'}" aria-pressed="${revealed}" title="${revealed ? '隐藏令牌' : '显示令牌'}">${icon(revealed ? 'eyeOff' : 'eye', 14)}</button>
+                  <button type="button" class="inline-icon-btn" data-copy="${esc(token)}" aria-label="复制访问令牌" title="复制访问令牌">${icon('copy', 14)}</button>
+                  <button type="button" class="inline-icon-btn" data-copy="${esc(url)}" aria-label="复制完整会话链接" title="复制完整会话链接">${icon('external', 14)}</button>
+                  ${!disabled && safeUrl ? `<a class="inline-icon-btn" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" aria-label="在新窗口打开会话链接" title="在新窗口打开">${icon('arrowUpRight', 14)}</a>` : ''}
+                </span>
+              </div>
+            </div>
+          </div>
+        </td>
+        <td data-label="所属实例"><div class="cell-stack"><span class="cell-strong">${esc(instLabel)}</span><span class="cell-sub mono">${esc(shortId(link.instance_id, 13))}</span></div></td>
+        <td data-label="状态">${statusPill}</td>
+        <td data-label="浏览器"><span class="cell-count">${num(link.browsers)}<small>页面</small></span></td>
+        <td data-label="最近访问">
+          <div class="cell-stack">
+            <span class="cell-strong">${relTag(link.last_access_at, '尚未访问')}</span>
+            <span class="cell-sub">${link.rotated_at ? `重置于 ${esc(fmtShort(link.rotated_at))}` : `创建于 ${esc(fmtShort(link.created_at))}`}</span>
+          </div>
+        </td>
+        <td data-label="操作" class="cell-actions">
+          ${disabled ? '<span class="muted">已失效</span>' : `<div class="row-actions">
+            <button type="button" class="btn btn-soft btn-sm" data-action="reset-link" data-token="${esc(token)}">${icon('rotate', 14)}<span>重置</span></button>
+            <button type="button" class="btn btn-outline-danger btn-sm" data-action="disable-link" data-token="${esc(token)}">${icon('ban', 14)}<span>停用</span></button>
+          </div>`}
+        </td>
+      </tr>`;
+  }).join('');
+  return `<div class="table-scroll">
+    <table class="data-table responsive">
+      <thead><tr><th>会话 / 令牌</th><th>所属实例</th><th>状态</th><th>浏览器</th><th>最近访问</th><th style="text-align:right">操作</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+  </div>`;
+}
+
+function updateLinksListHost() {
+  const host = $('#linksTableHost');
+  if (host) host.innerHTML = renderLinksTable(getFilteredLinks());
+  const count = $('#linksResultCount');
+  if (count) {
+    const all = Array.isArray(state.links) ? state.links.length : 0;
+    const shown = getFilteredLinks().length;
+    const filtered = state.filters.linksFilter !== 'all' || Boolean(state.filters.linksInstance) || state.filters.linksQuery.trim() !== '';
+    count.textContent = filtered ? `显示 ${shown} / ${all} 条` : `共 ${all} 条会话链接`;
+  }
+  const clear = $('#linkSearchClear');
+  if (clear) clear.hidden = !state.filters.linksQuery;
+}
+
+function renderLinks() {
+  if (!Array.isArray(state.links)) return renderSkeleton('links');
+  const links = state.links;
+  const meta = VIEW_META.links;
+  const activeCount = links.filter((link) => !linkIsDisabled(link)).length;
+  const onlineCount = links.filter((link) => !linkIsDisabled(link) && link.instanceOnline).length;
+  const disabledCount = links.length - activeCount;
+  const browsersTotal = links.reduce((sum, link) => sum + num(link.browsers), 0);
+  const instanceFilterId = state.filters.linksInstance;
+  let instanceFilterLabel = '';
+  if (instanceFilterId) {
+    const sample = links.find((link) => link.instance_id === instanceFilterId)
+      || (state.instances || []).find((inst) => inst.id === instanceFilterId)
+      || (state.overview?.instances || []).find((inst) => inst.id === instanceFilterId);
+    instanceFilterLabel = sample ? (labelOfInstance(sample) || sample.instance_label || shortId(instanceFilterId, 12)) : shortId(instanceFilterId, 12);
+  }
+  const filterButtons = [['all', '全部'], ['active', '已启用'], ['disabled', '已停用']]
+    .map(([value, label]) => `<button type="button" class="filter-chip ${state.filters.linksFilter === value ? 'is-active' : ''}" data-action="set-links-filter" data-filter="${value}" aria-pressed="${state.filters.linksFilter === value}">${label}</button>`).join('');
+  return `
+    <div class="view-head">
+      <div class="view-head-copy">
+        <p class="eyebrow">${esc(meta.kicker)}</p>
+        <h1>${esc(meta.title)}</h1>
+        <p>${esc(meta.desc)}</p>
+      </div>
+      <div class="view-actions">
+        <a class="btn btn-primary" href="#keys">${icon('plus', 16)}<span>生成连接密钥</span></a>
+      </div>
+    </div>
+    <div class="summary-strip" aria-label="会话链接概况">
+      <div class="summary-item"><strong>${links.length}</strong><span>全部链接</span></div>
+      <div class="summary-item"><strong class="summary-accent">${activeCount}</strong><span>已启用链接</span></div>
+      <div class="summary-item"><strong>${onlineCount}</strong><span>在线会话</span></div>
+      <div class="summary-item"><strong>${browsersTotal}</strong><span>浏览器页面</span></div>
+    </div>
+    <section class="panel panel-flush links-panel" aria-labelledby="linksPanelTitle">
+      <div class="panel-head">
+        <div class="panel-heading">
+          <span class="panel-kicker">SESSION LINK REGISTRY</span>
+          <h2 class="panel-title" id="linksPanelTitle">全部会话链接</h2>
+          <p class="panel-sub">令牌默认脱敏。重置会生成新令牌并立即让旧链接失效；停用会同时断开在线的浏览器页面。</p>
+        </div>
+        <span class="chip" id="linksResultCount">${(() => {
+          const filtered = state.filters.linksFilter !== 'all' || Boolean(state.filters.linksInstance) || state.filters.linksQuery.trim() !== '';
+          return filtered ? `显示 ${getFilteredLinks().length} / ${links.length} 条` : `共 ${links.length} 条会话链接`;
+        })()}</span>
+      </div>
+      <div class="toolbar">
+        <div class="toolbar-left" style="flex:1 1 240px">
+          <div class="search-box">
+            ${icon('search', 16)}
+            <input class="input" id="linkSearch" type="search" value="${esc(state.filters.linksQuery)}" placeholder="搜索会话标题、实例、令牌…" autocomplete="off" aria-label="搜索会话链接">
+            <button type="button" class="search-clear" id="linkSearchClear" data-action="clear-links-search" aria-label="清除搜索" ${state.filters.linksQuery ? '' : 'hidden'}>${icon('x', 14)}</button>
+          </div>
+          ${instanceFilterId ? `<span class="active-filter-chip"><span>实例：${esc(instanceFilterLabel)}</span><button type="button" data-action="clear-links-instance" aria-label="移除实例筛选条件" title="移除实例筛选">${icon('x', 12)}</button></span>` : ''}
+        </div>
+        <div class="filter-chips" role="group" aria-label="按状态筛选会话链接">${filterButtons}</div>
+      </div>
+      <div id="linksTableHost">${renderLinksTable(getFilteredLinks())}</div>
+      ${links.length ? `<div class="instances-note">${icon('shield', 15)}<span>会话链接等同于访问凭证，任何获得链接的人都可以查看会话并提交回复。请仅通过可信渠道发送，并在怀疑泄露时立即重置。${disabledCount ? ` 当前有 ${disabledCount} 条已失效链接。` : ''}</span></div>` : ''}
+    </section>`;
+}
+
+function updateTokenVisibility(token) {
+  const revealed = state.revealedTokens.has(token);
+  $all('.token-line').forEach((line) => {
+    if (line.dataset.token !== token) return;
+    const mono = line.querySelector('[data-token-mono]');
+    if (mono) {
+      mono.textContent = revealed ? token : maskToken(token);
+      mono.classList.toggle('is-revealed', revealed);
+      mono.title = revealed ? '当前显示完整访问令牌' : '访问令牌已脱敏';
+    }
+    const btn = line.querySelector('[data-action="toggle-token"]');
+    if (btn) {
+      btn.setAttribute('aria-pressed', String(revealed));
+      btn.setAttribute('aria-label', revealed ? '隐藏访问令牌' : '显示完整访问令牌');
+      btn.title = revealed ? '隐藏令牌' : '显示令牌';
+      btn.innerHTML = icon(revealed ? 'eyeOff' : 'eye', 14);
+    }
+  });
+}
+
+function openResetLinkModal(url, title) {
+  const safeUrl = safeHttpUrl(url);
+  openModal({
+    title: '会话链接已重置',
+    eyebrow: '旧链接已立即失效 · NEW LINK READY',
+    size: 'md',
+    body: `
+      <div class="modal-secret-hero">
+        <span class="modal-secret-icon">${icon('rotate', 21)}</span>
+        <div>
+          <strong>${esc(title || '会话')} · 新访问链接</strong>
+          <span>旧令牌已作废，请把新链接发送到你的设备</span>
+        </div>
+      </div>
+      <div class="reset-url-box">
+        <code>${esc(url)}</code>
+        <button type="button" class="btn btn-primary btn-sm" data-copy="${esc(url)}" data-copy-label aria-label="复制新会话链接">${icon('copy', 14)}<span>复制链接</span></button>
+      </div>
+      <div class="one-time-note info">${icon('info', 17)}<span>打开旧链接的浏览器页面已被断开。新链接与原链接拥有相同的访问权限，请像保护凭证一样保护它。</span></div>
+      <div class="modal-actions-row">
+        ${safeUrl ? `<a class="btn btn-soft btn-sm" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${icon('arrowUpRight', 14)}<span>在新窗口打开</span></a>` : ''}
+        <button type="button" class="btn btn-ghost btn-sm" data-action="copy-reset-url" data-copy="${esc(url)}" data-copy-label>${icon('copy', 14)}<span>再次复制</span></button>
+      </div>`,
+    footer: `<button type="button" class="btn btn-primary" data-action="close-modal">完成</button>`,
+  });
+}
+
+async function resetLinkFlow(btn) {
+  const token = btn.dataset.token || '';
+  const link = (state.links || []).find((item) => item.token === token);
+  if (!link) return;
+  const title = linkTitle(link);
+  const confirmed = await confirmDialog({
+    title: '重置会话链接？',
+    eyebrow: '重置令牌',
+    message: `将立即更换「<strong>${esc(title)}</strong>」的访问令牌，并生成一条全新的会话链接。`,
+    confirmText: '重置并生成新链接',
+    warning: '旧链接会立刻失效，所有打开旧链接的浏览器页面会被断开。你需要把新链接重新发送给接收提醒的设备。',
+  });
+  if (!confirmed) return;
+  setBusy(btn, true, '重置中…');
+  try {
+    const data = await api('/admin/api/links/reset', { method: 'POST', csrf: true, body: { token } });
+    state.revealedTokens.delete(token);
+    const nextToken = data?.link?.token;
+    if (nextToken) state.revealedTokens.delete(String(nextToken));
+    showToast('会话链接已重置，旧链接已失效', 'success');
+    await loadView('links', { skeleton: false, quiet: true });
+    openResetLinkModal(String(data.url || ''), title);
+  } catch (error) {
+    if (btn?.isConnected) setBusy(btn, false);
+    if (!error?.isAuth) showToast(error?.message || '重置失败，请稍后重试。', 'error');
+  }
+}
+
+async function disableLinkFlow(btn) {
+  const token = btn.dataset.token || '';
+  const link = (state.links || []).find((item) => item.token === token);
+  if (!link) return;
+  const title = linkTitle(link);
+  const confirmed = await confirmDialog({
+    title: '停用会话链接？',
+    eyebrow: '停用链接',
+    message: `将停用「<strong>${esc(title)}</strong>」的会话链接，并立即关闭所有正在访问它的浏览器页面。`,
+    confirmText: '确认停用',
+    warning: '停用后，这个会话入口无法再打开，旧链接将显示「已失效」。正在等待的审批或提问也不会再能从该链接处理。',
+  });
+  if (!confirmed) return;
+  setBusy(btn, true, '停用中…');
+  try {
+    await api('/admin/api/links/disable', { method: 'POST', csrf: true, body: { token } });
+    state.revealedTokens.delete(token);
+    showToast('会话链接已停用', 'success');
+    await loadView('links', { skeleton: false, quiet: true });
+  } catch (error) {
+    if (btn?.isConnected) setBusy(btn, false);
+    if (!error?.isAuth) showToast(error?.message || '停用失败，请稍后重试。', 'error');
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Audit log
+   -------------------------------------------------------------------------- */
+
+function overviewFingerprint(overview) {
+  try {
+    return JSON.stringify({
+      counts: overview?.counts,
+      instances: asArray(overview?.instances).map((i) => [i.id, i.label, i.status, i.online, i.session_count, i.browserClients, i.activeSessions, i.last_seen_at, i.last_ip, i.plugin_version, i.dsh_version]),
+      links: asArray(overview?.links).map((l) => [l.token, l.title, l.generation, l.disabled_at, l.updated_at, l.instance_status, l.instanceOnline, l.browsers, l.last_access_at]),
+      rooms: asArray(overview?.activeRooms).map((r) => [r.token, r.browserClients, r.online]),
+      uploads: asArray(overview?.uploads).length,
+      totp: overview?.admin?.totpEnabled,
+    });
+  } catch { return ''; }
+}
+
+function scheduleAuditLiveRefresh() {
+  if (!state.authenticated || state.currentView !== 'audit') return;
+  if (auditLiveDebounce) window.clearTimeout(auditLiveDebounce);
+  auditLiveDebounce = window.setTimeout(() => {
+    auditLiveDebounce = null;
+    if (state.authenticated && state.currentView === 'audit' && !state.modal) fetchAuditOnly({ quiet: true });
+  }, 850);
+}
+
+function updateAuditSyncIndicator() {
+  const indicator = $('#auditSyncState');
+  if (!indicator) return;
+  if (state.audit.loading) {
+    indicator.innerHTML = `<span class="spinner spinner-sm" aria-hidden="true"></span><span>正在同步…</span>`;
+  } else if (state.audit.error) {
+    indicator.innerHTML = `<span class="muted">同步失败</span>`;
+  } else {
+    indicator.innerHTML = `${icon('checkCircle', 13)}<span>已与服务器同步</span>`;
+  }
+}
+
+async function fetchAuditOnly({ quiet = false, clearExpanded = false } = {}) {
+  if (!state.authenticated || state.currentView !== 'audit') return false;
+  const seq = ++auditFetchSeq;
+  state.audit.loading = true;
+  state.audit.error = null;
+  updateAuditSyncIndicator();
+  try {
+    const params = new URLSearchParams();
+    const query = state.audit.query.trim();
+    if (query) params.set('search', query);
+    if (state.audit.type) params.set('type', state.audit.type);
+    params.set('limit', '150');
+    const data = await api(`/admin/api/audit?${params.toString()}`);
+    if (seq !== auditFetchSeq || state.currentView !== 'audit') return false;
+    if (clearExpanded) state.audit.expanded.clear();
+    state.audit.events = Array.isArray(data.events) ? data.events : [];
+    state.audit.total = num(data.total);
+    state.audit.loading = false;
+    state.audit.error = null;
+    state.audit.loaded = true;
+    updateAuditResults();
+    return true;
+  } catch (error) {
+    if (error?.isAuth) return false;
+    if (seq !== auditFetchSeq || state.currentView !== 'audit') return false;
+    state.audit.loading = false;
+    state.audit.error = error?.message || '审计日志加载失败，请稍后重试。';
+    state.audit.loaded = true;
+    if (!quiet && state.viewLoading === false) showToast(state.audit.error, 'error');
+    updateAuditResults();
+    return false;
+  }
+}
+
+function renderAuditDetailCopy(label, value, display) {
+  if (!value) return '';
+  const text = String(value);
+  return `<span><b class="muted" style="font-weight:600">${esc(label)}</b> <span class="mono break-all">${esc(display || text)}</span><button type="button" class="inline-icon-btn" data-copy="${esc(text)}" aria-label="复制${esc(label)}" title="复制${esc(label)}">${icon('copy', 13)}</button></span>`;
+}
+
+function renderAuditEntry(event) {
+  const meta = getAuditMeta(event);
+  const cat = auditCategoryClass(meta);
+  const idText = String(event.id ?? '');
+  const domId = `audit-detail-${idText.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+  const open = state.audit.expanded.has(idText);
+  const actor = actorLabel(event.actor);
+  const aClass = actorClass(event.actor);
+  const detailMeta = [
+    renderAuditDetailCopy('实例 ID', event.instanceId, event.instanceId),
+    renderAuditDetailCopy('会话 ID', event.sessionId, event.sessionId),
+  ].filter(Boolean).join('');
+  return `
+    <article class="audit-entry ${open ? 'is-open' : ''}" data-audit-entry="${esc(idText)}">
+      <div class="audit-row">
+        <span class="audit-mark ${cat}" aria-hidden="true">${icon(auditIconName(meta), 15)}</span>
+        <div class="audit-main">
+          <span class="audit-label">${esc(meta.label)}</span>
+          <div class="audit-type-line"><span>${esc(event.type || 'unknown')}</span>${event.instanceId ? `<span>· 实例 ${esc(shortId(event.instanceId, 10))}</span>` : ''}${event.sessionId ? `<span>· 会话 ${esc(shortId(event.sessionId, 10))}</span>` : ''}</div>
+        </div>
+        <span class="audit-actor actor-${aClass}"><i class="actor-dot"></i>${esc(actor)}</span>
+        <time class="audit-time" datetime="${validDate(event.at) ? esc(new Date(Number(event.at)).toISOString()) : ''}" title="${esc(fmtFull(event.at))}">${esc(fmtShort(event.at))}<small>${esc(relTime(event.at))}</small></time>
+        <button type="button" class="audit-expand" data-action="toggle-audit" data-id="${esc(idText)}" aria-expanded="${open}" aria-controls="${esc(domId)}" title="${open ? '收起详情' : '查看详情'}"><span>${open ? '收起' : '详情'}</span>${icon('chevronDown', 14)}</button>
+      </div>
+      <div class="audit-detail" id="${esc(domId)}" ${open ? '' : 'hidden'}>
+        <div class="audit-detail-meta">
+          <span>${icon('clock', 13)}<span>${esc(fmtFull(event.at))}</span></span>
+          <span>操作者：${esc(actor)}（${esc(String(event.actor || 'unknown'))}）</span>
+          ${detailMeta}
+        </div>
+        <span class="audit-detail-label">DETAIL JSON</span>
+        <pre class="audit-detail-json">${esc(prettyDetail(event.detail))}</pre>
+      </div>
+    </article>`;
+}
+
+function renderAuditResults() {
+  const a = state.audit;
+  const hasQuery = a.query.trim() !== '';
+  const hasType = a.type !== '';
+  const hasFilters = hasQuery || hasType;
+  const countText = hasFilters
+    ? `匹配 <strong>${a.events.length}</strong> 条 · 全部 ${a.total} 条记录`
+    : `共 <strong>${a.total}</strong> 条审计记录`;
+  const filterNote = hasFilters ? ` · 当前筛选${hasQuery ? `「${esc(a.query.trim())}」` : ''}${hasType ? `「${esc(getAuditMeta({ type: a.type }).label)}」` : ''}` : '';
+  let out = `
+    <div class="audit-count-line">
+      <span>${countText}${filterNote} ${hasFilters ? '<button type="button" class="link-btn" data-action="reset-audit-filters">清除筛选</button>' : ''}</span>
+      <span class="audit-auto-note" id="auditSyncState"></span>
+    </div>`;
+  if (a.error) {
+    out += `<div class="audit-error-wrap"><div class="form-alert" role="alert">${icon('alert', 16)}<span>${esc(a.error)}</span></div></div>`;
+  }
+  if (!a.events.length) {
+    if (a.error) {
+      out += `<div class="empty-state">
+        <span class="empty-icon orange">${icon('wifiOff', 24)}</span>
+        <h3>暂时无法加载日志</h3>
+        <p>${esc(a.error)}</p>
+        <button type="button" class="btn btn-primary btn-sm" data-action="refresh-audit">${icon('refresh', 15)}<span>重新加载</span></button>
+      </div>`;
+    } else if (hasFilters) {
+      out += `<div class="empty-state">
+        <span class="empty-icon orange">${icon('search', 24)}</span>
+        <h3>没有匹配的审计事件</h3>
+        <p>尝试缩短关键词，或切换到其他事件类型。当前显示最近 150 条符合条件的记录。</p>
+        <button type="button" class="btn btn-soft btn-sm" data-action="reset-audit-filters">清除筛选条件</button>
+      </div>`;
+    } else {
+      out += `<div class="empty-state">
+        <span class="empty-icon">${icon('activity', 24)}</span>
+        <h3>还没有审计事件</h3>
+        <p>管理员登录、创建连接密钥、接入实例以及重置会话链接等操作都会记录在这里。</p>
+      </div>`;
+    }
+    return out;
+  }
+  out += `<div class="audit-column-head" aria-hidden="true"><span></span><span>事件</span><span>操作者</span><span>发生时间</span><span style="text-align:right">详情</span></div>
+    <div class="audit-list">${a.events.map(renderAuditEntry).join('')}</div>`;
+  return out;
+}
+
+function updateAuditResults() {
+  const host = $('#auditResultsHost');
+  if (host) host.innerHTML = renderAuditResults();
+}
+
+function renderAudit() {
+  const meta = VIEW_META.audit;
+  const a = state.audit;
+  const typeOptions = Object.entries(AUDIT_META)
+    .map(([type, info]) => `<option value="${esc(type)}" ${a.type === type ? 'selected' : ''}>${esc(info.label)} · ${esc(type)}</option>`).join('');
+  const extraOption = a.type && !Object.prototype.hasOwnProperty.call(AUDIT_META, a.type)
+    ? `<option value="${esc(a.type)}" selected>${esc(a.type)}</option>` : '';
+  return `
+    <div class="view-head">
+      <div class="view-head-copy">
+        <p class="eyebrow">${esc(meta.kicker)}</p>
+        <h1>${esc(meta.title)}</h1>
+        <p>${esc(meta.desc)}</p>
+      </div>
+      <div class="view-actions">
+        <button type="button" class="btn btn-ghost btn-sm" data-action="refresh-audit">${icon('refresh', 15)}<span>刷新日志</span></button>
+      </div>
+    </div>
+    <section class="panel panel-flush audit-panel" aria-labelledby="auditTitle">
+      <div class="panel-head">
+        <div class="panel-heading">
+          <span class="panel-kicker">SECURITY & ACTIVITY TRAIL</span>
+          <h2 class="panel-title" id="auditTitle">操作与事件记录</h2>
+          <p class="panel-sub">时间以你的本地时区显示。点击「详情」展开完整 JSON 与关联标识。</p>
+        </div>
+      </div>
+      <div class="toolbar">
+        <form class="audit-toolbar" id="auditFilterForm" role="search" novalidate>
+          <div class="search-box">
+            ${icon('search', 16)}
+            <input class="input" id="auditSearch" type="search" value="${esc(a.query)}" placeholder="搜索事件类型、操作者、实例或详情…" autocomplete="off" aria-label="搜索审计日志" maxlength="120">
+            <button type="button" class="search-clear" id="auditSearchClear" data-action="clear-audit-search" aria-label="清除审计搜索" ${a.query ? '' : 'hidden'}>${icon('x', 14)}</button>
+          </div>
+          <select class="input" id="auditType" aria-label="按事件类型筛选">
+            <option value="">全部事件类型</option>
+            ${typeOptions}${extraOption}
+          </select>
+          <button type="submit" class="btn btn-soft">${icon('refresh', 15)}<span>刷新</span></button>
+        </form>
+      </div>
+      <div id="auditResultsHost">${renderAuditResults()}</div>
+    </section>`;
+}
+
+/* --------------------------------------------------------------------------
+   Settings, admin sessions, password, TOTP
+   -------------------------------------------------------------------------- */
+
+let activeRecoveryCodes = [];
+let passwordUiSeq = 0;
+
+function updatePasswordFormRules(form) {
+  if (!form) return;
+  const next = form.querySelector('[name="newPassword"]')?.value || '';
+  const confirm = form.querySelector('[name="confirmPassword"]')?.value || '';
+  const current = form.querySelector('[name="currentPassword"]')?.value || '';
+  const rules = {
+    length: next.length >= 12 && next.length <= 256,
+    match: confirm.length > 0 && next === confirm,
+  };
+  $all('[data-password-rule]', form).forEach((el) => {
+    const key = el.dataset.passwordRule;
+    el.classList.toggle('is-ok', Boolean(rules[key]));
+    el.classList.toggle('is-bad', (key === 'length' ? next.length > 0 : confirm.length > 0) && !rules[key]);
+  });
+  return { current, next, confirm, rules };
+}
+
+function renderSettings() {
+  if (!state.settingsData) return renderSkeleton('settings');
+  const meta = VIEW_META.settings;
+  const settings = isObj(state.settingsData.settings) ? state.settingsData.settings : {};
+  const sessions = asArray(state.settingsData.sessions).slice().sort((a, b) => Number(Boolean(b.current)) - Number(Boolean(a.current)));
+  const ov = state.overview || {};
+  const sys = isObj(ov.system) ? ov.system : {};
+  const db = isObj(sys.database) ? sys.database : {};
+  const dbHealthy = db.exists !== false && num(db.bytes) > 0;
+  const totpEnabled = Boolean(state.totpEnabled);
+  const heapUsed = num(sys.heapUsedBytes);
+  const heapTotal = num(sys.heapTotalBytes);
+  const publicUrl = String(settings.public_url ?? ov.publicUrl ?? '');
+  const enrollTtl = settings.enrollment_ttl_minutes ?? 15;
+  const uploadTtl = settings.upload_ttl_seconds ?? 300;
+
+  const sessionRows = sessions.map((session) => {
+    const current = Boolean(session.current);
+    const id = String(session.id ?? '');
+    return `
+      <div class="session-item ${current ? 'is-current' : ''}">
+        <div class="session-main">
+          <div class="session-title-row">
+            <strong>${current ? '当前会话' : '管理员会话'} · ${esc(shortId(id, 12))}</strong>
+            ${current ? '<span class="status-pill tone-online">当前使用</span>' : ''}
+          </div>
+          <div class="session-meta">
+            <span>登录于 <b title="${esc(fmtFull(session.createdAt))}">${esc(fmtShort(session.createdAt))}</b></span>
+            <span>最近活动 <b>${relTag(session.lastSeenAt, '未知')}</b></span>
+            <span>空闲到期 <b title="${esc(fmtFull(session.expiresAt))}">${esc(relTime(session.expiresAt))}</b></span>
+            <span>绝对到期 <b title="${esc(fmtFull(session.absoluteExpiresAt))}">${esc(fmtShort(session.absoluteExpiresAt))}</b></span>
+          </div>
+          <div class="session-ua">${esc(session.ip || 'IP 未知')} · ${esc(session.userAgent || '未知客户端')}</div>
+        </div>
+        <div class="session-actions">
+          ${current
+            ? `<button type="button" class="btn btn-soft btn-sm" data-action="revoke-session" data-id="${esc(id)}" data-current="true">退出当前会话</button>`
+            : `<button type="button" class="btn btn-outline-danger btn-sm" data-action="revoke-session" data-id="${esc(id)}" data-current="false">${icon('logout', 14)}<span>撤销会话</span></button>`}
+        </div>
+      </div>`;
+  }).join('');
+  const otherCount = sessions.filter((session) => !session.current).length;
+
+  return `
+    <div class="view-head">
+      <div class="view-head-copy">
+        <p class="eyebrow">${esc(meta.kicker)}</p>
+        <h1>${esc(meta.title)}</h1>
+        <p>${esc(meta.desc)}</p>
+      </div>
+      <div class="view-actions">
+        <span id="settingsTotpBadge" class="status-pill ${totpEnabled ? 'tone-online' : 'tone-offline'}">${totpEnabled ? '二次验证已启用' : '二次验证未启用'}</span>
+      </div>
+    </div>
+
+    <div class="settings-grid">
+      <section class="panel settings-panel" aria-labelledby="serviceSettingsTitle">
+        <div class="panel-head">
+          <div class="panel-heading">
+            <span class="panel-kicker">RELAY & UPLOADS</span>
+            <h2 class="panel-title" id="serviceSettingsTitle">公开地址与时限</h2>
+            <p class="panel-sub">配置中继服务的公开访问地址，以及连接密钥与临时上传的默认时限。</p>
+          </div>
+        </div>
+        <div class="panel-body">
+          <form class="settings-form form-stack" data-form="settings" id="settingsForm" novalidate>
+            <div class="form-alert" data-form-alert="settings" role="alert" hidden></div>
+            <div class="form-grid">
+              <div class="field span-2">
+                <label class="field-label" for="settingsPublicUrl">公开地址（Public URL）</label>
+                <input class="input" id="settingsPublicUrl" name="public_url" type="url" value="${esc(publicUrl)}" placeholder="https://relay.example.com" autocomplete="off" spellcheck="false" required maxlength="500" aria-describedby="settingsPublicUrlHint">
+                <p class="field-hint" id="settingsPublicUrlHint">用于生成会话链接，必须是有效的 http(s) 地址，不能包含账号、查询参数或片段；末尾的斜杠会被规范化。</p>
+              </div>
+              <div class="field">
+                <label class="field-label" for="settingsEnrollTtl">连接密钥默认有效期</label>
+                <div class="input-unit">
+                  <input class="input" id="settingsEnrollTtl" name="enrollment_ttl_minutes" type="number" inputmode="numeric" min="1" max="1440" step="1" value="${esc(enrollTtl)}" required>
+                  <span>分钟</span>
+                </div>
+                <p class="field-hint">范围 1–1440 分钟。生成密钥时的预设选项之一。</p>
+              </div>
+              <div class="field">
+                <label class="field-label" for="settingsUploadTtl">上传临时数据保留时间</label>
+                <div class="input-unit">
+                  <input class="input" id="settingsUploadTtl" name="upload_ttl_seconds" type="number" inputmode="numeric" min="30" max="3600" step="1" value="${esc(uploadTtl)}" required>
+                  <span>秒</span>
+                </div>
+                <p class="field-hint">范围 30–3600 秒。超时未完成的上传会被清理。</p>
+              </div>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">${icon('check', 16)}<span>保存服务设置</span></button>
+              <span class="field-hint">修改立即生效，并会记录到审计日志。</span>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section class="panel settings-panel" aria-labelledby="systemInfoTitle">
+        <div class="panel-head">
+          <div class="panel-heading">
+            <span class="panel-kicker">SYSTEM SNAPSHOT</span>
+            <h2 class="panel-title" id="systemInfoTitle">服务信息</h2>
+            <p class="panel-sub">当前中继进程的只读运行信息。</p>
+          </div>
+          <span class="system-signal"><span class="system-signal-dot ${dbHealthy ? '' : 'warn'}"></span><span class="status-pill no-dot tone-${dbHealthy ? 'online' : 'expired'}">${dbHealthy ? '运行正常' : '需要关注'}</span></span>
+        </div>
+        <div class="panel-body">
+          <ul class="settings-service-list">
+            <li><span>服务版本</span><strong class="mono">v${esc(ov.version ?? '—')}</strong></li>
+            <li><span>已运行</span><strong class="mono">${esc(fmtDuration(ov.uptimeSeconds))}</strong></li>
+            <li><span>数据库</span><strong>${dbHealthy ? '正常' : db.exists === false ? '尚未创建' : '空数据库'} · ${esc(fmtBytes(db.bytes))}</strong></li>
+            <li><span>堆内存</span><strong>${esc(fmtBytes(heapUsed))} / ${esc(fmtBytes(heapTotal))}</strong></li>
+            <li><span>运行环境</span><strong class="mono">Node ${esc(sys.node ?? '—')} · ${esc(sys.platform ?? '—')}/${esc(sys.arch ?? '—')}</strong></li>
+            <li><span>进程 PID</span><strong class="mono">${esc(sys.pid ?? '—')}</strong></li>
+          </ul>
+        </div>
+        <div class="panel-foot" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <span class="field-hint">公开状态页可供收到通知的人确认服务在线。</span>
+          <a class="link-arrow" href="/relay/" target="_blank" rel="noopener noreferrer"><span>查看状态页</span>${icon('arrowUpRight', 14)}</a>
+        </div>
+      </section>
+    </div>
+
+    <div class="settings-grid">
+      <section class="panel settings-panel" aria-labelledby="passwordTitle">
+        <div class="panel-head">
+          <div class="panel-heading">
+            <span class="panel-kicker">ADMIN CREDENTIALS</span>
+            <h2 class="panel-title" id="passwordTitle">修改管理员密码</h2>
+            <p class="panel-sub">更新后，除当前会话外的其他管理员登录会话都会立即失效。</p>
+          </div>
+        </div>
+        <div class="panel-body">
+          <form class="settings-form form-stack" data-form="password" id="passwordForm" novalidate>
+            <div class="form-alert" data-form-alert="password" role="alert" hidden></div>
+            <div class="field">
+              <label class="field-label" for="currentPassword">当前密码</label>
+              <div class="input-group">
+                <input class="input" id="currentPassword" name="currentPassword" type="password" autocomplete="current-password" placeholder="输入当前管理员密码" required maxlength="256">
+                <button type="button" class="reveal-btn" data-toggle-secret data-target="currentPassword" aria-label="显示当前密码" aria-pressed="false">${icon('eye', 18)}</button>
+              </div>
+            </div>
+            <div class="field">
+              <label class="field-label" for="newPassword">新密码</label>
+              <div class="input-group">
+                <input class="input" id="newPassword" name="newPassword" type="password" autocomplete="new-password" placeholder="至少 12 个字符" required maxlength="256" aria-describedby="passwordRules">
+                <button type="button" class="reveal-btn" data-toggle-secret data-target="newPassword" aria-label="显示新密码" aria-pressed="false">${icon('eye', 18)}</button>
+              </div>
+              <div class="password-rules" id="passwordRules" aria-label="新密码要求">
+                <span class="auth-rule" data-password-rule="length">至少 12 个字符（最多 256 个）</span>
+                <span class="auth-rule" data-password-rule="match">两次输入的新密码一致</span>
+              </div>
+            </div>
+            <div class="field">
+              <label class="field-label" for="confirmPassword">确认新密码</label>
+              <div class="input-group">
+                <input class="input" id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" placeholder="再次输入新密码" required maxlength="256">
+                <button type="button" class="reveal-btn" data-toggle-secret data-target="confirmPassword" aria-label="显示确认密码" aria-pressed="false">${icon('eye', 18)}</button>
+              </div>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">${icon('lock', 16)}<span>更新密码</span></button>
+              <span class="field-hint">修改密码后你会保持登录，其他设备会被退出。</span>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section class="panel settings-panel" aria-labelledby="totpTitle">
+        <div class="panel-head">
+          <div class="panel-heading">
+            <span class="panel-kicker">TWO-FACTOR AUTHENTICATION</span>
+            <h2 class="panel-title" id="totpTitle">二次验证（TOTP）</h2>
+            <p class="panel-sub">为管理员登录增加一层动态验证码保护。</p>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="totp-state-box ${totpEnabled ? '' : 'is-off'}">
+            <span class="totp-state-icon">${icon(totpEnabled ? 'shieldCheck' : 'shield', 19)}</span>
+            <div class="totp-state-copy">
+              <strong>${totpEnabled ? '二次验证已启用' : '尚未启用二次验证'}</strong>
+              <p>${totpEnabled ? '登录时除管理员密码外，还需要输入验证器中的 6 位动态验证码。请妥善保管你的恢复码。' : '启用后，登录控制台需要额外输入验证器生成的 6 位动态验证码。支持任意兼容 TOTP 的验证器应用。'}</p>
+            </div>
+          </div>
+          ${totpEnabled ? `
+            <form class="totp-disable-form" data-form="totp-disable" novalidate>
+              <div class="form-alert" data-form-alert="totp-disable" role="alert" hidden></div>
+              <div class="form-grid">
+                <div class="field">
+                  <label class="field-label" for="totpDisablePassword">管理员密码</label>
+                  <div class="input-group">
+                    <input class="input" id="totpDisablePassword" name="password" type="password" autocomplete="current-password" placeholder="输入当前密码" required maxlength="256">
+                    <button type="button" class="reveal-btn" data-toggle-secret data-target="totpDisablePassword" aria-label="显示密码" aria-pressed="false">${icon('eye', 18)}</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="totpDisableCode">6 位动态验证码</label>
+                  <input class="input" id="totpDisableCode" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="000000" maxlength="6" pattern="[0-9]*" required>
+                </div>
+              </div>
+              <div class="form-actions">
+                <button type="submit" class="btn btn-outline-danger btn-sm">${icon('lockOpen', 15)}<span>关闭二次验证</span></button>
+                <span class="field-hint">关闭后只需密码即可登录，请确认你仍能保障密码安全。</span>
+              </div>
+            </form>` : `
+            <div class="form-actions">
+              <button type="button" class="btn btn-primary" data-action="start-totp" id="startTotpBtn">${icon('shieldCheck', 16)}<span>开始设置二次验证</span></button>
+              <span class="field-hint">需要手机或桌面验证器应用。</span>
+            </div>`}
+        </div>
+      </section>
+    </div>
+
+    <section class="panel settings-panel session-panel" aria-labelledby="adminSessionsTitle">
+      <div class="panel-head">
+        <div class="panel-heading">
+          <span class="panel-kicker">ADMIN SESSIONS</span>
+          <h2 class="panel-title" id="adminSessionsTitle">已登录的管理员会话</h2>
+          <p class="panel-sub">每个会话代表一次管理员登录。撤销后，对应浏览器会立即退出登录。</p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="revoke-other-sessions" ${otherCount === 0 ? 'disabled' : ''}>${icon('logout', 15)}<span>撤销其他会话${otherCount ? `（${otherCount}）` : ''}</span></button>
+      </div>
+      <div class="panel-body">
+        ${sessionRows || `<div class="empty-state"><span class="empty-icon">${icon('shield', 24)}</span><h3>没有活动的管理员会话</h3><p>重新登录后会在这里显示新的会话。</p></div>`}
+      </div>
+    </section>`;
+}
+
+function openTotpWizard(data) {
+  const secret = String(data?.secret ?? '');
+  const qrRaw = typeof data?.qr === 'string' ? data.qr.trim() : '';
+  const qr = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(qrRaw) ? qrRaw : '';
+  openModal({
+    title: '设置二次验证',
+    eyebrow: '两步验证 · TOTP WIZARD',
+    size: 'lg',
+    dismissible: true,
+    initialFocus: '#totpEnableCode',
+    body: `
+      <p class="totp-wizard-intro">使用任意兼容 TOTP 的验证器应用（例如 1Password、Microsoft Authenticator 或 Google Authenticator）扫描右侧二维码，或手动输入密钥。</p>
+      <div class="totp-grid">
+        <div>
+          <div class="qr-card">
+            ${qr ? `<img src="${esc(qr)}" width="240" height="240" alt="用于添加 DSH Relay 管理员二次验证的二维码" loading="lazy">` : `<div class="qr-fallback">${icon('alert', 22)}<span>二维码暂时无法显示，请使用右侧密钥手动添加。</span></div>`}
+          </div>
+          <p class="qr-caption">扫描二维码添加「DSH Relay」</p>
+        </div>
+        <div class="totp-steps">
+          <div>
+            <strong><span class="totp-step-num">1</span>扫描二维码</strong>
+            <p class="field-hint" style="margin-top:5px">在验证器应用中选择「添加账户」，扫描左侧二维码。</p>
+          </div>
+          <div>
+            <strong><span class="totp-step-num">2</span>或手动输入密钥</strong>
+            <div class="totp-secret-line">
+              <code>${esc(secret)}</code>
+              <button type="button" class="inline-icon-btn" data-copy="${esc(secret)}" aria-label="复制 TOTP 密钥" title="复制 TOTP 密钥">${icon('copy', 15)}</button>
+            </div>
+            <p class="field-hint" style="margin-top:5px">账户名填写 admin，类型为基于时间（TOTP），6 位数字、30 秒周期。</p>
+          </div>
+          <div>
+            <strong><span class="totp-step-num">3</span>输入 6 位验证码完成启用</strong>
+            <form data-form="totp-enable" id="totpEnableForm" class="form-stack" style="gap:10px;margin-top:8px" novalidate>
+              <div class="form-alert" data-form-alert="totp-enable" role="alert" hidden></div>
+              <input class="input totp-code-input" id="totpEnableCode" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" aria-label="验证器中的 6 位验证码" spellcheck="false">
+              <button type="submit" class="btn btn-primary btn-block">${icon('shieldCheck', 16)}<span>验证并启用</span></button>
+            </form>
+          </div>
+        </div>
+      </div>`,
+    footer: `<span class="field-hint" style="margin-right:auto">启用后会一次性展示 10 个恢复码。</span><button type="button" class="btn btn-ghost" data-action="close-modal">稍后再设置</button>`,
+  });
+}
+
+function openRecoveryCodes(codes) {
+  activeRecoveryCodes = asArray(codes).map((code) => String(code));
+  openModal({
+    title: '保存二次验证恢复码',
+    eyebrow: '二次验证已启用 · 仅显示一次',
+    size: 'lg',
+    keepLastFocus: true,
+    body: `
+      <p class="recovery-intro">二次验证已启用。以下 <strong>${activeRecoveryCodes.length} 个恢复码</strong>仅显示这一次，每个恢复码可在无法使用验证器时替代动态验证码登录一次。请立即保存到安全的位置。</p>
+      <div class="recovery-grid">${activeRecoveryCodes.map((code) => `<span class="recovery-code">${esc(code)}</span>`).join('')}</div>
+      <div class="one-time-note">${icon('alert', 17)}<span>关闭此窗口后将无法再次查看这些恢复码。请勿截图发送给他人；如果怀疑泄露，请立即更换二次验证设置。</span></div>
+      <div class="modal-actions-row">
+        <button type="button" class="btn btn-soft btn-sm" data-action="copy-recovery-codes">${icon('copy', 14)}<span>复制全部恢复码</span></button>
+        <button type="button" class="btn btn-soft btn-sm" data-action="download-recovery-codes">${icon('download', 14)}<span>下载 TXT</span></button>
+      </div>`,
+    footer: `<button type="button" class="btn btn-primary" data-action="close-modal">${icon('check', 16)}<span>我已保存，完成</span></button>`,
+    onClose: () => { activeRecoveryCodes = []; },
+  });
+}
+
+async function startTotpSetup(btn) {
+  setBusy(btn, true, '正在生成…');
+  try {
+    const data = await api('/admin/api/totp/setup', { method: 'POST', csrf: true, body: {} });
+    if (btn?.isConnected) setBusy(btn, false);
+    openTotpWizard(data);
+  } catch (error) {
+    if (btn?.isConnected) setBusy(btn, false);
+    if (!error?.isAuth) showToast(error?.message || '无法开始设置二次验证，请稍后重试。', 'error');
+  }
+}
+
+async function submitTotpEnable(form) {
+  const alertBox = form.querySelector('[data-form-alert]');
+  const input = form.querySelector('[name="code"]');
+  const submit = form.querySelector('button[type="submit"]');
+  const code = String(input?.value || '').replace(/\s+/g, '');
+  if (!/^\d{6}$/.test(code)) {
+    setFormAlert(alertBox, '请输入验证器中的 6 位数字验证码。');
+    input?.focus();
+    return;
+  }
+  setFormAlert(alertBox, '');
+  setBusy(submit, true, '正在验证…');
+  try {
+    const data = await api('/admin/api/totp/enable', { method: 'POST', csrf: true, body: { code } });
+    state.totpEnabled = true;
+    if (state.me) state.me.totpEnabled = true;
+    activeRecoveryCodes = [];
+    openRecoveryCodes(data.recoveryCodes);
+    updateTotpBadgeOnly();
+    loadView('settings', { skeleton: false, quiet: true });
+  } catch (error) {
+    if (submit?.isConnected) setBusy(submit, false);
+    if (!error?.isAuth) {
+      setFormAlert(alertBox, error?.message || '验证失败，请检查验证码后重试。');
+      if (input) { input.focus(); input.select?.(); }
+    }
+  }
+}
+
+async function submitTotpDisable(form) {
+  const alertBox = form.querySelector('[data-form-alert]');
+  const passwordInput = form.querySelector('[name="password"]');
+  const codeInput = form.querySelector('[name="code"]');
+  const submit = form.querySelector('button[type="submit"]');
+  const password = String(passwordInput?.value || '');
+  const code = String(codeInput?.value || '').replace(/\s+/g, '');
+  if (!password) { setFormAlert(alertBox, '请输入当前管理员密码。'); passwordInput?.focus(); return; }
+  if (!/^\d{6}$/.test(code)) { setFormAlert(alertBox, '请输入验证器中的 6 位动态验证码。'); codeInput?.focus(); return; }
+  setFormAlert(alertBox, '');
+  setBusy(submit, true, '正在关闭…');
+  try {
+    await api('/admin/api/totp/disable', { method: 'POST', csrf: true, body: { password, code } });
+    state.totpEnabled = false;
+    showToast('二次验证已关闭', 'success');
+    await loadView('settings', { skeleton: false, quiet: true });
+  } catch (error) {
+    if (submit?.isConnected) setBusy(submit, false);
+    if (!error?.isAuth) {
+      setFormAlert(alertBox, error?.message || '关闭失败，请检查密码与验证码。');
+      if (error?.status === 401) { if (passwordInput) { passwordInput.value = ''; passwordInput.focus(); } }
+      else if (codeInput) { codeInput.focus(); codeInput.select?.(); }
+    }
+  }
+}
+
+async function submitSettings(form) {
+  const alertBox = form.querySelector('[data-form-alert]');
+  const publicInput = form.querySelector('[name="public_url"]');
+  const enrollInput = form.querySelector('[name="enrollment_ttl_minutes"]');
+  const uploadInput = form.querySelector('[name="upload_ttl_seconds"]');
+  const submit = form.querySelector('button[type="submit"]');
+  const publicUrl = String(publicInput?.value || '').trim();
+  const enrollTtl = Number(enrollInput?.value);
+  const uploadTtl = Number(uploadInput?.value);
+  if (!publicUrl) { setFormAlert(alertBox, '请填写公开地址。'); publicInput?.focus(); return; }
+  let parsedUrl = null;
+  try { parsedUrl = new URL(publicUrl); } catch { parsedUrl = null; }
+  if (!parsedUrl || (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') || parsedUrl.username || parsedUrl.password || parsedUrl.search || parsedUrl.hash) {
+    setFormAlert(alertBox, '公开地址必须是有效的 http(s) URL，不能包含账号、查询参数或片段。');
+    publicInput?.focus();
+    return;
+  }
+  if (!Number.isFinite(enrollTtl) || enrollTtl < 1 || enrollTtl > 1440 || !Number.isInteger(enrollTtl)) {
+    setFormAlert(alertBox, '连接密钥默认有效期必须是 1 到 1440 之间的整数分钟。');
+    enrollInput?.focus();
+    return;
+  }
+  if (!Number.isFinite(uploadTtl) || uploadTtl < 30 || uploadTtl > 3600 || !Number.isInteger(uploadTtl)) {
+    setFormAlert(alertBox, '上传临时数据保留时间必须是 30 到 3600 之间的整数秒。');
+    uploadInput?.focus();
+    return;
+  }
+  setFormAlert(alertBox, '');
+  setBusy(submit, true, '正在保存…');
+  try {
+    await api('/admin/api/settings', { method: 'POST', csrf: true, body: { public_url: publicUrl, enrollment_ttl_minutes: enrollTtl, upload_ttl_seconds: uploadTtl } });
+    showToast('服务设置已保存', 'success');
+    await loadView('settings', { skeleton: false, quiet: true });
+  } catch (error) {
+    if (submit?.isConnected) setBusy(submit, false);
+    if (!error?.isAuth) {
+      if (alertBox?.isConnected) setFormAlert(alertBox, error?.message || '保存失败，请稍后重试。');
+      else showToast(error?.message || '保存失败，请稍后重试。', 'error');
+    }
+  }
+}
+
+async function submitPassword(form) {
+  const alertBox = form.querySelector('[data-form-alert]');
+  const submit = form.querySelector('button[type="submit"]');
+  const stateValues = updatePasswordFormRules(form);
+  if (!stateValues) return;
+  const { current, next, confirm, rules } = stateValues;
+  setFormAlert(alertBox, '');
+  if (!current) { setFormAlert(alertBox, '请输入当前管理员密码。'); form.querySelector('[name="currentPassword"]')?.focus(); return; }
+  if (next.length < 12) { setFormAlert(alertBox, '新密码至少需要 12 个字符。'); form.querySelector('[name="newPassword"]')?.focus(); return; }
+  if (next.length > 256) { setFormAlert(alertBox, '新密码过长，请控制在 256 个字符以内。'); return; }
+  if (!rules.match) { setFormAlert(alertBox, '两次输入的新密码不一致。'); form.querySelector('[name="confirmPassword"]')?.focus(); return; }
+  if (next === current) { setFormAlert(alertBox, '新密码不能与当前密码相同。'); form.querySelector('[name="newPassword"]')?.focus(); return; }
+  setBusy(submit, true, '正在更新…');
+  try {
+    await api('/admin/api/password', { method: 'POST', csrf: true, body: { currentPassword: current, newPassword: next } });
+    showToast('管理员密码已更新，其他会话已退出。', 'success');
+    await loadView('settings', { skeleton: false, quiet: true });
+  } catch (error) {
+    if (submit?.isConnected) setBusy(submit, false);
+    if (error?.isAuth) return;
+    const message = error?.message || '密码更新失败，请稍后重试。';
+    if (alertBox?.isConnected) setFormAlert(alertBox, message);
+    else showToast(message, 'error');
+    if (error?.status === 401 && error?.code === 'invalid-password') {
+      const cur = form.querySelector('[name="currentPassword"]');
+      if (cur) { cur.value = ''; cur.focus(); }
+    }
+  }
+}
+
+async function revokeSessionFlow(btn) {
+  const id = btn.dataset.id || '';
+  const isCurrent = btn.dataset.current === 'true';
+  const session = asArray(state.settingsData?.sessions).find((item) => String(item.id) === id);
+  const confirmed = await confirmDialog(isCurrent ? {
+    title: '退出当前管理员会话？',
+    eyebrow: '退出当前会话',
+    message: '退出后，当前浏览器会立即返回登录页面，需要重新输入管理员密码。',
+    confirmText: '退出当前会话',
+    warning: '本页面上尚未保存的输入将会丢失。',
+  } : {
+    title: '撤销这个管理员会话？',
+    eyebrow: '撤销会话',
+    message: `将撤销管理员会话 <span class="mono">${esc(shortId(id, 12))}</span>${session?.ip ? `（IP ${esc(session.ip)}）` : ''}。`,
+    confirmText: '确认撤销',
+    warning: '对应浏览器会立即退出登录，需要重新验证密码后才能进入控制台。',
+  });
+  if (!confirmed) return;
+  setBusy(btn, true, isCurrent ? '正在退出…' : '撤销中…');
+  try {
+    const data = await api('/admin/api/sessions/revoke', { method: 'POST', csrf: true, body: { id } });
+    if (isCurrent || data?.removedSelf === true) {
+      expireSession('当前管理员会话已退出，请重新登录。');
+      return;
+    }
+    showToast('管理员会话已撤销', 'success');
+    await loadView('settings', { skeleton: false, quiet: true });
+  } catch (error) {
+    if (btn?.isConnected) setBusy(btn, false);
+    if (!error?.isAuth) showToast(error?.message || '撤销失败，请稍后重试。', 'error');
+  }
+}
+
+async function revokeOtherSessionsFlow(btn) {
+  const sessions = asArray(state.settingsData?.sessions);
+  const others = sessions.filter((item) => !item.current).length;
+  if (!others) return;
+  const confirmed = await confirmDialog({
+    title: '撤销其他管理员会话？',
+    eyebrow: '批量撤销',
+    message: `将撤销除当前会话外的 <strong>${others}</strong> 个管理员登录会话。`,
+    confirmText: '全部撤销',
+    warning: '其他浏览器会立即退出控制台，需要重新登录。当前会话会保留。',
+  });
+  if (!confirmed) return;
+  setBusy(btn, true, '正在撤销…');
+  try {
+    await api('/admin/api/sessions/revoke', { method: 'POST', csrf: true, body: { others: true } });
+    showToast('其他管理员会话已撤销', 'success');
+    await loadView('settings', { skeleton: false, quiet: true });
+  } catch (error) {
+    if (btn?.isConnected) setBusy(btn, false);
+    if (!error?.isAuth) showToast(error?.message || '批量撤销失败，请稍后重试。', 'error');
+  }
+}
+
+async function logoutFlow() {
+  if (state.expiring) return;
+  const btn = $('#logoutBtn');
+  setBusy(btn, true, '退出中…');
+  try {
+    await api('/admin/api/logout', { method: 'POST', csrf: true, body: {} });
+  } catch (error) {
+    if (!error?.isAuth) {
+      setBusy(btn, false);
+      showToast(error?.message || '退出失败，请稍后重试。', 'error');
+      return;
+    }
+    return;
+  }
+  state.authenticated = false;
+  state.expiring = true;
+  state.csrf = '';
+  disconnectLive();
+  window.location.replace('/');
+}
+
+/* --------------------------------------------------------------------------
+   Event wiring
+   -------------------------------------------------------------------------- */
+
+function toggleSecretInput(btn) {
+  const targetId = btn.dataset.target || '';
+  const input = document.getElementById(targetId);
+  if (!input) return;
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  btn.classList.toggle('is-on', show);
+  btn.setAttribute('aria-pressed', String(show));
+  btn.setAttribute('aria-label', show ? '隐藏密码' : '显示密码');
+  btn.title = show ? '隐藏密码' : '显示密码';
+  btn.innerHTML = icon(show ? 'eyeOff' : 'eye', 18);
+}
+
+function toggleAuditRow(btn) {
+  const id = btn.dataset.id || '';
+  const entry = btn.closest('.audit-entry');
+  if (!entry) return;
+  const detail = entry.querySelector('.audit-detail');
+  const open = !state.audit.expanded.has(id);
+  if (open) state.audit.expanded.add(id); else state.audit.expanded.delete(id);
+  entry.classList.toggle('is-open', open);
+  if (detail) detail.hidden = !open;
+  btn.setAttribute('aria-expanded', String(open));
+  btn.title = open ? '收起详情' : '查看详情';
+  const label = btn.querySelector('span');
+  if (label) label.textContent = open ? '收起' : '详情';
+}
+
+function viewInstanceLinks(btn, event) {
+  if (event) event.preventDefault();
+  state.filters.linksInstance = btn.dataset.id || null;
+  state.filters.linksFilter = 'all';
+  state.filters.linksQuery = '';
+  if (state.currentView === 'links') {
+    updateNav('links');
+    loadView('links', { skeleton: false });
+  } else {
+    location.hash = '#links';
+  }
+}
+
+async function onDelegatedClick(event) {
+  const target = event.target instanceof Element ? event.target : null;
+  if (!target) return;
+
+  const copyTrigger = target.closest('[data-copy]');
+  if (copyTrigger) {
+    event.preventDefault();
+    await copyText(copyTrigger.dataset.copy || '', copyTrigger);
+    return;
+  }
+
+  const secretToggle = target.closest('[data-toggle-secret]');
+  if (secretToggle) {
+    event.preventDefault();
+    toggleSecretInput(secretToggle);
+    return;
+  }
+
+  const actionEl = target.closest('[data-action]');
+  if (!actionEl || actionEl.disabled) return;
+  const action = actionEl.dataset.action || '';
+  switch (action) {
+    case 'retry-boot':
+      await boot();
+      break;
+    case 'retry-view':
+      await loadView(state.currentView, { skeleton: true });
+      break;
+    case 'close-modal':
+      closeModal();
+      break;
+    case 'toggle-token': {
+      const token = actionEl.dataset.token || '';
+      if (state.revealedTokens.has(token)) state.revealedTokens.delete(token); else state.revealedTokens.add(token);
+      updateTokenVisibility(token);
+      break;
+    }
+    case 'set-links-filter':
+      state.filters.linksFilter = actionEl.dataset.filter || 'all';
+      renderCurrentView();
+      break;
+    case 'clear-links-instance':
+      state.filters.linksInstance = null;
+      renderCurrentView();
+      break;
+    case 'reset-link-filters':
+      state.filters.linksFilter = 'all';
+      state.filters.linksInstance = null;
+      state.filters.linksQuery = '';
+      renderCurrentView();
+      break;
+    case 'clear-links-search': {
+      state.filters.linksQuery = '';
+      const input = $('#linkSearch');
+      if (input) { input.value = ''; input.focus(); }
+      updateLinksListHost();
+      break;
+    }
+    case 'set-keys-filter':
+      state.filters.keysFilter = actionEl.dataset.filter || 'all';
+      renderCurrentView();
+      break;
+    case 'clear-keys-search': {
+      state.filters.keysQuery = '';
+      const input = $('#keySearch');
+      if (input) { input.value = ''; input.focus(); }
+      updateKeysListHost();
+      break;
+    }
+    case 'reset-key-filters':
+      state.filters.keysFilter = 'all';
+      state.filters.keysQuery = '';
+      renderCurrentView();
+      break;
+    case 'revoke-key':
+      await revokeKeyFlow(actionEl);
+      break;
+    case 'revoke-instance':
+      await instanceStatusFlow(actionEl, false);
+      break;
+    case 'restore-instance':
+      await instanceStatusFlow(actionEl, true);
+      break;
+    case 'view-instance-links':
+      viewInstanceLinks(actionEl, event);
+      break;
+    case 'reset-link':
+      await resetLinkFlow(actionEl);
+      break;
+    case 'disable-link':
+      await disableLinkFlow(actionEl);
+      break;
+    case 'toggle-audit':
+      toggleAuditRow(actionEl);
+      break;
+    case 'refresh-audit':
+      await fetchAuditOnly({ quiet: false });
+      break;
+    case 'clear-audit-search': {
+      state.audit.query = '';
+      state.audit.expanded.clear();
+      if (auditDebounce) { window.clearTimeout(auditDebounce); auditDebounce = null; }
+      const input = $('#auditSearch');
+      if (input) { input.value = ''; input.focus(); }
+      const clear = $('#auditSearchClear');
+      if (clear) clear.hidden = true;
+      await fetchAuditOnly({ quiet: true, clearExpanded: true });
+      break;
+    }
+    case 'reset-audit-filters':
+      state.audit.query = '';
+      state.audit.type = '';
+      state.audit.expanded.clear();
+      if (auditDebounce) { window.clearTimeout(auditDebounce); auditDebounce = null; }
+      renderCurrentView();
+      await fetchAuditOnly({ quiet: true, clearExpanded: true });
+      break;
+    case 'start-totp':
+      await startTotpSetup(actionEl);
+      break;
+    case 'revoke-session':
+      await revokeSessionFlow(actionEl);
+      break;
+    case 'revoke-other-sessions':
+      await revokeOtherSessionsFlow(actionEl);
+      break;
+    case 'copy-recovery-codes':
+      if (activeRecoveryCodes.length) await copyText(activeRecoveryCodes.join('\n'), actionEl);
+      break;
+    case 'download-recovery-codes': {
+      if (!activeRecoveryCodes.length) break;
+      const body = [
+        'DSH Relay 二次验证恢复码',
+        `生成时间：${fmtFull(Date.now())}`,
+        '每个恢复码只能使用一次，请妥善保存，不要分享给他人。',
+        '',
+        ...activeRecoveryCodes,
+        '',
+      ].join('\n');
+      if (downloadText('dsh-relay-recovery-codes.txt', body)) showToast('恢复码文件已生成下载', 'success', { duration: 2800 });
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+async function onDelegatedSubmit(event) {
+  const form = event.target instanceof HTMLFormElement ? event.target : null;
+  if (!form) return;
+  if (form.id === 'auditFilterForm') {
+    event.preventDefault();
+    if (auditDebounce) { window.clearTimeout(auditDebounce); auditDebounce = null; }
+    state.audit.expanded.clear();
+    await fetchAuditOnly({ quiet: false, clearExpanded: true });
+    return;
+  }
+  const kind = form.dataset.form || '';
+  if (!kind) return;
+  event.preventDefault();
+  switch (kind) {
+    case 'rename-instance': await submitRenameInstance(form); break;
+    case 'create-key': await submitCreateKey(form); break;
+    case 'settings': await submitSettings(form); break;
+    case 'password': await submitPassword(form); break;
+    case 'totp-enable': await submitTotpEnable(form); break;
+    case 'totp-disable': await submitTotpDisable(form); break;
+    default: break;
+  }
+}
+
+function onDelegatedInput(event) {
+  const target = event.target;
+  if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return;
+  if (target.id === 'linkSearch') {
+    state.filters.linksQuery = target.value;
+    updateLinksListHost();
+    return;
+  }
+  if (target.id === 'keySearch') {
+    state.filters.keysQuery = target.value;
+    updateKeysListHost();
+    return;
+  }
+  if (target.id === 'auditSearch') {
+    state.audit.query = target.value;
+    const clear = $('#auditSearchClear');
+    if (clear) clear.hidden = !target.value;
+    if (auditDebounce) window.clearTimeout(auditDebounce);
+    auditDebounce = window.setTimeout(() => {
+      auditDebounce = null;
+      if (state.authenticated && state.currentView === 'audit') fetchAuditOnly({ quiet: true, clearExpanded: true });
+    }, 340);
+    return;
+  }
+  if (target.id === 'totpEnableCode' || target.id === 'totpDisableCode') {
+    const cleaned = target.value.replace(/\D+/g, '').slice(0, 6);
+    if (target.value !== cleaned) target.value = cleaned;
+    return;
+  }
+  const renameForm = target.closest('form[data-form="rename-instance"]');
+  if (renameForm) { updateRenameFormState(renameForm); return; }
+  if (target.closest('#passwordForm')) { updatePasswordFormRules(target.form); return; }
+  if (target.closest('#setupForm')) { updateSetupRules(); return; }
+}
+
+function onDelegatedChange(event) {
+  const target = event.target;
+  if (!(target instanceof HTMLElement)) return;
+  if (target.id === 'auditType' && target instanceof HTMLSelectElement) {
+    state.audit.type = target.value;
+    state.audit.expanded.clear();
+    if (auditDebounce) { window.clearTimeout(auditDebounce); auditDebounce = null; }
+    fetchAuditOnly({ quiet: true, clearExpanded: true });
+  }
+}
+
+function onDelegatedKeydown(event) {
+  const target = event.target;
+  if (!(target instanceof HTMLElement)) return;
+  const renameForm = target.closest('form[data-form="rename-instance"]');
+  if (renameForm && event.key === 'Escape' && target instanceof HTMLInputElement) {
+    event.preventDefault();
+    event.stopPropagation();
+    target.value = String(renameForm.dataset.original ?? '');
+    updateRenameFormState(renameForm);
+    target.blur();
+  }
+}
+
+function wireStaticChrome() {
+  $('#menuBtn')?.addEventListener('click', openNav);
+  $('#sidebarClose')?.addEventListener('click', closeNav);
+  $('#navBackdrop')?.addEventListener('click', closeNav);
+  $all('.nav-link').forEach((link) => link.addEventListener('click', closeNav));
+  $('#refreshBtn')?.addEventListener('click', () => refreshAll({ manual: true }));
+  $('#livePill')?.addEventListener('click', () => refreshAll({ manual: true }));
+  $('#logoutBtn')?.addEventListener('click', logoutFlow);
+  // Header/backdrop events are wired per modal in wireModalRoot().
+  document.addEventListener('keydown', onGlobalKeydown);
+  document.addEventListener('click', onDelegatedClick);
+  document.addEventListener('submit', onDelegatedSubmit);
+  document.addEventListener('input', onDelegatedInput);
+  document.addEventListener('change', onDelegatedChange);
+  document.addEventListener('keydown', onDelegatedKeydown);
+  window.addEventListener('hashchange', () => handleRoute());
+  window.addEventListener('online', () => {
+    if (!state.authenticated) return;
+    if (!state.live.ws || state.live.ws.readyState === WebSocket.CLOSED || state.live.ws.readyState === WebSocket.CLOSING) connectLive();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && state.authenticated) {
+      if (!state.live.ws || state.live.ws.readyState === WebSocket.CLOSED || state.live.ws.readyState === WebSocket.CLOSING) connectLive();
+      updateRelativeTimes();
+    }
+  });
+  window.setInterval(updateRelativeTimes, 30000);
+}
+
+function init() {
+  wireStaticChrome();
+  boot();
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true });
+else init();

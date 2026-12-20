@@ -1,0 +1,2263 @@
+/* DSH Relay — Session console
+ * Pure ES module, no dependencies. Every server/plugin-derived string is rendered as untrusted.
+ */
+
+function readTokenFromPath() {
+  const segments = location.pathname.split('/').filter(Boolean);
+  if (segments[0] !== 'relay' || !segments[1]) return '';
+  try { return decodeURIComponent(segments[1]); } catch { return segments[1]; }
+}
+
+const TOKEN = readTokenFromPath();
+const API_BASE = `/relay/${encodeURIComponent(TOKEN)}`;
+const MAX_FILE_BYTES = 128 * 1024 * 1024;
+const MAX_ATTACHMENTS = 30;
+const MAX_DISPLAY_MESSAGES = 800;
+const MAX_HISTORY_DEPTH = 4;
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+const DAY_MS = 86_400_000;
+
+const state = {
+  token: TOKEN,
+  ws: null,
+  wsState: 'connecting',
+  everOpened: false,
+  hadDisconnect: false,
+  awaitingSync: true,
+  reconnectAttempt: 0,
+  reconnectTimer: null,
+  heartbeatTimer: null,
+  lastServerAt: 0,
+  welcome: null,
+  title: '',
+  sessionId: '',
+  generation: null,
+  online: null,
+  viewLoaded: false,
+  messagesMap: new Map(),
+  pending: [],
+  pendingSignature: '',
+  pendingUi: {},
+  pendingRequests: new Map(),
+  running: false,
+  streaming: null,
+  hasMore: false,
+  historyCursor: null,
+  historyLoading: false,
+  historyError: '',
+  requestSeq: 0,
+  composerText: '',
+  sending: false,
+  composerError: '',
+  attachments: [],
+  attachmentSeq: 0,
+  forceScrollOnNextView: false,
+  unseen: false,
+  locked: null,
+  lightboxReturnFocus: null,
+};
+
+const ICONS = {
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+  alert: '<path d="M12 3 2.8 19h18.4L12 3Z"/><path d="M12 9v4.5M12 16.5h.01"/>',
+  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  checkCircle: '<circle cx="12" cy="12" r="9"/><path d="m8.2 12.3 2.6 2.6 5-5.3"/>',
+  x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  terminal: '<path d="m5 7 4 5-4 5M12 17h7"/>',
+  shield: '<path d="M12 3 5 6v5c0 4.4 2.9 8 7 10 4.1-2 7-5.6 7-10V6l-7-3Z"/><path d="m9 12 2.2 2.2L15.2 10"/>',
+  message: '<path d="M4 5h16v11H9l-5 4V5Z"/><path d="M8 9h8M8 12.5h5"/>',
+  arrowUp: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  arrowDown: '<path d="M12 5v14M6 13l6 6 6-6"/>',
+  download: '<path d="M12 4v12M7 11l5 5 5-5M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-5-5L5 20"/>',
+  file: '<path d="M6 3h8l4 4v14H6V3Z"/><path d="M14 3v4h4M9 12h6M9 16h6"/>',
+  refresh: '<path d="M20 11a8 8 0 0 0-14.8-4M4 4v4h4M4 13a8 8 0 0 0 14.8 4M20 20v-4h-4"/>',
+  wifiOff: '<path d="m3 3 18 18M8.5 14.5a5 5 0 0 1 6.6-.4M5.3 10.7a10 10 0 0 1 2.8-1.8M14.4 8.4A10 10 0 0 1 18.7 11M12 19h.01"/>',
+  lock: '<rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/>',
+  send: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+};
+
+/* --------------------------------------------------------------------------
+   Helpers
+   -------------------------------------------------------------------------- */
+
+const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => ESC_MAP[ch]);
+}
+function icon(name, size = 16) {
+  return `<svg viewBox="0 0 24 24" width="${Number(size) || 16}" height="${Number(size) || 16}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ICONS.info}</svg>`;
+}
+function $(selector, root = document) { return root.querySelector(selector); }
+function $all(selector, root = document) { return [...root.querySelectorAll(selector)]; }
+function isObj(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
+function asArray(value) { return Array.isArray(value) ? value : []; }
+function num(value, fallback = 0) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+function clamp(n, min, max) { return Math.min(max, Math.max(min, n)); }
+
+function fmtBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return '—';
+  if (n < 1024) return `${n} B`;
+  const units = ['KB', 'MB', 'GB'];
+  let value = n / 1024;
+  let i = 0;
+  while (value >= 1024 && i < units.length - 1) { value /= 1024; i += 1; }
+  return `${value >= 100 ? value.toFixed(0) : value >= 10 ? value.toFixed(1) : value.toFixed(2)} ${units[i]}`;
+}
+
+function normalizeTime(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value < 1e11 ? value * 1000 : value;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      const n = Number(trimmed);
+      if (Number.isFinite(n)) return n < 1e11 ? n * 1000 : n;
+    }
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+const clockFormatter = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+const fullFormatter = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+function fmtClock(ms) { return Number.isFinite(ms) ? clockFormatter.format(new Date(ms)) : ''; }
+function fmtFull(ms) { return Number.isFinite(ms) ? fullFormatter.format(new Date(ms)) : ''; }
+
+function startOfLocalDay(ms) {
+  const d = new Date(ms);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+function dayKey(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function dayLabel(ms) {
+  const now = new Date();
+  const targetStart = startOfLocalDay(ms);
+  const todayStart = startOfLocalDay(now.getTime());
+  const diffDays = Math.round((todayStart - targetStart) / DAY_MS);
+  if (diffDays === 0) return '今天';
+  if (diffDays === 1) return '昨天';
+  const d = new Date(ms);
+  const options = { month: 'long', day: 'numeric', weekday: 'short' };
+  if (d.getFullYear() !== now.getFullYear()) options.year = 'numeric';
+  try { return new Intl.DateTimeFormat('zh-CN', options).format(d); } catch { return `${d.getMonth() + 1}月${d.getDate()}日`; }
+}
+
+function errorText(error, fallback = '操作没有成功，请稍后重试。') {
+  if (typeof error === 'string' && error.trim()) return error.trim();
+  if (isObj(error) && typeof error.message === 'string' && error.message.trim()) return error.message.trim();
+  if (error instanceof Error && error.message) return error.message;
+  return fallback;
+}
+
+function localizeError(error, fallback = '操作没有成功，请稍后重试。') {
+  const raw = errorText(error, fallback);
+  const code = isObj(error) ? error.code : (error && typeof error === 'object' ? error.code : '');
+  const map = {
+    offline: 'DSH 实例当前离线。',
+    revoked: '会话链接已失效。',
+    invalid_size: '附件大小超出允许范围（最大 128 MB）。',
+    too_large: '附件过大，超过服务器允许的大小。',
+    invalid_attachment: '附件已失效，请移除后重新添加。',
+    not_found: '附件或会话不存在，可能已过期。',
+    incomplete: '附件上传不完整，请重试。',
+    empty: '消息内容不能为空。',
+    empty_chunk: '上传数据为空，请重试。',
+    invalid_state: '上传状态已变化，请重试。',
+    offset_mismatch: '上传发生偏移错误，请重试。',
+    chunk_too_large: '附件分片过大，请重试。',
+  };
+  if (code && map[code]) return map[code];
+  if (/DSH instance is offline/i.test(raw)) return 'DSH 实例当前离线。';
+  if (/Link is not active|link is no longer active/i.test(raw)) return '会话链接已失效。';
+  return raw || fallback;
+}
+
+function makeRequestId(prefix = 'req') {
+  state.requestSeq += 1;
+  return `${prefix}-${Date.now().toString(36)}-${state.requestSeq.toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/* --------------------------------------------------------------------------
+   Toast
+   -------------------------------------------------------------------------- */
+
+function showToast(message, tone = 'success', { duration = 4200 } = {}) {
+  const region = $('#toastRegion');
+  if (!region) return;
+  const node = document.createElement('div');
+  node.className = `toast ${tone}`;
+  node.setAttribute('role', tone === 'error' ? 'alert' : 'status');
+  const iconName = tone === 'error' ? 'alert' : tone === 'info' ? 'info' : 'checkCircle';
+  node.innerHTML = `<span class="toast-icon">${icon(iconName, 16)}</span><span class="toast-text">${esc(message)}</span><button type="button" class="toast-close" aria-label="关闭提示">${icon('x', 13)}</button>`;
+  const close = () => {
+    if (!node.isConnected || node.classList.contains('is-leaving')) return;
+    node.classList.add('is-leaving');
+    window.setTimeout(() => node.remove(), 200);
+  };
+  node.querySelector('.toast-close')?.addEventListener('click', close);
+  region.appendChild(node);
+  while (region.children.length > 3) region.firstElementChild?.remove();
+  window.setTimeout(close, Math.max(1500, duration));
+}
+
+/* --------------------------------------------------------------------------
+   Safe markdown renderer
+   Raw HTML is always escaped; only http(s) URLs become links.
+   -------------------------------------------------------------------------- */
+
+function safeLinkUrl(raw) {
+  const value = String(raw ?? '').trim();
+  if (!value) return '';
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+    return url.href;
+  } catch { return ''; }
+}
+
+function formatEmphasisSegment(raw) {
+  let s = esc(raw).replace(/\n/g, '<br>');
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+  return s;
+}
+
+function renderInlineMarkdown(raw) {
+  const source = String(raw ?? '');
+  let out = '';
+  let cursor = 0;
+  const tokenRe = /(`+)([\s\S]*?)\1|\[([^\]\n]+)\]\(([^)\s]+)\)/g;
+  let match;
+  while ((match = tokenRe.exec(source)) !== null) {
+    if (match.index > cursor) out += formatEmphasisSegment(source.slice(cursor, match.index));
+    if (match[1] !== undefined) {
+      let code = match[2].replace(/\n/g, ' ');
+      if (code.startsWith(' ') && code.endsWith(' ') && code.trim().length > 0) code = code.slice(1, -1);
+      out += `<code>${esc(code)}</code>`;
+    } else {
+      const href = safeLinkUrl(match[4]);
+      if (href) {
+        out += `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer nofollow">${formatEmphasisSegment(match[3])}</a>`;
+      } else {
+        out += formatEmphasisSegment(match[0]);
+      }
+    }
+    cursor = tokenRe.lastIndex;
+  }
+  if (cursor < source.length) out += formatEmphasisSegment(source.slice(cursor));
+  return out;
+}
+
+function fenceStart(line) {
+  const match = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!match) return null;
+  if (match[1][0] === '`' && match[2].includes('`')) return null;
+  return { char: match[1][0], length: match[1].length, info: match[2].trim() };
+}
+function isFenceEnd(line, fence) {
+  const trimmed = line.trim();
+  if (trimmed.length < fence.length) return false;
+  for (const ch of trimmed) if (ch !== fence.char) return false;
+  return true;
+}
+const HR_RE = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/;
+const HEADING_RE = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/;
+const UL_RE = /^\s{0,3}[-*+]\s+(.*)$/;
+const OL_RE = /^\s{0,3}(\d{1,9})[.)]\s+(.*)$/;
+const QUOTE_RE = /^\s{0,3}>\s?(.*)$/;
+
+function renderMarkdown(raw, depth = 0) {
+  const source = String(raw ?? '').replace(/\r\n?/g, '\n').replace(/\u0000/g, '');
+  const lines = source.split('\n');
+  const out = [];
+  let i = 0;
+  const isBlockStart = (line) => {
+    if (!line.trim()) return true;
+    if (fenceStart(line)) return true;
+    if (HEADING_RE.test(line) || HR_RE.test(line) || QUOTE_RE.test(line) || UL_RE.test(line) || OL_RE.test(line)) return true;
+    return false;
+  };
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) { i += 1; continue; }
+    const fence = fenceStart(line);
+    if (fence) {
+      i += 1;
+      const code = [];
+      while (i < lines.length && !isFenceEnd(lines[i], fence)) { code.push(lines[i]); i += 1; }
+      if (i < lines.length) i += 1;
+      const lang = fence.info.split(/\s+/)[0].replace(/[^A-Za-z0-9_+#.-]/g, '').slice(0, 24);
+      out.push(`<div class="md-code-block">${lang ? `<span class="md-code-lang">${esc(lang)}</span>` : ''}<pre class="md-code"><code>${esc(code.join('\n'))}</code></pre></div>`);
+      continue;
+    }
+    const heading = HEADING_RE.exec(line);
+    if (heading) {
+      const level = heading[1].length;
+      out.push(`<h${level}>${renderInlineMarkdown(heading[2])}</h${level}>`);
+      i += 1;
+      continue;
+    }
+    if (HR_RE.test(line)) { out.push('<hr>'); i += 1; continue; }
+    const quoteMatch = QUOTE_RE.exec(line);
+    if (quoteMatch) {
+      const quoteLines = [];
+      while (i < lines.length) {
+        const m = QUOTE_RE.exec(lines[i]);
+        if (!m) break;
+        quoteLines.push(m[1]);
+        i += 1;
+      }
+      const content = quoteLines.join('\n');
+      if (depth < MAX_HISTORY_DEPTH) out.push(`<blockquote>${renderMarkdown(content, depth + 1)}</blockquote>`);
+      else out.push(`<blockquote><p>${renderInlineMarkdown(content)}</p></blockquote>`);
+      continue;
+    }
+    const ul = UL_RE.exec(line);
+    if (ul) {
+      const items = [];
+      while (i < lines.length) {
+        const m = UL_RE.exec(lines[i]);
+        if (!m) break;
+        items.push(m[1]);
+        i += 1;
+      }
+      out.push(`<ul>${items.map((item) => `<li>${renderInlineMarkdown(item)}</li>`).join('')}</ul>`);
+      continue;
+    }
+    const ol = OL_RE.exec(line);
+    if (ol) {
+      const start = Number(ol[1]);
+      const items = [];
+      while (i < lines.length) {
+        const m = OL_RE.exec(lines[i]);
+        if (!m) break;
+        items.push(m[2]);
+        i += 1;
+      }
+      out.push(`<ol${start !== 1 ? ` start="${start}"` : ''}>${items.map((item) => `<li>${renderInlineMarkdown(item)}</li>`).join('')}</ol>`);
+      continue;
+    }
+    const paragraph = [line];
+    i += 1;
+    while (i < lines.length && !isBlockStart(lines[i])) { paragraph.push(lines[i]); i += 1; }
+    out.push(`<p>${renderInlineMarkdown(paragraph.join('\n'))}</p>`);
+  }
+  return out.join('');
+}
+
+/* --------------------------------------------------------------------------
+   Message normalization, formatting, and merge helpers
+   -------------------------------------------------------------------------- */
+
+function normalizeMessage(raw) {
+  if (!isObj(raw)) return null;
+  let seq = Number(raw.seq);
+  if (!Number.isFinite(seq) || seq < 0) seq = 0;
+  const baseId = raw.id !== undefined && raw.id !== null && String(raw.id) !== ''
+    ? String(raw.id)
+    : `${String(raw.role || 'message')}:${seq}:${String(raw.time ?? '')}`;
+  const role = ['user', 'assistant', 'system', 'tool'].includes(raw.role) ? raw.role : 'assistant';
+  return { ...raw, id: baseId, seq, role, time: normalizeTime(raw.time) };
+}
+
+function compareMessages(a, b) {
+  if (a.seq !== b.seq) return a.seq - b.seq;
+  const ta = Number.isFinite(a.time) ? a.time : 0;
+  const tb = Number.isFinite(b.time) ? b.time : 0;
+  if (ta !== tb) return ta - tb;
+  return String(a.id).localeCompare(String(b.id));
+}
+
+function getCombinedMessages() {
+  const sorted = [...state.messagesMap.values()].sort(compareMessages);
+  return sorted.length > MAX_DISPLAY_MESSAGES ? sorted.slice(sorted.length - MAX_DISPLAY_MESSAGES) : sorted;
+}
+
+function attachmentSrc(attachment, kind) {
+  const id = isObj(attachment) ? attachment.attachmentId ?? attachment.id : undefined;
+  if (id === undefined || id === null || String(id) === '') return '';
+  return `${API_BASE}/attachments/${encodeURIComponent(String(id))}?kind=${kind === 'image' ? 'image' : 'file'}`;
+}
+
+function prettyPreformatted(value) {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string') {
+    try { return JSON.stringify(value, null, 2); } catch { return String(value); }
+  }
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+    try { return JSON.stringify(JSON.parse(trimmed), null, 2); } catch { /* keep raw text */ }
+  }
+  return value;
+}
+
+function compactPreview(text) {
+  const single = String(text ?? '').replace(/\s+/g, ' ').trim();
+  return single.length > 96 ? `${single.slice(0, 96)}…` : single;
+}
+
+function renderImageBlock(block) {
+  const att = isObj(block.attachment) ? block.attachment : block;
+  const src = attachmentSrc(att, 'image');
+  if (!src) return '';
+  const name = String(att.name || '图片');
+  const dims = Number.isFinite(Number(att.width)) && Number.isFinite(Number(att.height)) && Number(att.width) > 0 && Number(att.height) > 0
+    ? `${Number(att.width)}×${Number(att.height)}` : '';
+  return `<figure class="msg-image">
+    <button type="button" class="image-button" data-action="open-lightbox" data-src="${esc(src)}" data-alt="${esc(name)}" aria-label="查看大图：${esc(name)}">
+      <img loading="lazy" src="${esc(src)}" alt="${esc(name)}" decoding="async">
+    </button>
+    ${dims ? `<figcaption>${esc(name)} · ${esc(dims)}</figcaption>` : ''}
+  </figure>`;
+}
+
+function renderFileBlock(block) {
+  const att = isObj(block.attachment) ? block.attachment : block;
+  const src = attachmentSrc(att, 'file');
+  if (!src) return '';
+  const name = String(att.name || '附件');
+  const size = Number.isFinite(Number(att.bytes)) ? fmtBytes(Number(att.bytes)) : '文件';
+  return `<a class="file-attachment" href="${esc(src)}" download="${esc(name)}" target="_blank" rel="noopener noreferrer" title="下载 ${esc(name)}">
+    <span class="file-icon">${icon('file', 16)}</span>
+    <span class="file-info"><span class="file-name">${esc(name)}</span><span class="file-size">${esc(size)} · 点击下载</span></span>
+    <span class="file-download">${icon('download', 15)}</span>
+  </a>`;
+}
+
+function renderMessageBlocks(message) {
+  const blocks = asArray(message.blocks);
+  let html = '';
+  let images = [];
+  let files = [];
+  const flushImages = () => {
+    if (images.length) { html += `<div class="msg-images">${images.join('')}</div>`; images = []; }
+  };
+  const flushFiles = () => {
+    if (files.length) { html += `<div class="msg-files">${files.join('')}</div>`; files = []; }
+  };
+  for (const block of blocks) {
+    if (!isObj(block)) continue;
+    if (block.type === 'text') {
+      flushImages(); flushFiles();
+      const text = String(block.text ?? '');
+      if (text !== '') html += `<div class="md">${renderMarkdown(text)}</div>`;
+    } else if (block.type === 'image') {
+      flushFiles();
+      const rendered = renderImageBlock(block);
+      if (rendered) images.push(rendered);
+    } else if (block.type === 'file') {
+      flushImages();
+      const rendered = renderFileBlock(block);
+      if (rendered) files.push(rendered);
+    }
+  }
+  flushImages(); flushFiles();
+  return html;
+}
+
+function renderToolMessage(message) {
+  const name = String(message.name || 'tool');
+  const args = prettyPreformatted(message.arguments);
+  const hasResult = message.result !== undefined && message.result !== null;
+  const result = hasResult ? prettyPreformatted(message.result) : '';
+  const isPending = Boolean(message.pending);
+  const isError = Boolean(message.isError);
+  const statusClass = isPending ? 'is-running' : isError ? 'is-error' : 'is-done';
+  const statusLabel = isPending ? '执行中' : isError ? '出错' : '完成';
+  const statusIcon = isPending ? '<span class="spinner spinner-sm" aria-hidden="true"></span>' : icon(isError ? 'alert' : 'check', 12);
+  const previewSource = args || (hasResult ? result : '');
+  return `<div class="msg-tool">
+    <details class="tool-card ${statusClass}">
+      <summary class="tool-summary">
+        <span class="tool-icon">${icon('terminal', 15)}</span>
+        <span class="tool-summary-main">
+          <span class="tool-name">${esc(name)}</span>
+          <span class="tool-preview">${esc(compactPreview(previewSource) || (isPending ? '等待结果…' : '工具调用'))}</span>
+        </span>
+        <span class="tool-status ${statusClass}">${statusIcon}<span>${statusLabel}</span></span>
+        <span class="tool-chevron">${icon('arrowDown', 14)}</span>
+      </summary>
+      <div class="tool-body">
+        <div class="tool-section"><span class="tool-label">参数 · Arguments</span><pre class="tool-pre">${esc(args || '（无参数）')}</pre></div>
+        ${hasResult ? `<div class="tool-section"><span class="tool-label">结果 · Result</span><pre class="tool-pre">${esc(result || '（空结果）')}</pre></div>` : ''}
+        ${isPending ? `<div class="tool-pending"><span class="spinner spinner-sm" aria-hidden="true"></span><span>等待工具返回结果…</span></div>` : ''}
+      </div>
+    </details>
+  </div>`;
+}
+
+function renderMessageHtml(message) {
+  if (message.role === 'tool') return renderToolMessage(message);
+  if (message.role === 'system') {
+    const text = asArray(message.blocks).filter(isObj).filter((b) => b.type === 'text').map((b) => String(b.text ?? '')).join('\n');
+    const isError = Boolean(message.isError) || message.severity === 'error' || message.level === 'error' || message.kind === 'error';
+    return `<div class="msg-row is-system">
+      <div class="system-notice ${isError ? 'is-error' : ''}">${icon(isError ? 'alert' : 'info', 13)}<div class="md">${renderMarkdown(text)}</div></div>
+    </div>`;
+  }
+  const isUser = message.role === 'user';
+  const blocks = renderMessageBlocks(message);
+  const avatar = isUser ? '' : '<span class="msg-avatar" aria-hidden="true">DSH</span>';
+  const time = Number.isFinite(message.time)
+    ? `<time class="msg-time" datetime="${esc(new Date(message.time).toISOString())}" title="${esc(fmtFull(message.time))}">${esc(fmtClock(message.time))}</time>`
+    : '';
+  return `<div class="msg-row ${isUser ? 'is-user' : 'is-assistant'}">
+    ${avatar}
+    <div class="msg-main">
+      <div class="msg-meta"><span class="msg-author">${isUser ? '你' : 'DSH'}</span>${time}</div>
+      <div class="bubble ${isUser ? 'bubble-user' : 'bubble-assistant'}">${blocks || '<span class="muted">（空消息）</span>'}</div>
+    </div>
+  </div>`;
+}
+
+/* --------------------------------------------------------------------------
+   Thread rendering & scroll helpers
+   -------------------------------------------------------------------------- */
+
+function canInteract() {
+  return !state.locked && state.wsState === 'open' && !state.awaitingSync && state.viewLoaded && state.online === true;
+}
+
+function prefersReducedMotion() {
+  try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { return false; }
+}
+
+function isNearBottom(threshold = 140) {
+  const el = $('#threadScroll');
+  if (!el) return true;
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
+}
+
+function updateScrollButton() {
+  const btn = $('#scrollBottom');
+  const el = $('#threadScroll');
+  if (!btn || !el) return;
+  const behind = el.scrollHeight - el.scrollTop - el.clientHeight;
+  const show = state.viewLoaded && behind > 160;
+  btn.hidden = !show;
+  btn.classList.toggle('has-unseen', show && state.unseen);
+  btn.setAttribute('aria-label', state.unseen ? '回到最新消息（有新内容）' : '回到最新消息');
+}
+
+function scrollToBottom(smooth = false) {
+  const el = $('#threadScroll');
+  if (!el) return;
+  state.unseen = false;
+  const behavior = smooth && !prefersReducedMotion() ? 'smooth' : 'auto';
+  try { el.scrollTo({ top: el.scrollHeight, behavior }); } catch { el.scrollTop = el.scrollHeight; }
+  updateScrollButton();
+  if (smooth) window.setTimeout(updateScrollButton, 360);
+}
+
+function renderEmptyAndSkeleton() {
+  const skeleton = $('#threadSkeleton');
+  const empty = $('#emptyState');
+  const list = $('#messageList');
+  if (!skeleton || !empty || !list) return;
+  const loaded = state.viewLoaded;
+  const offlineNoView = !loaded && state.online === false;
+  const messages = getCombinedMessages();
+  skeleton.hidden = loaded || offlineNoView;
+  const showEmpty = loaded ? (messages.length === 0 && !state.streaming) : offlineNoView;
+  empty.hidden = !showEmpty;
+  if (showEmpty) {
+    if (!loaded) {
+      empty.innerHTML = `<span class="empty-thread-icon is-muted">${icon('wifiOff', 27)}</span><h2>DSH 暂时离线</h2><p>实例重新上线后，会话记录和待处理请求会自动出现在这里。</p>`;
+    } else {
+      const hint = state.online === true
+        ? '在下方写下第一条消息，或等待 DSH 发来新的提醒。'
+        : '当前没有可显示的历史消息，实例上线后这里会恢复实时更新。';
+      empty.innerHTML = `<span class="empty-thread-icon">${icon('message', 27)}</span><h2>还没有消息</h2><p>${esc(hint)}</p>`;
+    }
+  } else {
+    empty.innerHTML = '';
+  }
+  const showList = loaded && messages.length > 0;
+  list.hidden = !showList;
+}
+
+function renderMessagesDom() {
+  const list = $('#messageList');
+  if (!list) return;
+  const messages = getCombinedMessages();
+  if (!messages.length) {
+    list.innerHTML = '';
+    renderEmptyAndSkeleton();
+    return;
+  }
+  const parts = [];
+  let lastDay = null;
+  for (const message of messages) {
+    if (Number.isFinite(message.time)) {
+      const key = dayKey(message.time);
+      if (key !== lastDay) {
+        parts.push(`<div class="day-divider"><span>${esc(dayLabel(message.time))}</span></div>`);
+        lastDay = key;
+      }
+    }
+    parts.push(renderMessageHtml(message));
+  }
+  list.innerHTML = parts.join('');
+  renderEmptyAndSkeleton();
+}
+
+function renderStreaming() {
+  const host = $('#streamingHost');
+  if (!host) return;
+  if (state.locked || !state.streaming) {
+    host.innerHTML = '';
+    renderEmptyAndSkeleton();
+    updateScrollButton();
+    return;
+  }
+  const text = typeof state.streaming.text === 'string' ? state.streaming.text : '';
+  const content = text.trim() !== ''
+    ? `<div class="md">${renderMarkdown(text)}</div><span class="streaming-cursor" aria-hidden="true"></span>`
+    : `<span class="streaming-wait" aria-label="正在生成"><i></i><i></i><i></i></span><span class="streaming-cursor" aria-hidden="true"></span>`;
+  const messages = getCombinedMessages();
+  const last = messages[messages.length - 1];
+  let divider = '';
+  if (!last || !Number.isFinite(last.time) || dayKey(last.time) !== dayKey(Date.now())) {
+    divider = `<div class="day-divider"><span>${esc(dayLabel(Date.now()))}</span></div>`;
+  }
+  host.innerHTML = `${divider}<div class="msg-row is-assistant is-streaming">
+    <span class="msg-avatar" aria-hidden="true">DSH</span>
+    <div class="msg-main">
+      <div class="msg-meta"><span class="msg-author">DSH</span><span class="msg-time">正在生成</span></div>
+      <div class="bubble bubble-assistant">${content}</div>
+    </div>
+  </div>`;
+  renderEmptyAndSkeleton();
+}
+
+function renderHistoryBar() {
+  const bar = $('#historyBar');
+  if (!bar) return;
+  const combined = getCombinedMessages();
+  const atLimit = state.messagesMap.size >= MAX_DISPLAY_MESSAGES;
+  const show = state.viewLoaded && state.hasMore && combined.length > 0 && !atLimit && !state.locked;
+  bar.hidden = !show;
+  if (!show) { bar.innerHTML = ''; return; }
+  const disabled = !canInteract() || state.historyLoading;
+  const disabledAttr = disabled ? 'disabled' : '';
+  const hint = !disabled ? '' : !canInteract() ? ' title="等待会话上线并可交互后再试"' : '';
+  bar.innerHTML = `<button type="button" class="load-older-btn" id="loadOlderBtn" data-action="load-older" ${disabledAttr}${hint}>${state.historyLoading
+    ? `<span class="spinner spinner-sm" aria-hidden="true"></span><span>正在加载更早消息…</span>`
+    : `${icon('arrowUp', 14)}<span>加载更早消息</span>`}</button>${state.historyError ? `<p class="history-error" role="alert">${esc(state.historyError)}</p>` : ''}`;
+}
+
+function renderThreadState() {
+  renderEmptyAndSkeleton();
+  renderHistoryBar();
+  updateScrollButton();
+}
+
+function updateHeader() {
+  const display = String(state.title || '').replace(/\s+/g, ' ').trim() || 'DSH 会话';
+  const el = $('#sessionTitle');
+  if (el) {
+    el.textContent = display;
+    el.title = display;
+  }
+  document.title = `${display.length > 90 ? `${display.slice(0, 90)}…` : display} · DSH Relay`;
+}
+
+/* --------------------------------------------------------------------------
+   Pending approvals & questions
+   -------------------------------------------------------------------------- */
+
+function pendingQuestions(pending) {
+  return asArray(pending?.questions).filter(isObj);
+}
+
+function normalizeOptions(question) {
+  const out = [];
+  for (const option of asArray(question?.options)) {
+    if (typeof option === 'string') {
+      if (option !== '') out.push({ label: option, description: '' });
+    } else if (isObj(option)) {
+      const label = String(option.label ?? '');
+      if (label !== '') out.push({ label, description: String(option.description ?? '') });
+    }
+  }
+  return out;
+}
+
+function ensurePendingUi() {
+  const alive = new Set(state.pending.map((pending) => String(pending.id)));
+  for (const key of Object.keys(state.pendingUi)) if (!alive.has(key)) delete state.pendingUi[key];
+  for (const pending of state.pending) {
+    const pid = String(pending.id);
+    const psig = JSON.stringify(pending);
+    let ui = state.pendingUi[pid];
+    if (!ui) {
+      ui = { submitting: false, submitted: false, choice: '', error: '', skipped: new Set(), answers: {}, sig: psig };
+      state.pendingUi[pid] = ui;
+    } else if (ui.sig !== psig && !ui.submitting) {
+      ui.submitted = false;
+      ui.choice = '';
+      ui.error = '';
+      ui.sig = psig;
+    }
+    if (pending.kind === 'question') {
+      const questions = pendingQuestions(pending);
+      const qids = new Set(questions.map((q) => String(q.id)));
+      for (const qid of Object.keys(ui.answers)) if (!qids.has(qid)) delete ui.answers[qid];
+      for (const qid of [...ui.skipped]) if (!qids.has(qid)) ui.skipped.delete(qid);
+      for (const q of questions) {
+        const qid = String(q.id);
+        let draft = ui.answers[qid];
+        if (!isObj(draft)) { draft = { selected: [], custom: '' }; ui.answers[qid] = draft; }
+        if (!Array.isArray(draft.selected)) draft.selected = [];
+        draft.selected = draft.selected.filter((item) => typeof item === 'string');
+        if (typeof draft.custom !== 'string') draft.custom = '';
+      }
+    }
+  }
+}
+
+function setPending(pending) {
+  const normalized = asArray(pending).filter(isObj);
+  let signature;
+  try { signature = JSON.stringify(normalized); } catch { signature = String(Math.random()); }
+  if (signature === state.pendingSignature) return false;
+  state.pendingSignature = signature;
+  state.pending = normalized;
+  ensurePendingUi();
+  renderPendingDock();
+  syncComposerControls();
+  syncComposerNotice();
+  return true;
+}
+
+function findPending(pid) {
+  return state.pending.find((pending) => String(pending.id) === String(pid));
+}
+
+function findPendingCard(pid) {
+  return $all('.pending-card').find((card) => card.dataset.pendingId === String(pid)) || null;
+}
+
+function findQuestionBlock(pid, qid) {
+  const card = findPendingCard(pid);
+  if (!card) return null;
+  return $all('.question-block', card).find((block) => block.dataset.questionId === String(qid)) || null;
+}
+
+function countAnswered(ui, questions) {
+  let answered = 0;
+  for (const q of questions) {
+    const qid = String(q.id);
+    if (ui.skipped.has(qid)) { answered += 1; continue; }
+    const draft = ui.answers[qid];
+    if (draft && ((Array.isArray(draft.selected) && draft.selected.length > 0) || String(draft.custom || '').trim() !== '')) answered += 1;
+  }
+  return { answered, total: questions.length, ready: answered === questions.length };
+}
+
+function findToolContext(pending) {
+  const messages = getCombinedMessages();
+  const callId = pending?.callId;
+  if (callId !== undefined && callId !== null && String(callId) !== '') {
+    const cid = String(callId);
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (m.role !== 'tool') continue;
+      if (String(m.id) === cid || (m.callId !== undefined && String(m.callId) === cid)) return m;
+    }
+  }
+  if (pending?.toolName) {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (m.role === 'tool' && String(m.name || '') === String(pending.toolName)) return m;
+    }
+  }
+  return null;
+}
+
+function renderApprovalCard(pending) {
+  const pid = String(pending.id);
+  const ui = state.pendingUi[pid] || {};
+  const interactive = canInteract();
+  const busy = Boolean(ui.submitting);
+  const done = Boolean(ui.submitted);
+  const allowChosen = ui.choice === 'allowed-once';
+  const rejectChosen = ui.choice === 'rejected';
+  const disabledAttr = (!interactive || busy || done) ? 'disabled' : '';
+  const created = normalizeTime(pending.createdAt);
+  const timeHtml = created ? `<time datetime="${esc(new Date(created).toISOString())}" title="${esc(fmtFull(created))}">${esc(fmtClock(created))}</time>` : '';
+  const reason = String(pending.reason ?? '').trim();
+  const toolName = String(pending.toolName || '工具调用');
+  const matched = findToolContext(pending);
+  let contextHtml = '';
+  if (matched) {
+    const matchedName = String(matched.name || toolName);
+    contextHtml = `<details class="pending-context" open>
+      <summary>${icon('terminal', 13)}<span>匹配的工具调用 · ${esc(matchedName)}</span></summary>
+      <pre>${esc(prettyPreformatted(matched.arguments) || '（无参数）')}</pre>
+    </details>`;
+  }
+  const allowContent = busy && allowChosen ? '<span class="spinner spinner-sm" aria-hidden="true"></span><span>正在提交…</span>'
+    : done && allowChosen ? `${icon('check', 15)}<span>已允许一次</span>`
+      : busy ? '<span>允许一次</span>' : `${icon('check', 15)}<span>允许一次</span>`;
+  const rejectContent = busy && rejectChosen ? '<span class="spinner spinner-sm" aria-hidden="true"></span><span>正在提交…</span>'
+    : done && rejectChosen ? `${icon('x', 15)}<span>已拒绝</span>`
+      : busy ? '<span>拒绝</span>' : `${icon('x', 15)}<span>拒绝</span>`;
+  const hint = done ? '已提交，等待会话同步' : busy ? '正在向 DSH 提交决定…' : !interactive ? '当前不可操作' : '确认后立即提交，不可撤回';
+  return `<section class="pending-card kind-approval ${done ? 'is-done' : ''} ${busy ? 'is-busy' : ''}" data-pending-id="${esc(pid)}" data-pending-kind="approval" aria-label="待审批请求">
+    <div class="pending-head">
+      <span class="pending-icon" aria-hidden="true">${icon('alert', 18)}</span>
+      <div class="pending-heading">
+        <div class="pending-kicker"><span>待审批 · APPROVAL</span>${timeHtml}</div>
+        <h2 class="pending-title">需要你的批准</h2>
+      </div>
+      <span class="pending-tag">${icon('shield', 12)}<span>需确认</span></span>
+    </div>
+    <div class="pending-subhead"><span>请求执行</span><span class="pending-tool-name">${icon('terminal', 12)}<span>${esc(toolName)}</span></span></div>
+    ${reason ? `<p class="pending-reason">${esc(reason)}</p>` : ''}
+    ${contextHtml}
+    <div class="pending-actions">
+      <button type="button" class="approval-btn approval-allow" data-action="approval-respond" data-pending-id="${esc(pid)}" data-outcome="allowed-once" ${disabledAttr} aria-label="允许一次">${allowContent}</button>
+      <button type="button" class="approval-btn approval-reject" data-action="approval-respond" data-pending-id="${esc(pid)}" data-outcome="rejected" ${disabledAttr} aria-label="拒绝">${rejectContent}</button>
+      <span class="pending-hint">${esc(hint)}</span>
+    </div>
+    ${done ? `<div class="pending-submitted">${icon('checkCircle', 15)}<span>已提交，等待会话同步…</span></div>` : ''}
+    <p class="pending-error" data-pending-error role="alert">${ui.error ? `${icon('alert', 14)}<span>${esc(ui.error)}</span>` : ''}</p>
+  </section>`;
+}
+
+function renderQuestionBlock(pid, pIndex, q, qi, draft, ui, controlsDisabled) {
+  const qid = String(q.id);
+  const skipped = ui.skipped.has(qid);
+  const multi = Boolean(q.multiSelect);
+  const options = normalizeOptions(q);
+  const optionsHtml = options.map((option, oi) => {
+    const inputId = `q-${pIndex}-${qi}-${oi}`;
+    const checked = !skipped && draft.selected.includes(option.label);
+    return `<label class="option-item ${multi ? 'is-multi' : ''} ${checked ? 'is-selected' : ''}" for="${inputId}">
+      <input id="${inputId}" type="${multi ? 'checkbox' : 'radio'}" name="q-${pIndex}-${qi}" value="${esc(option.label)}" data-question-option data-pending-id="${esc(pid)}" data-question-id="${esc(qid)}" ${checked ? 'checked' : ''} ${controlsDisabled || skipped ? 'disabled' : ''}>
+      <span class="option-control" aria-hidden="true"></span>
+      <span class="option-copy"><span class="option-label">${esc(option.label)}</span>${option.description ? `<span class="option-desc">${esc(option.description)}</span>` : ''}</span>
+    </label>`;
+  }).join('');
+  let placeholder = '填写你的回答…';
+  if (options.length > 0) placeholder = multi ? '补充说明（可选）' : '或填写自定义回答（将替代单选）';
+  const disabledAttr = controlsDisabled || skipped ? 'disabled' : '';
+  const skipDisabled = !canInteract() || ui.submitting || ui.submitted;
+  return `<div class="question-block ${skipped ? 'is-skipped' : ''}" data-question-block data-question-id="${esc(qid)}">
+    <div class="question-head">
+      <span class="question-index">Q${qi + 1}</span>
+      <div class="question-copy">
+        <p class="question-title">${esc(String(q.question || '请回答以下问题'))}</p>
+        ${q.header ? `<span class="question-tag">${esc(String(q.header))}</span>` : ''}
+      </div>
+    </div>
+    ${q.detail ? `<p class="question-detail">${esc(String(q.detail))}</p>` : ''}
+    ${options.length > 0 ? `<div class="question-options" role="${multi ? 'group' : 'radiogroup'}" aria-label="${esc(String(q.question || '选项'))}">${optionsHtml}</div>` : ''}
+    <div class="question-custom">
+      <input type="text" data-custom-input data-pending-id="${esc(pid)}" data-question-id="${esc(qid)}" value="${esc(draft.custom)}" placeholder="${esc(placeholder)}" autocomplete="off" aria-label="${esc(`问题 ${qi + 1} 的自定义回答`)}" maxlength="4000" ${disabledAttr}>
+    </div>
+    <button type="button" class="skip-btn ${skipped ? 'is-skipped' : ''}" data-action="toggle-skip-question" data-pending-id="${esc(pid)}" data-question-id="${esc(qid)}" aria-pressed="${skipped}" ${skipDisabled ? 'disabled' : ''}>${skipped ? '已跳过 · 点击恢复' : '跳过此题'}</button>
+  </div>`;
+}
+
+function renderQuestionCard(pending, pIndex) {
+  const pid = String(pending.id);
+  const ui = state.pendingUi[pid] || { skipped: new Set(), answers: {}, submitting: false, submitted: false, error: '' };
+  const questions = pendingQuestions(pending);
+  const interactive = canInteract();
+  const busy = Boolean(ui.submitting);
+  const done = Boolean(ui.submitted);
+  const controlsDisabled = !interactive || busy || done;
+  const progress = countAnswered(ui, questions);
+  const created = normalizeTime(pending.createdAt);
+  const timeHtml = created ? `<time datetime="${esc(new Date(created).toISOString())}" title="${esc(fmtFull(created))}">${esc(fmtClock(created))}</time>` : '';
+  const blocks = questions.map((q, qi) => {
+    const qid = String(q.id);
+    const draft = ui.answers[qid] || { selected: [], custom: '' };
+    return renderQuestionBlock(pid, pIndex, q, qi, draft, ui, controlsDisabled);
+  }).join('');
+  const title = questions.length > 1 ? `${questions.length} 个问题等待你的回答` : '需要你的回答';
+  const progressText = progress.ready ? '已回答全部问题' : `已回答 ${progress.answered} / ${progress.total} 题 · 可跳过不想回答的问题`;
+  const submitDisabled = (!interactive || busy || done || !progress.ready) ? 'disabled' : '';
+  const submitContent = busy ? '<span class="spinner spinner-sm" aria-hidden="true"></span><span>正在提交…</span>' : `${icon('send', 14)}<span>提交回答${questions.length > 0 ? `（${questions.length} 题）` : ''}</span>`;
+  return `<section class="pending-card kind-question ${done ? 'is-done' : ''} ${busy ? 'is-busy' : ''}" data-pending-id="${esc(pid)}" data-pending-kind="question" aria-label="待回答问题">
+    <div class="pending-head">
+      <span class="pending-icon" aria-hidden="true">${icon('message', 18)}</span>
+      <div class="pending-heading">
+        <div class="pending-kicker"><span>待回答 · QUESTION</span>${timeHtml}</div>
+        <h2 class="pending-title">${esc(title)}</h2>
+      </div>
+      <span class="pending-tag">${icon('message', 12)}<span>需回复</span></span>
+    </div>
+    <div class="question-list">${blocks}</div>
+    ${done
+      ? `<div class="pending-submitted">${icon('checkCircle', 15)}<span>回答已提交，等待会话同步…</span></div>`
+      : `<div class="question-foot">
+          <span class="question-progress ${progress.ready ? 'is-ready' : ''}" data-question-progress>${icon(progress.ready ? 'checkCircle' : 'info', 14)}<span>${esc(progressText)}</span></span>
+          <button type="button" class="submit-answer-btn" data-action="submit-question" data-pending-id="${esc(pid)}" ${submitDisabled}>${submitContent}</button>
+        </div>`}
+    <p class="pending-error" data-pending-error role="alert">${ui.error ? `${icon('alert', 14)}<span>${esc(ui.error)}</span>` : ''}</p>
+  </section>`;
+}
+
+function renderPendingDock() {
+  const dock = $('#pendingDock');
+  if (!dock) return;
+  if (state.locked || !state.pending.length) {
+    dock.hidden = true;
+    dock.innerHTML = '';
+    return;
+  }
+  const cards = [];
+  state.pending.forEach((pending, index) => {
+    if (pending.kind === 'approval') cards.push(renderApprovalCard(pending));
+    else if (pending.kind === 'question') cards.push(renderQuestionCard(pending, index));
+  });
+  if (!cards.length) {
+    dock.hidden = true;
+    dock.innerHTML = '';
+    return;
+  }
+  const previousScroll = dock.scrollTop;
+  dock.hidden = false;
+  dock.innerHTML = cards.join('');
+  dock.scrollTop = previousScroll;
+}
+
+/* --------------------------------------------------------------------------
+   Composer, attachments, notices
+   -------------------------------------------------------------------------- */
+
+function revokePreview(att) {
+  if (att && att.previewUrl) {
+    try { URL.revokeObjectURL(att.previewUrl); } catch { /* no-op */ }
+    att.previewUrl = '';
+  }
+}
+
+function renderAttachments() {
+  const tray = $('#attachmentTray');
+  if (!tray) return;
+  if (!state.attachments.length) {
+    tray.hidden = true;
+    tray.innerHTML = '';
+    return;
+  }
+  tray.hidden = false;
+  tray.innerHTML = state.attachments.map((att) => {
+    const isImage = att.kind === 'image' && att.previewUrl;
+    let statusText = '待上传';
+    if (att.status === 'uploading') statusText = `上传中 ${Math.round(att.progress)}%`;
+    else if (att.status === 'ready') statusText = '已就绪，等待发送';
+    else if (att.status === 'error') statusText = att.error || '上传失败';
+    const meta = `${fmtBytes(att.size)} · ${statusText}`;
+    const removeDisabled = state.locked || (state.sending && att.status !== 'uploading');
+    const removeLabel = att.status === 'uploading' ? '取消上传并移除附件' : '移除附件';
+    const progress = clamp(Math.round(att.progress), 0, 100);
+    const progressHtml = att.status === 'uploading'
+      ? `<div class="chip-progress" role="progressbar" aria-label="上传进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><i style="width:${progress}%"></i></div>`
+      : att.status === 'pending' ? '<div class="chip-progress"><i style="width:0%"></i></div>' : '';
+    return `<div class="attachment-chip is-${esc(att.status)}" data-attachment-key="${esc(att.key)}">
+      <div class="chip-thumb">${isImage ? `<img src="${esc(att.previewUrl)}" alt="">` : icon(att.kind === 'image' ? 'image' : 'file', 18)}</div>
+      <div class="chip-body">
+        <span class="chip-name" title="${esc(att.name)}">${esc(att.name)}</span>
+        <span class="chip-meta" title="${esc(meta)}">${esc(meta)}</span>
+        ${progressHtml}
+      </div>
+      <button type="button" class="chip-remove" data-action="remove-attachment" data-key="${esc(att.key)}" aria-label="${removeLabel}：${esc(att.name)}" title="${removeLabel}" ${removeDisabled ? 'disabled' : ''}>${icon('x', 14)}</button>
+    </div>`;
+  }).join('');
+}
+
+function clearAttachments() {
+  for (const att of state.attachments) revokePreview(att);
+  state.attachments = [];
+}
+
+function autosizeComposer() {
+  const textarea = $('#messageInput');
+  if (!textarea) return;
+  textarea.style.height = 'auto';
+  const target = Math.min(160, Math.max(33, textarea.scrollHeight));
+  textarea.style.height = `${target}px`;
+}
+
+function syncComposerControls() {
+  const textarea = $('#messageInput');
+  const send = $('#sendBtn');
+  const card = $('#composerCard');
+  const locked = Boolean(state.locked);
+  const interactive = canInteract();
+  const hasPending = state.pending.length > 0;
+  const sending = state.sending;
+  const canAttach = interactive && !hasPending && !sending;
+  if (textarea) {
+    textarea.disabled = locked || sending;
+    if (locked) textarea.placeholder = '会话链接已失效';
+    else if (sending) textarea.placeholder = '正在发送消息，请稍候…';
+    else if (hasPending) textarea.placeholder = '请先处理上方请求；仍可先在这里写下草稿…';
+    else if (!interactive) {
+      textarea.placeholder = state.wsState === 'open' && state.awaitingSync
+        ? '正在同步会话…'
+        : state.online === false ? 'DSH 当前离线，草稿会保留…' : '正在连接会话…';
+    } else textarea.placeholder = '写下回复或指令…';
+  }
+  $all('[data-action="pick-images"], [data-action="pick-files"], [data-action="pick-camera"]').forEach((btn) => { btn.disabled = !canAttach; });
+  for (const id of ['imageInput', 'fileInput', 'cameraInput']) {
+    const input = document.getElementById(id);
+    if (input) input.disabled = !canAttach;
+  }
+  if (send) {
+    const hasContent = state.composerText.trim().length > 0 || state.attachments.length > 0;
+    send.disabled = !(interactive && !hasPending && !sending && hasContent);
+    if (sending) {
+      if (send.dataset.mode !== 'sending') {
+        send.innerHTML = `<span class="spinner" aria-hidden="true"></span><span class="send-label">发送中</span>`;
+        send.dataset.mode = 'sending';
+      }
+      send.setAttribute('aria-busy', 'true');
+    } else {
+      if (send.dataset.mode !== 'normal') {
+        send.innerHTML = `<span class="send-label">发送</span>${icon('arrowUp', 16)}`;
+        send.dataset.mode = 'normal';
+      }
+      send.removeAttribute('aria-busy');
+    }
+  }
+  if (card) card.classList.toggle('is-locked', locked || !interactive);
+}
+
+function syncComposerNotice() {
+  const el = $('#composerNotice');
+  if (!el) return;
+  let notice = null;
+  if (!state.locked) {
+    const disconnecting = state.wsState !== 'open' && (state.everOpened || state.reconnectAttempt > 0);
+    const syncing = state.wsState === 'open' && state.awaitingSync && (state.hadDisconnect || state.viewLoaded);
+    if (disconnecting) notice = { tone: 'error', text: '连接中断，正在重连… 已输入的草稿会保留。' };
+    else if (syncing) notice = { tone: 'info', text: '连接已恢复，正在同步会话…' };
+    else if (state.wsState === 'open' && !state.awaitingSync && state.online === false) notice = { tone: '', text: 'DSH 当前离线，暂时无法发送或处理请求；草稿会保留。' };
+    else if (state.pending.length > 0) notice = { tone: '', text: '请先处理上方请求；发送与添加附件已暂停，你仍可以先写下草稿。' };
+    else if (state.composerError) notice = { tone: 'error', text: state.composerError, dismiss: true };
+  }
+  if (!notice) {
+    el.hidden = true;
+    el.innerHTML = '';
+    el.className = 'composer-notice';
+    return;
+  }
+  el.hidden = false;
+  el.className = `composer-notice${notice.tone ? ` is-${notice.tone}` : ''}`;
+  const iconName = notice.tone === 'error' ? 'alert' : notice.tone === 'info' ? 'info' : 'alert';
+  el.innerHTML = `${icon(iconName, 15)}<span>${esc(notice.text)}</span>${notice.dismiss ? `<button type="button" class="notice-close" data-action="dismiss-composer-error" aria-label="关闭提示" title="关闭提示">${icon('x', 13)}</button>` : ''}`;
+}
+
+function updateConnectivityUI() {
+  const app = $('#sessionApp');
+  const pill = $('#statusPill');
+  const statusText = $('#statusText');
+  const strip = $('#connectionStrip');
+  const banner = $('#offlineBanner');
+  if (!app || !pill || !statusText || !strip || !banner) return;
+  const offline = !state.locked && state.online === false;
+  app.dataset.ws = state.wsState;
+  app.dataset.presence = offline ? 'offline' : state.online === true ? 'online' : 'unknown';
+  app.dataset.loaded = String(state.viewLoaded);
+
+  let pillState = 'connecting';
+  let pillLabel = '连接中';
+  if (state.locked) { pillState = 'revoked'; pillLabel = '链接已失效'; }
+  else if (state.wsState === 'open' && !state.awaitingSync) {
+    if (state.online === true) { pillState = 'live'; pillLabel = '实时'; }
+    else if (state.online === false) { pillState = 'offline'; pillLabel = 'DSH 离线'; }
+  } else if (state.wsState === 'reconnecting') { pillState = 'reconnecting'; pillLabel = '重连中'; }
+  else if (state.wsState === 'open' && state.awaitingSync && (state.hadDisconnect || state.viewLoaded)) { pillState = 'reconnecting'; pillLabel = '同步中'; }
+  pill.dataset.state = pillState;
+  pill.setAttribute('aria-label', `会话状态：${pillLabel}`);
+  statusText.textContent = pillLabel;
+
+  const disconnecting = !state.locked && state.wsState !== 'open' && (state.everOpened || state.reconnectAttempt > 0);
+  const syncing = !state.locked && state.wsState === 'open' && state.awaitingSync && (state.hadDisconnect || state.viewLoaded);
+  if (syncing) {
+    strip.hidden = false;
+    strip.className = 'connection-strip is-syncing';
+    strip.innerHTML = `${icon('checkCircle', 15)}<span><strong>连接已恢复</strong>，正在同步会话…</span>`;
+  } else if (disconnecting) {
+    strip.hidden = false;
+    strip.className = 'connection-strip';
+    const attempt = state.reconnectAttempt > 1 ? `（第 ${state.reconnectAttempt} 次尝试）` : '';
+    strip.innerHTML = `<span class="spinner spinner-sm" aria-hidden="true"></span><span><strong>连接中断，正在重连…</strong>${attempt}</span>`;
+  } else {
+    strip.hidden = true;
+    strip.innerHTML = '';
+  }
+  banner.hidden = !offline;
+
+  renderThreadState();
+  renderPendingDock();
+  syncComposerControls();
+  syncComposerNotice();
+  renderAttachments();
+}
+
+/* --------------------------------------------------------------------------
+   WebSocket lifecycle, streaming & reconnect
+   -------------------------------------------------------------------------- */
+
+function wsSend(payload) {
+  const ws = state.ws;
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  try { ws.send(JSON.stringify(payload)); return true; } catch { return false; }
+}
+
+function stopHeartbeat() {
+  if (state.heartbeatTimer) { window.clearInterval(state.heartbeatTimer); state.heartbeatTimer = null; }
+}
+
+function startHeartbeat() {
+  stopHeartbeat();
+  state.lastServerAt = Date.now();
+  state.heartbeatTimer = window.setInterval(() => {
+    const ws = state.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (Date.now() - state.lastServerAt > 70000) {
+      try { ws.close(); } catch { /* no-op */ }
+      return;
+    }
+    if (!wsSend({ type: 'ping' })) {
+      try { ws.close(); } catch { /* no-op */ }
+    }
+  }, 20000);
+}
+
+async function checkLinkStatus() {
+  try {
+    const res = await fetch(`${API_BASE}/meta`, { method: 'GET', headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store' });
+    if (res.status === 404) return { invalid: true, notFound: true };
+    if (res.status === 410) return { invalid: true, notFound: false };
+    return { invalid: false };
+  } catch { return { invalid: false }; }
+}
+
+function scheduleReconnect() {
+  if (state.locked || state.ws) return;
+  if (state.reconnectTimer) return;
+  state.reconnectAttempt += 1;
+  const attempt = state.reconnectAttempt;
+  const delay = Math.min(15000, 800 * (2 ** Math.min(attempt - 1, 4))) + Math.round(Math.random() * 250);
+  state.reconnectTimer = window.setTimeout(() => {
+    state.reconnectTimer = null;
+    if (!state.locked && !state.ws) openSocket();
+  }, delay);
+  updateConnectivityUI();
+}
+
+function openSocket() {
+  if (state.locked) return;
+  if (state.reconnectTimer) { window.clearTimeout(state.reconnectTimer); state.reconnectTimer = null; }
+  const previous = state.ws;
+  if (previous) {
+    previous.onopen = null; previous.onmessage = null; previous.onerror = null; previous.onclose = null;
+    try { previous.close(); } catch { /* no-op */ }
+    state.ws = null;
+  }
+  state.wsState = state.everOpened ? 'reconnecting' : 'connecting';
+  state.awaitingSync = true;
+  updateConnectivityUI();
+  let ws;
+  try {
+    const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(`${scheme}//${location.host}${API_BASE}/ws`);
+  } catch {
+    state.wsState = 'reconnecting';
+    scheduleReconnect();
+    return;
+  }
+  state.ws = ws;
+  ws.onopen = () => {
+    if (state.ws !== ws) return;
+    const wasReconnect = state.everOpened || state.reconnectAttempt > 0;
+    state.everOpened = true;
+    state.wsState = 'open';
+    state.awaitingSync = true;
+    state.hadDisconnect = wasReconnect;
+    state.lastServerAt = Date.now();
+    startHeartbeat();
+    updateConnectivityUI();
+  };
+  ws.onmessage = (event) => {
+    if (state.ws !== ws) return;
+    state.lastServerAt = Date.now();
+    let message;
+    try { message = JSON.parse(event.data); } catch { return; }
+    if (isObj(message)) handleSocketMessage(message);
+  };
+  ws.onerror = () => { /* onclose drives recovery */ };
+  ws.onclose = () => {
+    if (state.ws !== ws) return;
+    state.ws = null;
+    stopHeartbeat();
+    handleSocketClosed();
+  };
+}
+
+function handleSocketClosed() {
+  if (state.locked) return;
+  state.wsState = 'reconnecting';
+  state.awaitingSync = true;
+  if (state.everOpened) state.hadDisconnect = true;
+  state.streaming = null;
+  failPendingRequests('连接中断，操作未完成。请等待重连后重试。');
+  renderStreaming();
+  updateConnectivityUI();
+  checkLinkStatus().then((result) => {
+    if (state.locked) return;
+    if (result.invalid) {
+      lockSession(result.notFound ? 'invalid' : 'revoked', 'link_unavailable');
+      return;
+    }
+    scheduleReconnect();
+  });
+}
+
+function failPendingRequests(message) {
+  const requests = [...state.pendingRequests.values()];
+  state.pendingRequests.clear();
+  for (const req of requests) {
+    if (req.kind === 'answer') {
+      const ui = state.pendingUi[req.pendingId];
+      if (ui) {
+        ui.submitting = false;
+        ui.choice = '';
+        ui.error = message;
+      }
+    } else if (req.kind === 'send') {
+      state.sending = false;
+      if (!state.locked) state.composerError = message;
+    } else if (req.kind === 'history') {
+      state.historyLoading = false;
+      state.historyError = message;
+    }
+  }
+  renderPendingDock();
+  renderHistoryBar();
+  renderAttachments();
+  syncComposerControls();
+  syncComposerNotice();
+}
+
+function handleSocketMessage(message) {
+  if (state.locked) return;
+  switch (message.type) {
+    case 'welcome': handleWelcome(message); break;
+    case 'presence': handlePresence(message); break;
+    case 'view': handleView(message.view); break;
+    case 'streaming': handleStreaming(message.streaming); break;
+    case 'history': handleHistory(message); break;
+    case 'action_result': handleActionResult(message); break;
+    case 'error': handleServerError(message); break;
+    case 'revoked': lockSession('revoked', String(message.reason || '')); break;
+    case 'pong': break;
+    default: break;
+  }
+}
+
+function handleWelcome(message) {
+  state.welcome = message;
+  let titleChanged = false;
+  if (typeof message.title === 'string' && message.title.trim() !== '') {
+    if (message.title !== state.title) { state.title = message.title; titleChanged = true; }
+  }
+  if (typeof message.sessionId === 'string' && message.sessionId) state.sessionId = message.sessionId;
+  if (message.generation !== undefined && message.generation !== null) state.generation = message.generation;
+  if (typeof message.online === 'boolean') {
+    state.online = message.online;
+    if (message.online === false) {
+      state.awaitingSync = false;
+      state.reconnectAttempt = 0;
+    }
+  }
+  if (titleChanged) updateHeader();
+  if (typeof message.online === 'boolean' && message.online === false) {
+    state.streaming = null;
+    renderStreaming();
+  }
+  updateConnectivityUI();
+}
+
+function handlePresence(message) {
+  const online = Boolean(message.online);
+  state.online = online;
+  if (online) {
+    state.awaitingSync = true;
+  } else {
+    state.awaitingSync = false;
+    state.reconnectAttempt = 0;
+    state.streaming = null;
+    renderStreaming();
+  }
+  updateConnectivityUI();
+}
+
+function handleStreaming(streaming) {
+  if (state.locked) return;
+  const scroller = $('#threadScroll');
+  const stick = scroller ? (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 140) : true;
+  const prevTop = scroller ? scroller.scrollTop : 0;
+  if (isObj(streaming) && typeof streaming.text === 'string' && state.online !== false) {
+    state.streaming = {
+      attemptId: streaming.attemptId !== undefined && streaming.attemptId !== null ? String(streaming.attemptId) : (state.streaming?.attemptId || ''),
+      text: streaming.text,
+    };
+  } else {
+    state.streaming = null;
+  }
+  renderStreaming();
+  if (stick) scrollToBottom(false);
+  else if (scroller) { scroller.scrollTop = prevTop; updateScrollButton(); }
+}
+
+function handleView(view) {
+  if (!isObj(view) || state.locked) return;
+  const scroller = $('#threadScroll');
+  const wasLoaded = state.viewLoaded;
+  const wasNear = scroller ? (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 140) : true;
+  const prevTop = scroller ? scroller.scrollTop : 0;
+  const force = state.forceScrollOnNextView || !wasLoaded;
+  state.forceScrollOnNextView = false;
+
+  const beforeIds = new Set(state.messagesMap.keys());
+  const incoming = [];
+  for (const raw of asArray(view.messages)) {
+    const message = normalizeMessage(raw);
+    if (message) incoming.push(message);
+  }
+  let newAssistant = false;
+  let hasNewVisible = false;
+  for (const message of incoming) {
+    if (!beforeIds.has(message.id)) {
+      hasNewVisible = true;
+      if (message.role === 'assistant') newAssistant = true;
+    }
+  }
+  for (const message of incoming) state.messagesMap.set(message.id, message);
+
+  if (typeof view.title === 'string' && view.title.trim() !== '') state.title = view.title;
+  if (typeof view.sessionId === 'string' && view.sessionId) state.sessionId = view.sessionId;
+  if (typeof view.running === 'boolean') state.running = view.running;
+  if (typeof view.hasMore === 'boolean') state.hasMore = view.hasMore;
+
+  const viewStreaming = typeof view.streamingText === 'string' ? view.streamingText : '';
+  if (state.running === false || newAssistant) state.streaming = null;
+  else if (viewStreaming !== '') {
+    state.streaming = { attemptId: state.streaming?.attemptId || 'view', text: viewStreaming };
+  }
+
+  if (state.historyCursor === null || state.historyCursor === undefined) {
+    const oldest = Number(view.oldestSeq);
+    if (Number.isFinite(oldest) && oldest > 0) state.historyCursor = oldest;
+    else {
+      const first = getCombinedMessages().find((message) => Number.isFinite(message.seq) && message.seq > 0);
+      if (first) state.historyCursor = first.seq;
+    }
+  }
+
+  state.viewLoaded = true;
+  state.online = true;
+  state.awaitingSync = false;
+  state.hadDisconnect = false;
+  state.reconnectAttempt = 0;
+  updateHeader();
+  setPending(asArray(view.pending));
+  renderMessagesDom();
+  renderStreaming();
+  renderHistoryBar();
+  updateConnectivityUI();
+  if (force || wasNear) {
+    state.unseen = false;
+    scrollToBottom(false);
+  } else {
+    if (scroller) scroller.scrollTop = prevTop;
+    if (hasNewVisible) state.unseen = true;
+    updateScrollButton();
+  }
+}
+
+function loadOlderMessages() {
+  if (state.historyLoading || state.locked) return;
+  if (!canInteract()) {
+    showToast(state.online === false ? 'DSH 当前离线，暂时无法加载更早消息。' : '连接尚未就绪，请稍候再试。', 'info');
+    return;
+  }
+  if (!state.hasMore || state.messagesMap.size >= MAX_DISPLAY_MESSAGES) return;
+  let beforeSeq = Number(state.historyCursor);
+  if (!Number.isFinite(beforeSeq) || beforeSeq <= 0) {
+    const first = getCombinedMessages().find((message) => Number.isFinite(message.seq) && message.seq > 0);
+    beforeSeq = first ? first.seq : undefined;
+  }
+  const requestId = makeRequestId('history');
+  const payload = { type: 'history.more', requestId };
+  if (Number.isFinite(beforeSeq)) payload.beforeSeq = beforeSeq;
+  if (!wsSend(payload)) {
+    showToast('连接已断开，无法加载更早消息。', 'error');
+    return;
+  }
+  state.historyLoading = true;
+  state.historyError = '';
+  state.pendingRequests.set(requestId, { kind: 'history', requestId, beforeSeq });
+  renderHistoryBar();
+}
+
+function handleHistory(message) {
+  if (state.locked) return;
+  const request = state.pendingRequests.get(message.requestId);
+  state.pendingRequests.delete(message.requestId);
+  const requestedBefore = request?.beforeSeq;
+  state.historyLoading = false;
+  state.historyError = '';
+  const scroller = $('#threadScroll');
+  const prevHeight = scroller ? scroller.scrollHeight : 0;
+  const prevTop = scroller ? scroller.scrollTop : 0;
+  const hadFocus = document.activeElement instanceof HTMLElement && document.activeElement.id === 'loadOlderBtn';
+  const page = asArray(message.messages);
+  let added = 0;
+  for (const raw of page) {
+    const item = normalizeMessage(raw);
+    if (item && !state.messagesMap.has(item.id)) {
+      state.messagesMap.set(item.id, item);
+      added += 1;
+    }
+  }
+  const combined = getCombinedMessages();
+  let candidate = Number(message.oldestSeq);
+  if (!Number.isFinite(candidate) || candidate <= 0) {
+    const oldest = combined.find((item) => Number.isFinite(item.seq) && item.seq > 0);
+    candidate = oldest ? oldest.seq : null;
+  }
+  let hasMore = Boolean(message.hasMore) && page.length > 0;
+  if (Number.isFinite(requestedBefore) && candidate !== null && candidate >= requestedBefore) hasMore = false;
+  if (added === 0 && page.length === 0) hasMore = false;
+  state.hasMore = hasMore;
+  if (hasMore && candidate !== null) state.historyCursor = candidate;
+
+  renderMessagesDom();
+  renderStreaming();
+  renderHistoryBar();
+  if (scroller) {
+    const growth = Math.max(0, scroller.scrollHeight - prevHeight);
+    scroller.scrollTop = prevTop + growth;
+  }
+  updateScrollButton();
+  window.requestAnimationFrame(() => {
+    if (hadFocus) {
+      const button = $('#loadOlderBtn');
+      if (button && !button.disabled) button.focus({ preventScroll: true });
+      else $('#threadScroll')?.focus({ preventScroll: true });
+    }
+  });
+}
+
+function clearComposerAfterSend() {
+  state.composerText = '';
+  const textarea = $('#messageInput');
+  if (textarea) { textarea.value = ''; textarea.style.height = ''; }
+  clearAttachments();
+  state.sending = false;
+  state.composerError = '';
+  state.forceScrollOnNextView = true;
+  renderAttachments();
+  syncComposerControls();
+  syncComposerNotice();
+  window.requestAnimationFrame(() => { autosizeComposer(); });
+}
+
+function handleActionResult(message) {
+  const request = state.pendingRequests.get(message.requestId);
+  if (!request) return;
+  state.pendingRequests.delete(message.requestId);
+  const ok = Boolean(message.ok);
+  if (request.kind === 'answer') {
+    const ui = state.pendingUi[request.pendingId];
+    const stillPending = state.pending.some((pending) => String(pending.id) === String(request.pendingId));
+    if (ok) {
+      if (ui) {
+        ui.submitting = false;
+        ui.submitted = true;
+        ui.error = '';
+      }
+      if (stillPending) renderPendingDock();
+    } else {
+      const reason = localizeError(message.error, '提交失败，请稍后重试。');
+      if (ui) {
+        ui.submitting = false;
+        ui.submitted = false;
+        if (request.answerKind === 'approval') ui.choice = '';
+        ui.error = reason;
+      }
+      if (stillPending) renderPendingDock();
+      showToast(`提交失败：${reason}`, 'error');
+    }
+    syncComposerControls();
+    syncComposerNotice();
+    return;
+  }
+  if (request.kind === 'send') {
+    if (ok) {
+      clearComposerAfterSend();
+    } else {
+      const reason = localizeError(message.error, '请稍后重试。');
+      state.sending = false;
+      state.composerError = `消息发送失败：${reason}`;
+      for (const att of state.attachments) {
+        if (att.status === 'ready') { att.status = 'pending'; att.progress = 0; att.uploadId = null; }
+      }
+      showToast('消息发送失败，草稿与附件已保留。', 'error');
+      renderAttachments();
+      syncComposerControls();
+      syncComposerNotice();
+    }
+    return;
+  }
+  if (request.kind === 'history') {
+    state.historyLoading = false;
+    if (!ok) {
+      state.historyError = `加载更早消息失败：${localizeError(message.error, '请稍后重试。')}`;
+      showToast(state.historyError, 'error');
+    }
+    renderHistoryBar();
+  }
+}
+
+function handleServerError(message) {
+  const code = String(message.code || '');
+  const reason = localizeError({ code, message: message.message }, '会话服务返回了错误，请稍后重试。');
+  if (code === 'revoked') { lockSession('revoked', ''); return; }
+  if (code === 'history_error' || state.historyLoading) {
+    state.historyLoading = false;
+    state.historyError = reason;
+    renderHistoryBar();
+  }
+  showToast(reason, 'error');
+}
+
+function lockSession(kind, reason = '') {
+  if (state.locked) return;
+  const lockKind = kind === 'invalid' ? 'invalid' : 'revoked';
+  state.locked = { kind: lockKind, reason: String(reason || '') };
+  state.wsState = 'revoked';
+  state.awaitingSync = false;
+  state.sending = false;
+  state.streaming = null;
+  stopHeartbeat();
+  if (state.reconnectTimer) { window.clearTimeout(state.reconnectTimer); state.reconnectTimer = null; }
+  const ws = state.ws;
+  state.ws = null;
+  if (ws) {
+    ws.onopen = null; ws.onmessage = null; ws.onerror = null; ws.onclose = null;
+    try { ws.close(); } catch { /* no-op */ }
+  }
+  for (const att of state.attachments) {
+    if (att.status === 'uploading') {
+      att.cancelled = true;
+      const controller = att.controller;
+      att.controller = null;
+      try { controller?.abort(); } catch { /* no-op */ }
+    }
+  }
+  failPendingRequests('会话链接已失效，操作已停止。');
+  closeLightbox();
+  const reasonMap = {
+    link_rotated: '这张会话链接已被管理员重置，旧令牌已作废。请使用重置后的新链接，或等待新的 Bark 提醒。',
+    link_disabled: '管理员已停用这张会话链接。如需继续访问，请联系管理员或等待新的提醒。',
+    instance_revoked: '所属的 DSH 实例已被管理员撤销，会话入口已停用。',
+    link_unavailable: '这张会话链接已无法访问，可能已被停用、重置或过期。请等待新的 Bark 提醒。',
+  };
+  let message;
+  if (lockKind === 'invalid') message = '这张会话链接无效或已过期。请确认链接是否完整，或等待新的 Bark 提醒。';
+  else if (reasonMap[state.locked.reason]) message = reasonMap[state.locked.reason];
+  else message = '这张会话链接已无法继续使用。请等待新的 Bark 提醒，或联系中继管理员。';
+  const lockMessage = $('#lockMessage');
+  if (lockMessage) lockMessage.textContent = message;
+  const overlay = $('#lockOverlay');
+  if (overlay) overlay.hidden = false;
+  const app = $('#sessionApp');
+  if (app) { app.inert = true; app.setAttribute('inert', ''); }
+  renderStreaming();
+  updateConnectivityUI();
+  window.requestAnimationFrame(() => {
+    overlay?.querySelector('.lock-link')?.focus({ preventScroll: true });
+  });
+}
+
+/* --------------------------------------------------------------------------
+   Pending actions (approval / question)
+   -------------------------------------------------------------------------- */
+
+function sendApproval(pid, outcome) {
+  if (state.locked) return;
+  const pending = findPending(pid);
+  const ui = state.pendingUi[pid];
+  if (!pending || pending.kind !== 'approval' || !ui) return;
+  if (outcome !== 'allowed-once' && outcome !== 'rejected') return;
+  if (ui.submitting || ui.submitted) return;
+  if (!canInteract()) {
+    showToast(state.online === false ? 'DSH 当前离线，暂时无法处理请求。' : '连接尚未就绪，请稍候再试。', 'error');
+    return;
+  }
+  const requestId = makeRequestId('approval');
+  ui.submitting = true;
+  ui.choice = outcome;
+  ui.error = '';
+  state.pendingRequests.set(requestId, { kind: 'answer', pendingId: pid, answerKind: 'approval' });
+  renderPendingDock();
+  const sent = wsSend({ type: 'answer', requestId, pendingId: pid, payload: { outcome } });
+  if (!sent) {
+    state.pendingRequests.delete(requestId);
+    ui.submitting = false;
+    ui.choice = '';
+    ui.error = '连接已断开，请等待重连后再试。';
+    renderPendingDock();
+    syncComposerControls();
+    syncComposerNotice();
+  }
+}
+
+function submitQuestion(pid) {
+  if (state.locked) return;
+  const pending = findPending(pid);
+  const ui = state.pendingUi[pid];
+  if (!pending || pending.kind !== 'question' || !ui) return;
+  if (ui.submitting || ui.submitted) return;
+  if (!canInteract()) {
+    showToast(state.online === false ? 'DSH 当前离线，暂时无法提交回答。' : '连接尚未就绪，请稍候再试。', 'error');
+    return;
+  }
+  const questions = pendingQuestions(pending);
+  const answers = [];
+  let missing = false;
+  for (const question of questions) {
+    const qid = String(question.id);
+    if (ui.skipped.has(qid)) {
+      answers.push({ id: question.id, selected: [] });
+      continue;
+    }
+    const draft = ui.answers[qid] || { selected: [], custom: '' };
+    const selected = (Array.isArray(draft.selected) ? draft.selected : []).filter((item) => typeof item === 'string').slice();
+    const custom = String(draft.custom || '').trim();
+    if (question.multiSelect) {
+      if (!selected.length && !custom) { missing = true; break; }
+      const answer = { id: question.id, selected };
+      if (custom) answer.custom = custom;
+      answers.push(answer);
+    } else if (custom) {
+      answers.push({ id: question.id, selected: [], custom });
+    } else if (selected.length > 0) {
+      answers.push({ id: question.id, selected: selected.slice(0, 1) });
+    } else {
+      missing = true;
+      break;
+    }
+  }
+  if (missing) {
+    ui.error = '请先回答所有问题，或点击「跳过此题」。';
+    renderPendingDock();
+    showToast('还有问题未回答，可以填写回答或跳过。', 'error');
+    return;
+  }
+  const requestId = makeRequestId('question');
+  ui.submitting = true;
+  ui.error = '';
+  state.pendingRequests.set(requestId, { kind: 'answer', pendingId: pid, answerKind: 'question' });
+  renderPendingDock();
+  const sent = wsSend({ type: 'answer', requestId, pendingId: pid, payload: { answers } });
+  if (!sent) {
+    state.pendingRequests.delete(requestId);
+    ui.submitting = false;
+    ui.error = '连接已断开，请等待重连后再试。';
+    renderPendingDock();
+    syncComposerControls();
+    syncComposerNotice();
+  }
+}
+
+function toggleSkipQuestion(pid, qid) {
+  if (state.locked) return;
+  const pending = findPending(pid);
+  const ui = state.pendingUi[pid];
+  if (!pending || pending.kind !== 'question' || !ui) return;
+  if (ui.submitting || ui.submitted) return;
+  if (!canInteract()) {
+    showToast(state.online === false ? 'DSH 当前离线，暂时无法修改回答。' : '连接尚未就绪，请稍候再试。', 'info');
+    return;
+  }
+  const question = pendingQuestions(pending).find((item) => String(item.id) === String(qid));
+  if (!question) return;
+  if (ui.skipped.has(qid)) {
+    ui.skipped.delete(qid);
+  } else {
+    ui.skipped.add(qid);
+    ui.answers[qid] = { selected: [], custom: '' };
+  }
+  ui.error = '';
+  renderPendingDock();
+  window.requestAnimationFrame(() => {
+    const block = findQuestionBlock(pid, qid);
+    const button = block?.querySelector('.skip-btn');
+    if (button && !button.disabled) button.focus({ preventScroll: true });
+  });
+}
+
+function updateQuestionBlockState(pid, qid) {
+  const pending = findPending(pid);
+  const ui = state.pendingUi[pid];
+  const block = findQuestionBlock(pid, qid);
+  if (!pending || !ui || !block) return;
+  const draft = ui.answers[qid];
+  if (!draft) return;
+  $all('.option-item', block).forEach((label) => {
+    const input = label.querySelector('input');
+    label.classList.toggle('is-selected', Boolean(input?.checked));
+  });
+  const card = block.closest('.pending-card');
+  if (!card) return;
+  const questions = pendingQuestions(pending);
+  const progress = countAnswered(ui, questions);
+  const progressEl = $('.question-progress', card);
+  if (progressEl) {
+    progressEl.classList.toggle('is-ready', progress.ready);
+    const text = progress.ready ? '已回答全部问题' : `已回答 ${progress.answered} / ${progress.total} 题 · 可跳过不想回答的问题`;
+    progressEl.innerHTML = `${icon(progress.ready ? 'checkCircle' : 'info', 14)}<span>${esc(text)}</span>`;
+  }
+  const submit = $('.submit-answer-btn', card);
+  if (submit) submit.disabled = !canInteract() || ui.submitting || ui.submitted || !progress.ready;
+  ui.error = '';
+  const errorEl = $('[data-pending-error]', card);
+  if (errorEl) errorEl.innerHTML = '';
+}
+
+function handleQuestionOptionChange(input) {
+  const pid = input.dataset.pendingId || '';
+  const qid = input.dataset.questionId || '';
+  const pending = findPending(pid);
+  const ui = state.pendingUi[pid];
+  if (!pending || pending.kind !== 'question' || !ui || ui.submitting || ui.submitted) return;
+  const question = pendingQuestions(pending).find((item) => String(item.id) === qid);
+  if (!question) return;
+  const draft = ui.answers[qid];
+  if (!draft) return;
+  const value = input.value;
+  if (question.multiSelect) {
+    const next = new Set(draft.selected);
+    if (input.checked) next.add(value); else next.delete(value);
+    draft.selected = normalizeOptions(question).map((option) => option.label).filter((label) => next.has(label));
+  } else if (input.checked) {
+    draft.selected = [value];
+    if (draft.custom) {
+      draft.custom = '';
+      const block = findQuestionBlock(pid, qid);
+      const customInput = block?.querySelector('[data-custom-input]');
+      if (customInput) customInput.value = '';
+    }
+  } else {
+    draft.selected = [];
+  }
+  updateQuestionBlockState(pid, qid);
+}
+
+function handleCustomInput(input) {
+  const pid = input.dataset.pendingId || '';
+  const qid = input.dataset.questionId || '';
+  const pending = findPending(pid);
+  const ui = state.pendingUi[pid];
+  if (!pending || pending.kind !== 'question' || !ui || ui.submitting || ui.submitted) return;
+  const question = pendingQuestions(pending).find((item) => String(item.id) === qid);
+  if (!question) return;
+  const draft = ui.answers[qid];
+  if (!draft) return;
+  draft.custom = input.value;
+  if (!question.multiSelect && input.value.trim() !== '' && draft.selected.length > 0) {
+    draft.selected = [];
+    const block = findQuestionBlock(pid, qid);
+    if (block) $all('[data-question-option]', block).forEach((option) => { if (option.checked) option.checked = false; });
+  }
+  updateQuestionBlockState(pid, qid);
+}
+
+/* --------------------------------------------------------------------------
+   Attachments & uploads
+   -------------------------------------------------------------------------- */
+
+function canAttachNow() {
+  return canInteract() && state.pending.length === 0 && !state.sending;
+}
+
+function addFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  let added = 0;
+  let truncated = false;
+  for (const file of files) {
+    if (state.attachments.length >= MAX_ATTACHMENTS) { truncated = true; break; }
+    if (!file || typeof file.size !== 'number') continue;
+    if (file.size > MAX_FILE_BYTES) {
+      showToast(`「${file.name || '文件'}」超过 128 MB 上限，未添加。`, 'error');
+      continue;
+    }
+    const kind = IMAGE_TYPES.includes(file.type) ? 'image' : 'file';
+    let previewUrl = '';
+    if (kind === 'image') {
+      try { previewUrl = URL.createObjectURL(file); } catch { previewUrl = ''; }
+    }
+    state.attachmentSeq += 1;
+    state.attachments.push({
+      key: `att-${state.attachmentSeq}`,
+      file,
+      name: String(file.name || `附件-${state.attachmentSeq}`),
+      size: file.size,
+      kind,
+      previewUrl,
+      status: 'pending',
+      progress: 0,
+      uploadId: null,
+      error: '',
+      controller: null,
+      cancelled: false,
+    });
+    added += 1;
+  }
+  if (truncated) showToast(`最多可添加 ${MAX_ATTACHMENTS} 个附件，其余文件已忽略。`, 'error');
+  if (added > 0) {
+    if (state.composerError) state.composerError = '';
+    renderAttachments();
+    syncComposerControls();
+    syncComposerNotice();
+  }
+}
+
+function removeAttachmentFromState(key) {
+  const index = state.attachments.findIndex((item) => item.key === key);
+  if (index < 0) return null;
+  const [att] = state.attachments.splice(index, 1);
+  revokePreview(att);
+  return att;
+}
+
+function cancelUploadOnServer(uploadId) {
+  if (!uploadId) return;
+  try {
+    fetch(`${API_BASE}/uploads/${encodeURIComponent(String(uploadId))}/cancel`, {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store',
+    }).catch(() => {});
+  } catch { /* no-op */ }
+}
+
+function removeAttachment(key) {
+  if (state.locked) return;
+  const att = state.attachments.find((item) => item.key === key);
+  if (!att) return;
+  if (att.status === 'uploading') {
+    att.cancelled = true;
+    const controller = att.controller;
+    att.controller = null;
+    try { controller?.abort(); } catch { /* no-op */ }
+    const uploadId = att.uploadId;
+    att.uploadId = null;
+    removeAttachmentFromState(key);
+    if (uploadId) cancelUploadOnServer(uploadId);
+    state.composerError = '已取消上传，消息尚未发送。';
+    renderAttachments();
+    syncComposerControls();
+    syncComposerNotice();
+    showToast('已取消上传并移除附件', 'info', { duration: 2600 });
+    return;
+  }
+  if (state.sending) {
+    showToast('消息正在发送，暂时不能移除该附件。', 'info');
+    return;
+  }
+  const uploadId = att.uploadId;
+  removeAttachmentFromState(key);
+  if (uploadId) cancelUploadOnServer(uploadId);
+  if (state.composerError) state.composerError = '';
+  renderAttachments();
+  syncComposerControls();
+  syncComposerNotice();
+}
+
+async function fetchJson(url, options = {}) {
+  let res;
+  try {
+    res = await fetch(url, { ...options, credentials: 'same-origin', cache: 'no-store' });
+  } catch (error) {
+    if (error?.name === 'AbortError') throw error;
+    throw new Error('网络连接异常，请检查网络后重试。');
+  }
+  let data = null;
+  try { data = await res.json(); } catch { data = null; }
+  if (!res.ok) {
+    const code = data && typeof data.code === 'string' ? data.code : '';
+    const msg = localizeError({ code, message: data?.message || `请求失败（HTTP ${res.status}）` }, `请求失败（HTTP ${res.status}）`);
+    const error = new Error(msg);
+    error.status = res.status;
+    error.code = code;
+    throw error;
+  }
+  if (data === null || typeof data !== 'object') throw new Error('服务器返回了无法识别的响应。');
+  return data;
+}
+
+async function uploadAttachment(att) {
+  if (!state.attachments.includes(att) || att.cancelled) return false;
+  att.status = 'uploading';
+  att.progress = 0;
+  att.error = '';
+  att.uploadId = null;
+  const controller = new AbortController();
+  att.controller = controller;
+  renderAttachments();
+  syncComposerControls();
+  let uploadId = '';
+  try {
+    const init = await fetchJson(`${API_BASE}/uploads/init`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ name: att.name, size: att.size, kind: att.kind, mediaType: att.file.type || 'application/octet-stream' }),
+      signal: controller.signal,
+    });
+    uploadId = String(init?.id ?? init?.uploadId ?? '');
+    if (!uploadId) throw new Error('上传初始化失败：服务器未返回上传 ID。');
+    att.uploadId = uploadId;
+    if (att.cancelled) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    const chunkSize = clamp(Math.round(num(init?.chunkSize, 256 * 1024)), 1024, 1024 * 1024);
+    const total = att.size;
+    let offset = 0;
+    while (offset < total) {
+      if (att.cancelled) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+      const end = Math.min(total, offset + chunkSize);
+      const chunk = att.file.slice(offset, end);
+      const res = await fetchJson(`${API_BASE}/uploads/${encodeURIComponent(uploadId)}?offset=${offset}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: chunk,
+        signal: controller.signal,
+      });
+      const received = Number(res?.received);
+      if (Number.isFinite(received) && received > offset && received <= total) offset = received;
+      else offset = end;
+      att.progress = total > 0 ? Math.min(99, Math.max(0, Math.round((offset / total) * 100))) : 99;
+      renderAttachments();
+    }
+    att.progress = 99;
+    renderAttachments();
+    await fetchJson(`${API_BASE}/uploads/${encodeURIComponent(uploadId)}/finish`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: '{}',
+      signal: controller.signal,
+    });
+    if (att.cancelled) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    att.status = 'ready';
+    att.progress = 100;
+    att.uploadId = uploadId;
+    att.error = '';
+    att.controller = null;
+    renderAttachments();
+    return true;
+  } catch (error) {
+    if (att.controller === controller) att.controller = null;
+    if (error?.name === 'AbortError' || att.cancelled) {
+      att.cancelled = true;
+      if (uploadId) cancelUploadOnServer(uploadId);
+      return false;
+    }
+    if (error?.status === 410 || error?.code === 'revoked') {
+      att.status = 'error';
+      att.error = '会话链接已失效。';
+      att.progress = 0;
+      renderAttachments();
+      lockSession('revoked', 'link_disabled');
+      return false;
+    }
+    att.status = 'error';
+    att.error = errorText(error, '上传失败，请重试。');
+    att.progress = 0;
+    att.controller = null;
+    renderAttachments();
+    return false;
+  }
+}
+
+async function sendCurrentMessage() {
+  if (state.sending || state.locked) return;
+  if (state.pending.length > 0) { syncComposerNotice(); return; }
+  if (!canInteract()) {
+    showToast(state.online === false ? 'DSH 当前离线，暂时无法发送消息。' : '连接尚未就绪，请稍候再试。', 'error');
+    return;
+  }
+  if (state.composerText.trim() === '' && state.attachments.length === 0) return;
+  state.composerError = '';
+  state.sending = true;
+  syncComposerControls();
+  syncComposerNotice();
+  renderAttachments();
+
+  for (const att of state.attachments.slice()) {
+    if (!state.attachments.includes(att)) {
+      state.sending = false;
+      if (!state.composerError) state.composerError = '附件已变更，消息尚未发送。';
+      renderAttachments();
+      syncComposerControls();
+      syncComposerNotice();
+      return;
+    }
+    if (att.status === 'ready' && att.uploadId) continue;
+    att.cancelled = false;
+    att.uploadId = null;
+    const ok = await uploadAttachment(att);
+    if (!ok) {
+      state.sending = false;
+      if (!att.cancelled && !state.locked) {
+        state.composerError = `附件「${att.name}」上传失败${att.error ? `：${att.error}` : ''}。请移除该附件或重试。`;
+        showToast('附件上传失败，消息尚未发送。', 'error');
+      }
+      renderAttachments();
+      syncComposerControls();
+      syncComposerNotice();
+      return;
+    }
+    if (state.locked) return;
+  }
+
+  if (!canInteract()) {
+    state.sending = false;
+    state.composerError = '连接中断，消息尚未发送。草稿与附件已保留。';
+    syncComposerControls();
+    syncComposerNotice();
+    return;
+  }
+  const uploadIds = state.attachments.map((att) => att.uploadId).filter((id) => typeof id === 'string' && id);
+  if (uploadIds.length !== state.attachments.length) {
+    state.sending = false;
+    state.composerError = '部分附件尚未准备完成，消息未发送。';
+    syncComposerControls();
+    syncComposerNotice();
+    return;
+  }
+  const requestId = makeRequestId('send');
+  state.pendingRequests.set(requestId, { kind: 'send', requestId });
+  const sent = wsSend({ type: 'send', requestId, text: state.composerText, uploadIds });
+  if (!sent) {
+    state.pendingRequests.delete(requestId);
+    state.sending = false;
+    state.composerError = '连接已断开，消息尚未发送。草稿与附件已保留。';
+    syncComposerControls();
+    syncComposerNotice();
+    renderAttachments();
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Lightbox
+   -------------------------------------------------------------------------- */
+
+function openLightbox(src, alt) {
+  if (typeof src !== 'string' || !src.startsWith(`${API_BASE}/attachments/`)) return;
+  const lightbox = $('#lightbox');
+  const image = $('#lightboxImg');
+  const caption = $('#lightboxCaption');
+  if (!lightbox || !image) return;
+  state.lightboxReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  image.src = src;
+  image.alt = alt || '图片预览';
+  if (caption) caption.textContent = alt || '';
+  lightbox.hidden = false;
+  document.body.classList.add('lightbox-open');
+  window.requestAnimationFrame(() => { lightbox.querySelector('.lightbox-close')?.focus({ preventScroll: true }); });
+}
+
+function closeLightbox() {
+  const lightbox = $('#lightbox');
+  if (!lightbox || lightbox.hidden) return;
+  lightbox.hidden = true;
+  const image = $('#lightboxImg');
+  if (image) image.removeAttribute('src');
+  const caption = $('#lightboxCaption');
+  if (caption) caption.textContent = '';
+  document.body.classList.remove('lightbox-open');
+  const previous = state.lightboxReturnFocus;
+  state.lightboxReturnFocus = null;
+  if (previous && previous.isConnected) {
+    try { previous.focus({ preventScroll: true }); } catch { /* no-op */ }
+  }
+}
+
+/* --------------------------------------------------------------------------
+   DOM events & initialization
+   -------------------------------------------------------------------------- */
+
+function handleDocumentClick(event) {
+  const target = event.target instanceof Element ? event.target : null;
+  if (!target) return;
+  if (target.closest('[data-lightbox-close]')) {
+    event.preventDefault();
+    closeLightbox();
+    return;
+  }
+  const actionEl = target.closest('[data-action]');
+  if (!actionEl || actionEl.disabled) return;
+  const action = actionEl.dataset.action || '';
+  switch (action) {
+    case 'pick-images':
+      event.preventDefault();
+      if (canAttachNow()) $('#imageInput')?.click();
+      break;
+    case 'pick-files':
+      event.preventDefault();
+      if (canAttachNow()) $('#fileInput')?.click();
+      break;
+    case 'pick-camera':
+      event.preventDefault();
+      if (canAttachNow()) $('#cameraInput')?.click();
+      break;
+    case 'remove-attachment':
+      removeAttachment(actionEl.dataset.key || '');
+      break;
+    case 'load-older':
+      loadOlderMessages();
+      break;
+    case 'scroll-bottom':
+      scrollToBottom(true);
+      break;
+    case 'open-lightbox':
+      openLightbox(actionEl.dataset.src || '', actionEl.dataset.alt || '图片预览');
+      break;
+    case 'approval-respond':
+      sendApproval(actionEl.dataset.pendingId || '', actionEl.dataset.outcome || '');
+      break;
+    case 'submit-question':
+      submitQuestion(actionEl.dataset.pendingId || '');
+      break;
+    case 'toggle-skip-question':
+      toggleSkipQuestion(actionEl.dataset.pendingId || '', actionEl.dataset.questionId || '');
+      break;
+    case 'dismiss-composer-error':
+      state.composerError = '';
+      syncComposerNotice();
+      break;
+    default:
+      break;
+  }
+}
+
+function handleDocumentSubmit(event) {
+  const form = event.target;
+  if (form instanceof HTMLFormElement && form.id === 'composerForm') {
+    event.preventDefault();
+    sendCurrentMessage();
+  }
+}
+
+function handleDocumentInput(event) {
+  const target = event.target;
+  if (target instanceof HTMLTextAreaElement && target.id === 'messageInput') {
+    state.composerText = target.value;
+    if (state.composerError) {
+      state.composerError = '';
+      syncComposerNotice();
+    }
+    autosizeComposer();
+    syncComposerControls();
+    return;
+  }
+  if (target instanceof HTMLInputElement && target.matches('[data-custom-input]')) {
+    handleCustomInput(target);
+  }
+}
+
+function handleDocumentChange(event) {
+  const target = event.target;
+  if (target instanceof HTMLInputElement && target.matches('[data-question-option]')) {
+    handleQuestionOptionChange(target);
+    return;
+  }
+  if (target instanceof HTMLInputElement && (target.id === 'imageInput' || target.id === 'fileInput' || target.id === 'cameraInput')) {
+    addFiles(target.files);
+    target.value = '';
+  }
+}
+
+function handleDocumentKeydown(event) {
+  if (event.key === 'Escape') {
+    const lightbox = $('#lightbox');
+    if (lightbox && !lightbox.hidden) {
+      event.preventDefault();
+      closeLightbox();
+      return;
+    }
+  }
+  const target = event.target;
+  if (target instanceof HTMLTextAreaElement && target.id === 'messageInput' && event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+    const send = $('#sendBtn');
+    if (send && !send.disabled) {
+      event.preventDefault();
+      sendCurrentMessage();
+    }
+  }
+}
+
+function wireEvents() {
+  document.addEventListener('click', handleDocumentClick);
+  document.addEventListener('change', handleDocumentChange);
+  document.addEventListener('input', handleDocumentInput);
+  document.addEventListener('keydown', handleDocumentKeydown);
+  document.addEventListener('submit', handleDocumentSubmit);
+  const scroller = $('#threadScroll');
+  scroller?.addEventListener('scroll', () => {
+    if (isNearBottom(70)) state.unseen = false;
+    updateScrollButton();
+  }, { passive: true });
+  window.addEventListener('online', () => {
+    if (state.locked || state.ws) return;
+    if (state.reconnectTimer) { window.clearTimeout(state.reconnectTimer); state.reconnectTimer = null; }
+    openSocket();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible' || state.locked || state.ws) return;
+    if (state.reconnectTimer) {
+      window.clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+      openSocket();
+    }
+  });
+  document.addEventListener('error', (event) => {
+    const target = event.target;
+    if (target instanceof HTMLImageElement) {
+      const button = target.closest('.image-button');
+      if (button) button.classList.add('is-broken');
+    }
+  }, true);
+}
+
+function init() {
+  wireEvents();
+  updateHeader();
+  updateConnectivityUI();
+  if (!state.token) {
+    lockSession('invalid', '');
+    return;
+  }
+  openSocket();
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true });
+else init();

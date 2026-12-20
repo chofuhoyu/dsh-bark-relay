@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#0a2a23">
+  <meta name="description" content="DSH Relay 中继服务公开状态页：确认服务是否在线，了解如何打开 Bark 通知中的会话链接。">
+  <title>中继服务状态 · DSH Relay</title>
+  <link rel="icon" href="/relay/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/relay/assets/landing.css">
+  <script type="module" src="/relay/assets/landing.js"></script>
+</head>
+<body class="landing-body">
+  <span class="landing-ambient one" aria-hidden="true"></span>
+  <span class="landing-ambient two" aria-hidden="true"></span>
+
+  <div class="landing-shell">
+    <header class="landing-header">
+      <a class="landing-brand" href="/relay/" aria-label="DSH Relay 状态页">
+        <img src="/relay/assets/favicon.svg" width="42" height="42" alt="">
+        <span><strong>DSH Relay</strong><small>REALTIME SESSION RELAY</small></span>
+      </a>
+      <span class="landing-meta-pill"><i aria-hidden="true"></i>SELF-HOSTED · 公开状态页</span>
+    </header>
+
+    <main class="landing-main">
+      <section class="landing-hero" aria-labelledby="statusHeroTitle">
+        <div class="landing-copy">
+          <p class="landing-eyebrow"><span></span>RELAY STATUS · 中继服务状态</p>
+          <h1 id="statusHeroTitle">信号在线，<br><em>等你回响。</em></h1>
+          <p class="landing-lead">这里是 DSH Relay 的公开状态页。中继服务负责把你收到的 Bark 提醒，连接到一台正在等待你回复的 DSH 会话。请打开通知里的专属会话链接，而不是在本页查找会话。</p>
+
+          <div class="landing-note">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+            <p>会话内容只存在于专属链接中。本页面不会展示任何会话、实例或管理员信息。</p>
+          </div>
+
+          <ol class="landing-steps">
+            <li><b>1</b><span><strong>打开 Bark 通知</strong>，点击其中由 DSH Relay 发送的会话链接。</span></li>
+            <li><b>2</b><span><strong>查看待处理请求</strong>，在会话页面中允许、拒绝或回答问题。</span></li>
+            <li><b>3</b><span><strong>若链接已失效</strong>，请等待下一条提醒，或请管理员重置会话链接。</span></li>
+          </ol>
+        </div>
+
+        <aside class="landing-signal-card" id="statusCard" data-state="checking" aria-label="中继服务健康状态">
+          <div class="signal-visual" aria-hidden="true">
+            <span class="signal-ring r1"></span>
+            <span class="signal-ring r2"></span>
+            <span class="signal-ring r3"></span>
+            <span class="signal-satellite"></span>
+            <span class="signal-core"><img src="/relay/assets/favicon.svg" width="60" height="60" alt=""></span>
+          </div>
+          <div class="signal-status-block">
+            <div class="signal-status-row"><span class="landing-status-dot" aria-hidden="true"></span><span id="healthLabel" role="status" aria-live="polite">正在确认服务状态…</span></div>
+            <p class="signal-detail" id="healthDetail">正在请求 /healthz 健康检查…</p>
+          </div>
+          <dl class="signal-facts">
+            <div><dt>检查端点</dt><dd>/healthz</dd></div>
+            <div><dt>上次检查</dt><dd id="healthTime">—</dd></div>
+            <div><dt>连接方式</dt><dd>TLS 实时会话中继</dd></div>
+          </dl>
+          <button type="button" class="landing-btn landing-btn-on-dark" id="healthRetry" aria-busy="false"><span>重新检测</span></button>
+          <p class="signal-error" id="healthError" role="alert" hidden></p>
+        </aside>
+      </section>
+    </main>
+
+    <footer class="landing-footer">
+      <span>DSH Relay · 自托管会话中继</span>
+      <span>所有指令，始终由你确认</span>
+    </footer>
+  </div>
+
+  <noscript>
+    <div class="noscript-card">
+      <h1>需要启用 JavaScript</h1>
+      <p>状态页需要 JavaScript 才能请求健康检查。你也可以直接访问 <code>/healthz</code> 查看服务返回的 JSON 状态。</p>
+    </div>
+  </noscript>
+</body>
+</html>

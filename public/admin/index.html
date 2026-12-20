@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#0a2a23">
+  <meta name="description" content="DSH Relay 会话中继控制台：管理 DSH 实例、连接密钥、会话链接与访问安全。">
+  <title>DSH Relay · 会话中继控制台</title>
+  <link rel="icon" href="/admin/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/admin/assets/admin.css">
+  <script type="module" src="/admin/assets/admin.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#viewRoot">跳到主要内容</a>
+
+  <div id="bootScreen" class="boot-screen" role="status" aria-live="polite">
+    <div class="boot-lockup">
+      <img src="/admin/assets/favicon.svg" width="56" height="56" alt="">
+      <span class="boot-name">DSH Relay</span>
+    </div>
+    <span class="spinner spinner-lg" aria-hidden="true"></span>
+    <p>正在连接控制台…</p>
+  </div>
+
+  <section id="authView" class="auth-view" aria-label="管理员身份验证" hidden>
+    <div class="auth-art">
+      <div class="auth-art-mesh" aria-hidden="true"></div>
+      <div class="auth-orbit" aria-hidden="true">
+        <span class="orbit orbit-a"></span>
+        <span class="orbit orbit-b"></span>
+        <span class="orbit orbit-c"></span>
+        <span class="orbit-core"></span>
+        <span class="orbit-satellite satellite-a"></span>
+        <span class="orbit-satellite satellite-b"></span>
+      </div>
+
+      <div class="auth-brand">
+        <img src="/admin/assets/favicon.svg" width="46" height="46" alt="">
+        <div>
+          <strong>DSH Relay</strong>
+          <span>会话中继控制台</span>
+        </div>
+      </div>
+
+      <div class="auth-copy">
+        <p class="auth-kicker"><span class="signal-dot"></span> PRIVATE RELAY · ADMIN CONSOLE</p>
+        <h1>每一条提醒，<br>都有<span>回响<i>。</i></span></h1>
+        <p class="auth-lead">把本机 DSH 的会话、审批与提问带到手边。<br>所有指令，始终由你确认。</p>
+      </div>
+
+      <div class="auth-ticket ticket-approval" aria-hidden="true">
+        <div class="ticket-top">
+          <span class="ticket-tag">APPROVAL</span>
+          <span class="ticket-time">刚刚</span>
+        </div>
+        <p class="ticket-title">Agent 想要运行一条命令</p>
+        <code>npm run deploy -- --preview</code>
+        <div class="ticket-actions">
+          <span class="ticket-btn ticket-btn-primary">允许一次</span>
+          <span class="ticket-btn">拒绝</span>
+        </div>
+      </div>
+
+      <div class="auth-ticket ticket-message" aria-hidden="true">
+        <span class="ticket-avatar">DSH</span>
+        <div>
+          <p>构建已通过，正在等待你的确认。</p>
+          <span class="ticket-meta">会话实时在线 · 端到端中继</span>
+        </div>
+      </div>
+
+      <div class="auth-art-foot">
+        <span>RELAY FREQUENCY · 01</span>
+        <span>SELF-HOSTED · YOUR SESSION, YOUR RULES</span>
+      </div>
+    </div>
+
+    <div class="auth-panel">
+      <div class="auth-panel-head">
+        <span class="auth-panel-label">管理员入口</span>
+        <span class="auth-secure">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+          本机加密会话
+        </span>
+      </div>
+      <div id="authCard" class="auth-card"></div>
+      <p class="auth-panel-foot">DSH Relay <span>·</span> 自托管会话中继 <span id="authVersion"></span></p>
+    </div>
+  </section>
+
+  <div id="appShell" class="app-shell" hidden>
+    <aside id="sidebar" class="sidebar" aria-label="控制台主导航">
+      <div class="sidebar-head">
+        <a class="sidebar-brand" href="#overview" aria-label="DSH Relay 概览">
+          <img src="/admin/assets/favicon.svg" width="44" height="44" alt="">
+          <span>
+            <strong>DSH Relay</strong>
+            <small>SESSION CONTROL ROOM</small>
+          </span>
+        </a>
+        <button id="sidebarClose" class="icon-btn sidebar-close" type="button" aria-label="关闭导航">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+
+      <p class="sidebar-label">控制台</p>
+      <nav class="nav-list" aria-label="功能导航">
+        <a class="nav-link" href="#overview" data-view="overview">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/></svg>
+          <span>概览</span>
+        </a>
+        <a class="nav-link" href="#instances" data-view="instances">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="6" rx="2"/><rect x="4" y="14" width="16" height="6" rx="2"/><path d="M8 7h.01M8 17h.01M12 7h4M12 17h4"/></svg>
+          <span>DSH 实例</span>
+          <em id="navInstanceCount" class="nav-count" hidden></em>
+        </a>
+        <a class="nav-link" href="#keys" data-view="keys">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l7.5-7.5M15.5 7.5l2.5 2.5M18 5l2 2"/></svg>
+          <span>连接密钥</span>
+        </a>
+        <a class="nav-link" href="#links" data-view="links">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13.5a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1.5 1.5"/><path d="M14 10.5a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1.5-1.5"/></svg>
+          <span>会话链接</span>
+          <em id="navLinkCount" class="nav-count" hidden></em>
+        </a>
+        <a class="nav-link" href="#audit" data-view="audit">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14M5 10h14M5 15h8M5 20h5"/><circle cx="17.5" cy="17.5" r="2.5"/></svg>
+          <span>审计日志</span>
+        </a>
+        <a class="nav-link" href="#settings" data-view="settings">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h8M16 7h4M4 17h4M12 17h8"/><circle cx="14" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg>
+          <span>设置</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-spacer"></div>
+
+      <div class="sidebar-relay-card">
+        <span class="sidebar-radar" aria-hidden="true"><i></i><i></i><i></i></span>
+        <div>
+          <span class="sidebar-card-label">公开中继地址</span>
+          <span id="sideUrl" class="sidebar-card-url">—</span>
+        </div>
+        <div class="sidebar-card-meta">
+          <span class="sidebar-version" id="sideVersion">v—</span>
+          <span class="sidebar-selfhost">SELF-HOSTED</span>
+        </div>
+      </div>
+      <p class="sidebar-footnote">你的会话，由你掌控。</p>
+    </aside>
+
+    <button id="navBackdrop" class="nav-backdrop" type="button" aria-label="关闭导航" tabindex="-1"></button>
+
+    <div class="main-col">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="menuBtn" class="icon-btn topbar-menu" type="button" aria-label="打开导航" aria-controls="sidebar" aria-expanded="false">
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+          </button>
+          <div class="topbar-context">
+            <span class="topbar-kicker">DSH Relay / <span id="topbarSection">概览</span></span>
+            <span class="topbar-title" id="topbarTitle">概览</span>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <span id="lastUpdated" class="topbar-updated" aria-live="off"></span>
+          <button id="livePill" class="live-pill" data-state="connecting" type="button" title="查看实时连接状态；点击刷新">
+            <span class="live-dot" aria-hidden="true"></span>
+            <span id="liveText">正在连接</span>
+          </button>
+          <button id="refreshBtn" class="icon-btn topbar-icon" type="button" aria-label="刷新当前数据" title="刷新当前数据">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.8-4M4 4v4h4M4 13a8 8 0 0 0 14.8 4M20 20v-4h-4"/></svg>
+          </button>
+          <span class="topbar-divider" aria-hidden="true"></span>
+          <button id="logoutBtn" class="btn btn-ghost btn-sm topbar-logout" type="button" title="退出管理员登录">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 5H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9"/></svg>
+            <span>退出</span>
+          </button>
+        </div>
+      </header>
+      <main id="viewRoot" class="view-wrap" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <div id="modalRoot" class="modal-layer" hidden></div>
+  <div id="toasts" class="toast-region" aria-live="polite" aria-atomic="false"></div>
+
+  <noscript>
+    <div class="noscript-card">
+      <h1>需要启用 JavaScript</h1>
+      <p>DSH Relay 控制台需要 JavaScript 才能加载实时数据与完成管理员操作，请在浏览器中启用后刷新页面。</p>
+    </div>
+  </noscript>
+</body>
+</html>
