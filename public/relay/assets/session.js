@@ -2831,8 +2831,13 @@ function wireEvents() {
     window.setTimeout(scheduleViewportSync, 520);
   });
   window.addEventListener('resize', scheduleViewportSync, { passive: true });
+  const recoverPinnedScroll = () => {
+    if (appliedViewport.height !== null && appliedViewport.height !== undefined) scheduleViewportSync();
+  };
+  window.addEventListener('scroll', recoverPinnedScroll, { passive: true });
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', scheduleViewportSync, { passive: true });
+    window.visualViewport.addEventListener('scroll', recoverPinnedScroll, { passive: true });
   }
   const resyncAfterFocusMove = (event) => {
     const target = event.target;
@@ -2889,6 +2894,7 @@ function syncViewportHeight() {
   });
   if (!frame) return;
   const root = document.documentElement;
+  const wasPinned = appliedViewport.height !== null && appliedViewport.height !== undefined;
   if (!appliedViewport.ready) {
     // Older builds wrote --app-top. Clear it once during this page's lifetime.
     root.style.removeProperty('--app-top');
@@ -2902,6 +2908,18 @@ function syncViewportHeight() {
   if (appliedViewport.keyboard !== frame.keyboard) {
     root.classList.toggle('keyboard-open', frame.keyboard);
     appliedViewport.keyboard = frame.keyboard;
+  }
+  if (frame.height !== null) {
+    // Safari can auto-scroll the page before our resize handler gets the
+    // shrunken height. Put the document back at the origin so the pinned app
+    // always fills the visible viewport from its top edge.
+    if (window.scrollX !== 0 || window.scrollY !== 0) window.scrollTo(0, 0);
+  } else if (wasPinned) {
+    if (window.scrollX !== 0 || window.scrollY !== 0) window.scrollTo(0, 0);
+    // iOS Safari can keep its previous/next/Done input assistant bar after
+    // hiding the keyboard while the textarea still owns focus. Drop that
+    // focus once the viewport is full height again so the native bar leaves.
+    if (isTextEntry(document.activeElement)) document.activeElement.blur();
   }
 }
 

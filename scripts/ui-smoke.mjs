@@ -495,6 +495,40 @@ try {
   assert.equal(await evaluate(`window.__sent.filter(item => item.type === 'send').length === window.__sendCountBeforeEnter`), true)
   assert.equal(await evaluate(`document.querySelector('#messageInput').value`), '手机只换行')
 
+  // Drive the real viewport handler through two focus cycles with a fake
+  // visualViewport: first keyboard open pins, dismissal releases and blurs
+  // the retained Safari focus (removing its accessory bar), second open pins
+  // again instead of reusing stale state.
+  const viewportCycle = await evaluate(`(async () => {
+    const input = document.querySelector('#messageInput');
+    input.blur();
+    document.documentElement.style.removeProperty('--app-height');
+    document.documentElement.classList.remove('keyboard-open');
+    const native = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+    const fake = { height: 844, offsetTop: 0, scale: 1 };
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: fake });
+    const raf = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const state = () => ({ rootHeight: document.documentElement.getBoundingClientRect().height,
+      variable: document.documentElement.style.getPropertyValue('--app-height'),
+      keyboard: document.documentElement.classList.contains('keyboard-open'),
+      focused: document.activeElement === input });
+    fake.height = 416; input.focus(); window.dispatchEvent(new Event('resize')); await raf();
+    const firstOpen = state();
+    // Safari keeps focus after hiding the keyboard via its accessory bar.
+    fake.height = 844; window.dispatchEvent(new Event('resize')); await raf(); await new Promise(resolve => setTimeout(resolve, 40));
+    const dismissed = state();
+    fake.height = 416; input.focus(); window.dispatchEvent(new Event('resize')); await raf();
+    const secondOpen = state();
+    input.blur(); fake.height = 844; window.dispatchEvent(new Event('resize')); await raf();
+    if (native) Object.defineProperty(window, 'visualViewport', native);
+    document.documentElement.style.removeProperty('--app-height');
+    document.documentElement.classList.remove('keyboard-open');
+    return { firstOpen, dismissed, secondOpen };
+  })()`)
+  assert.deepEqual(viewportCycle.firstOpen, { rootHeight: 416, variable: '416px', keyboard: true, focused: true })
+  assert.deepEqual(viewportCycle.dismissed, { rootHeight: 844, variable: '', keyboard: false, focused: false })
+  assert.deepEqual(viewportCycle.secondOpen, { rootHeight: 416, variable: '416px', keyboard: true, focused: true })
+
   assert.deepEqual(pageErrors, [], 'browser reported runtime errors')
   console.log('ui smoke ok')
 } finally {
