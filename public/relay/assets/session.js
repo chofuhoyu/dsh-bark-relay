@@ -3,7 +3,7 @@
  */
 
 import { computeViewportFrame } from './viewport.js';
-import { deriveStatsDisplay, contextOccupancy } from './stats.js';
+import { deriveStatsSummary, deriveStatsDetail, contextOccupancy } from './stats.js';
 
 function readTokenFromPath() {
   const segments = location.pathname.split('/').filter(Boolean);
@@ -60,6 +60,7 @@ const state = {
   todos: [],
   todoCollapsed: true,
   stats: null,
+  statsOpen: false,
   forceScrollOnNextView: false,
   unseen: false,
   locked: null,
@@ -1285,6 +1286,7 @@ function renderStatsFooter() {
   const host = $('#sessionStats');
   if (!host) return;
   if (state.locked || !isObj(state.stats)) {
+    if (state.statsOpen) closeStatsPanel({ restoreFocus: false });
     if (!host.hidden || host.firstElementChild) {
       host.hidden = true;
       host.replaceChildren();
@@ -1292,28 +1294,9 @@ function renderStatsFooter() {
     }
     return;
   }
-  const display = deriveStatsDisplay(state.stats);
-  const partsHtml = (parts) => parts
-    .map((part) => `<span class="stat-part">${esc(part)}</span>`)
-    .join(' <span class="stat-sep" aria-hidden="true">·</span> ');
-  const groups = [];
-  if (display.activity) {
-    groups.push(`<span class="stat-group stat-activity" title="${esc(display.activity.title)}"><span class="stat-icon" aria-hidden="true">${icon('gauge', 13)}</span><span class="stat-reading">${partsHtml(display.activity.parts)}</span></span>`);
-  }
-  if (display.usage) {
-    groups.push(`<span class="stat-group stat-usage" title="${esc(display.usage.title)}"><span class="stat-icon" aria-hidden="true">${icon('database', 12)}</span><span class="stat-reading">${partsHtml(display.usage.parts)}</span></span>`);
-  }
-  if (display.context) {
-    const occupancy = contextOccupancy(state.stats.pressure);
-    let meter = `<span class="stat-icon" aria-hidden="true">${icon('layers', 12)}</span>`;
-    if (occupancy) {
-      const circumference = 2 * Math.PI * 5.5;
-      const filled = circumference * occupancy.percent / 100;
-      meter = `<svg class="context-ring" viewBox="0 0 14 14" width="13" height="13" aria-hidden="true"><circle class="context-ring-track" cx="7" cy="7" r="5.5"/><circle class="context-ring-fill" cx="7" cy="7" r="5.5" stroke-dasharray="${filled.toFixed(2)} ${circumference.toFixed(2)}" transform="rotate(-90 7 7)"/></svg>`;
-    }
-    groups.push(`<span class="stat-group stat-context" title="${esc(display.context.title)}">${meter}<span class="stat-reading">${partsHtml(display.context.parts)}</span></span>`);
-  }
-  if (!groups.length) {
+  const summary = deriveStatsSummary(state.stats);
+  if (!summary) {
+    if (state.statsOpen) closeStatsPanel({ restoreFocus: false });
     if (!host.hidden || host.firstElementChild) {
       host.hidden = true;
       host.replaceChildren();
@@ -1321,11 +1304,93 @@ function renderStatsFooter() {
     }
     return;
   }
-  const html = groups.join(' ');
+  const occupancy = contextOccupancy(state.stats.pressure);
+  const groups = summary.items.map((item) => {
+    let meter = `<span class="stat-icon" aria-hidden="true">${icon('database', 12)}</span>`;
+    if (item.id === 'context') {
+      meter = `<span class="stat-icon" aria-hidden="true">${icon('layers', 12)}</span>`;
+      if (occupancy) {
+        const circumference = 2 * Math.PI * 5.5;
+        const filled = circumference * occupancy.percent / 100;
+        meter = `<svg class="context-ring" viewBox="0 0 14 14" width="13" height="13" aria-hidden="true"><circle class="context-ring-track" cx="7" cy="7" r="5.5"/><circle class="context-ring-fill" cx="7" cy="7" r="5.5" stroke-dasharray="${filled.toFixed(2)} ${circumference.toFixed(2)}" transform="rotate(-90 7 7)"/></svg>`;
+      }
+    } else if (item.id === 'activity') {
+      meter = `<span class="stat-icon" aria-hidden="true">${icon('gauge', 13)}</span>`;
+    }
+    return `<span class="stat-group stat-${esc(item.id)}">${meter}<span class="stat-reading">${esc(item.text)}</span></span>`;
+  }).join('<span class="stat-sep" aria-hidden="true">·</span>');
+  const html = `<span class="stat-summary">${groups}</span><span class="stat-more"><span>详情</span>${icon('arrowUp', 12)}</span>`;
   host.hidden = false;
-  if (host._lastHtml === html) return;
-  host.innerHTML = html;
-  host._lastHtml = html;
+  host.setAttribute('aria-label', `会话统计：${summary.items.map((item) => item.text).join('，')}。点击查看详情`);
+  host.setAttribute('aria-expanded', state.statsOpen ? 'true' : 'false');
+  if (host._lastHtml !== html) {
+    host.innerHTML = html;
+    host._lastHtml = html;
+  }
+  if (state.statsOpen) renderStatsPanel();
+}
+
+function renderStatsPanel() {
+  const body = $('#statsPanelBody');
+  if (!body || !isObj(state.stats)) return;
+  const groups = deriveStatsDetail(state.stats);
+  const html = groups.map((group) => {
+    const meter = group.meter
+      ? `<div class="stats-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${clamp(Math.round(group.meter.percent), 0, 100)}" aria-label="上下文占用"><i style="width:${clamp(group.meter.percent, 0, 100)}%"></i></div>`
+      : '';
+    const rows = group.rows.map((row) => `<div class="stats-row"><dt>${esc(row.label)}</dt><dd><span class="stats-row-value">${esc(row.value)}</span>${row.hint ? `<span class="stats-row-hint">${esc(row.hint)}</span>` : ''}</dd></div>`).join('');
+    return `<section class="stats-section stats-section-${esc(group.id)}">
+      <div class="stats-section-head"><h3>${esc(group.title)}</h3>${group.meter ? `<span class="stats-meter-caption">${esc(group.meter.caption)}</span>` : ''}</div>
+      ${meter}
+      <dl class="stats-rows">${rows}</dl>
+    </section>`;
+  }).join('');
+  const content = html || '<p class="stats-empty">暂时没有可显示的会话统计。</p>';
+  if (body._lastHtml === content) return;
+  body.innerHTML = content;
+  body._lastHtml = content;
+}
+
+function positionStatsPanel() {
+  const host = $('#sessionStats');
+  const panel = $('#statsPanel');
+  if (!host || !panel) return;
+  const rect = host.getBoundingClientRect();
+  const gap = 10;
+  panel.style.bottom = `${Math.max(10, window.innerHeight - rect.top + gap)}px`;
+  panel.style.maxHeight = `${Math.max(240, Math.min(620, rect.top - gap - 10))}px`;
+}
+
+function openStatsPanel() {
+  if (state.locked || !isObj(state.stats) || !deriveStatsSummary(state.stats)) return;
+  const layer = $('#statsLayer');
+  if (!layer) return;
+  state.statsOpen = true;
+  layer.hidden = false;
+  const host = $('#sessionStats');
+  if (host) host.setAttribute('aria-expanded', 'true');
+  renderStatsPanel();
+  positionStatsPanel();
+  window.requestAnimationFrame(() => {
+    $('#statsPanel')?.querySelector('.stats-close')?.focus({ preventScroll: true });
+  });
+}
+
+function closeStatsPanel({ restoreFocus = true } = {}) {
+  if (!state.statsOpen) return;
+  state.statsOpen = false;
+  const layer = $('#statsLayer');
+  if (layer) layer.hidden = true;
+  const host = $('#sessionStats');
+  if (host) {
+    host.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) host.focus({ preventScroll: true });
+  }
+}
+
+function toggleStatsPanel() {
+  if (state.statsOpen) closeStatsPanel();
+  else openStatsPanel();
 }
 
 /* --------------------------------------------------------------------------
@@ -2671,6 +2736,9 @@ function closeLightbox() {
 function handleDocumentClick(event) {
   const target = event.target instanceof Element ? event.target : null;
   if (!target) return;
+  if (state.statsOpen && !target.closest('#statsPanel') && !target.closest('#sessionStats')) {
+    closeStatsPanel({ restoreFocus: false });
+  }
   if (target.closest('[data-lightbox-close]')) {
     event.preventDefault();
     closeLightbox();
@@ -2700,6 +2768,12 @@ function handleDocumentClick(event) {
       break;
     case 'scroll-bottom':
       scrollToBottom(true);
+      break;
+    case 'toggle-stats':
+      toggleStatsPanel();
+      break;
+    case 'close-stats':
+      closeStatsPanel();
       break;
     case 'open-lightbox':
       openLightbox(actionEl.dataset.src || '', actionEl.dataset.alt || '图片预览');
@@ -2791,6 +2865,11 @@ function isTextEntry(target) {
 
 function handleDocumentKeydown(event) {
   if (event.key === 'Escape') {
+    if (state.statsOpen) {
+      event.preventDefault();
+      closeStatsPanel();
+      return;
+    }
     const lightbox = $('#lightbox');
     if (lightbox && !lightbox.hidden) {
       event.preventDefault();
@@ -2831,6 +2910,9 @@ function wireEvents() {
     window.setTimeout(scheduleViewportSync, 520);
   });
   window.addEventListener('resize', scheduleViewportSync, { passive: true });
+  window.addEventListener('resize', () => {
+    if (state.statsOpen) positionStatsPanel();
+  }, { passive: true });
   const recoverPinnedScroll = () => {
     if (appliedViewport.height !== null && appliedViewport.height !== undefined) scheduleViewportSync();
   };

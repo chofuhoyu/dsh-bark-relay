@@ -245,12 +245,39 @@ try {
   assert.equal(await evaluate(`document.querySelectorAll('.queue-item').length`), 2)
   assert.match(await evaluate(`document.querySelector('#composerMode').textContent.replace(/\\s+/g, ' ')`), /回复进行中.*排队发送.*强制插队/)
   assert.equal(await evaluate(`document.querySelector('[data-action="set-send-mode"][data-mode="queue"]').getAttribute('aria-pressed')`), 'true')
-  const statsText = await evaluate(`document.querySelector('#sessionStats').textContent.replace(/\\s+/g, ' ').trim()`)
-  assert.equal(await evaluate(`document.querySelector('#sessionStats').hidden`), false)
-  assert.match(statsText, /2 轮 · 247 步 · 290 tok\/s/)
-  assert.match(statsText, /105M tok · 缓存命中 99\.6%/)
-  assert.match(statsText, /上下文 59% · 对话消息 ~52K/)
-  assert.match(await evaluate(`document.querySelector('#sessionStats .stat-context').title`), /75\.5K \/ 128K/)
+  const summaryProbe = await evaluate(`(() => {
+    const bar = document.querySelector('#sessionStats');
+    const text = bar.textContent.replace(/\\s+/g, ' ').trim();
+    const box = bar.getBoundingClientRect();
+    return { tag: bar.tagName, hidden: bar.hidden, text, height: box.height,
+      whiteSpace: getComputedStyle(bar).whiteSpace,
+      summaryWrap: getComputedStyle(bar.querySelector('.stat-summary')).flexWrap };
+  })()`)
+  assert.equal(summaryProbe.tag, 'BUTTON')
+  assert.equal(summaryProbe.hidden, false)
+  assert.match(summaryProbe.text, /上下文 59%/)
+  assert.match(summaryProbe.text, /2 轮 · 247 步/)
+  assert.match(summaryProbe.text, /详情/)
+  assert.doesNotMatch(summaryProbe.text, /290 tok\/s|105M tok|缓存命中|对话消息/)
+  assert.equal(summaryProbe.whiteSpace, 'nowrap')
+  assert.equal(summaryProbe.summaryWrap, 'nowrap')
+  assert.ok(summaryProbe.height <= 30, `summary bar was not one line: ${summaryProbe.height}px`)
+
+  await evaluate(`document.querySelector('#sessionStats').click()`)
+  await sleep(30)
+  assert.equal(await evaluate(`document.querySelector('#statsLayer').hidden`), false)
+  assert.equal(await evaluate(`document.querySelector('#sessionStats').getAttribute('aria-expanded')`), 'true')
+  const detailText = await evaluate(`document.querySelector('#statsPanel').textContent.replace(/\\s+/g, ' ')`)
+  assert.match(detailText, /会话详情/)
+  assert.match(detailText, /会话进度.*轮次.*2.*步数.*247.*解码速度.*290 tok\/s/)
+  assert.match(detailText, /累计 Token 用量.*105M tok.*缓存命中率.*99\.6%/)
+  assert.match(detailText, /上下文占用.*59%.*~75\.5K \/ 128K/)
+  assert.match(detailText, /对话消息（估算）.*~52K/)
+  await screenshot('desktop-stats.png')
+  await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
+  await sleep(20)
+  assert.equal(await evaluate(`document.querySelector('#statsLayer').hidden`), true)
+  assert.equal(await evaluate(`document.activeElement === document.querySelector('#sessionStats')`), true)
   assert.equal(await evaluate(`document.body.innerText.includes('实时加密传输')`), false, 'old promotional footer still rendered')
 
   // Desktop layout uses the browser width with a centered readable column.
@@ -363,8 +390,15 @@ try {
   assert.equal(kept.caret, 5)
   assert.equal(kept.animation, 0, 'reused message replayed its entrance animation')
   assert.match(kept.queue, /更新后的排队内容/)
-  assert.match(kept.stats, /248 步 · 300 tok\/s/)
+  assert.match(kept.stats, /2 轮 · 248 步/)
   assert.match(kept.stats, /上下文 60%/)
+  assert.doesNotMatch(kept.stats, /300 tok\/s/)
+  // The popover reads the same live projection and follows later views.
+  await evaluate(`document.querySelector('#sessionStats').click()`)
+  await sleep(20)
+  assert.match(await evaluate(`document.querySelector('#statsPanel').textContent.replace(/\\s+/g, ' ')`), /300 tok\/s.*上下文占用.*60%.*~76\.8K \/ 128K/)
+  await evaluate(`document.querySelector('.stats-close').click()`)
+  assert.equal(await evaluate(`document.querySelector('#statsLayer').hidden`), true)
 
   // Streaming chunks update one persistent bubble body instead of rebuilding the row.
   await evaluate(`(() => { window.__streamSocket = window.__sockets[0]; window.__streamSocket.emit({ type: 'streaming', streaming: { attemptId: 'live', text: '第一段' } }); })()`)
@@ -539,6 +573,35 @@ try {
   assert.deepEqual(viewportCycle.secondOpen, { rootHeight: 416, variable: '416px', keyboard: true, focused: true })
   assert.deepEqual(viewportCycle.secondStillOpen, { rootHeight: 416, variable: '416px', keyboard: true, focused: true })
   assert.deepEqual(viewportCycle.dismissedAfterDelay, { rootHeight: 844, variable: '', keyboard: false, focused: false })
+
+  // The summary bar stays a single line on a phone too, and its detail panel
+  // fits inside the narrow viewport when opened.
+  await sleep(30)
+  const mobileStats = await evaluate(`(() => {
+    const bar = document.querySelector('#sessionStats');
+    const rect = bar.getBoundingClientRect();
+    return { hidden: bar.hidden, height: rect.height, width: rect.width, viewport: innerWidth,
+      scrollWidth: document.documentElement.scrollWidth,
+      text: bar.textContent.replace(/\\s+/g, ' ').trim() };
+  })()`)
+  assert.equal(mobileStats.hidden, false)
+  assert.ok(mobileStats.height <= 30, `mobile summary bar wrapped: ${mobileStats.height}px`)
+  assert.ok(mobileStats.width <= mobileStats.viewport)
+  assert.ok(mobileStats.scrollWidth <= mobileStats.viewport)
+  assert.match(mobileStats.text, /上下文 \d+%.*轮/)
+  await evaluate(`document.querySelector('#sessionStats').click()`)
+  await sleep(30)
+  const mobileStatsPanel = await evaluate(`(() => {
+    const rect = document.querySelector('#statsPanel').getBoundingClientRect();
+    return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
+      viewport: innerWidth, innerHeight, visible: !document.querySelector('#statsLayer').hidden };
+  })()`)
+  assert.equal(mobileStatsPanel.visible, true)
+  assert.ok(mobileStatsPanel.left >= 0 && mobileStatsPanel.right <= mobileStatsPanel.viewport + 0.5)
+  assert.ok(mobileStatsPanel.top >= 0 && mobileStatsPanel.bottom <= mobileStatsPanel.innerHeight + 0.5)
+  await screenshot('mobile-stats.png')
+  await evaluate(`document.querySelector('.stats-close').click()`)
+  assert.equal(await evaluate(`document.querySelector('#statsLayer').hidden`), true)
 
   assert.deepEqual(pageErrors, [], 'browser reported runtime errors')
   console.log('ui smoke ok')

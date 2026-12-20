@@ -104,7 +104,7 @@ export function contextOccupancy(pressure) {
  * Turn raw statistics into three compact groups rendered in the footer.
  * Empty groups are null so a fresh or usage-less session stays uncluttered.
  */
-export function deriveStatsDisplay(raw) {
+function statsFacts(raw) {
   const session = raw && typeof raw === 'object' && raw.session && typeof raw.session === 'object' ? raw.session : {}
   const usage = raw && typeof raw === 'object' && raw.usage && typeof raw.usage === 'object' ? raw.usage : {}
   const pressure = raw && typeof raw === 'object' ? raw.pressure : undefined
@@ -114,39 +114,138 @@ export function deriveStatsDisplay(raw) {
   const steps = Math.round(nonNegative(session.steps))
   const decodeMs = nonNegative(session.decodeMs)
   const decodeTokens = nonNegative(session.decodeTokens)
-  const activityParts = []
-  if (steps > 0) activityParts.push(`${turns} 轮 · ${steps} 步`)
-  if (decodeMs > 0) activityParts.push(`${formatTokensPerSecond(decodeTokens / (decodeMs / 1_000))} tok/s`)
-  const activity = activityParts.length > 0 ? { parts: activityParts, title: activityParts.join(' · ') } : null
-
   const uncached = nonNegative(usage.uncachedInputTokens)
   const output = nonNegative(usage.outputTokens)
   const cacheRead = nonNegative(usage.cacheReadTokens)
   const cacheWrite = nonNegative(usage.cacheWriteTokens)
   const billedInput = uncached + cacheRead + cacheWrite
   const total = billedInput + output
+  const cacheHit = formatCacheHitPercent(cacheRead, billedInput)
+  const occupancy = contextOccupancy(pressure)
+  const numberOrNull = (value) => typeof value === 'number' && Number.isFinite(value) ? nonNegative(value) : null
+  return {
+    turns, steps, decodeMs, decodeTokens,
+    uncached, output, cacheRead, cacheWrite, billedInput, total, cacheHit, occupancy,
+    messageTokens: breakdown ? numberOrNull(breakdown.messageTokens) : null,
+    systemTokens: breakdown ? numberOrNull(breakdown.systemTokens) : null,
+    toolsTokens: breakdown ? numberOrNull(breakdown.toolsTokens) : null,
+  }
+}
+
+export function deriveStatsDisplay(raw) {
+  const facts = statsFacts(raw)
+  const { turns, steps, decodeMs, decodeTokens, uncached, output, cacheRead, cacheWrite, billedInput, total, cacheHit, occupancy, messageTokens } = facts
+  const activityParts = []
+  if (steps > 0) activityParts.push(`${turns} 轮 · ${steps} 步`)
+  if (decodeMs > 0) activityParts.push(`${formatTokensPerSecond(decodeTokens / (decodeMs / 1_000))} tok/s`)
+  const activity = activityParts.length > 0 ? { parts: activityParts, title: activityParts.join(' · ') } : null
+
   const usageParts = []
   let usageTitle = ''
   if (total > 0) {
     usageParts.push(`${formatCompactTokens(total)} tok`)
     usageTitle = `共 ${Math.round(total).toLocaleString('en-US')} tokens（输入 ${Math.round(uncached).toLocaleString('en-US')} · 缓存读取 ${Math.round(cacheRead).toLocaleString('en-US')} · 缓存写入 ${Math.round(cacheWrite).toLocaleString('en-US')} · 输出 ${Math.round(output).toLocaleString('en-US')}）`
   }
-  const cacheHit = formatCacheHitPercent(cacheRead, billedInput)
   if (cacheHit !== null) usageParts.push(`缓存命中 ${cacheHit}%`)
   const usageGroup = usageParts.length > 0 ? { parts: usageParts, title: usageTitle } : null
 
-  const occupancy = contextOccupancy(pressure)
   const contextParts = []
   let contextTitle = ''
   if (occupancy) {
     contextParts.push(`上下文 ${occupancy.percent}%`)
     contextTitle = `上下文已用 ~${formatCompactTokens(occupancy.usedTokens)} / ${formatCompactTokens(occupancy.contextWindow)}`
   }
-  if (breakdown && typeof breakdown.messageTokens === 'number' && Number.isFinite(breakdown.messageTokens)) {
-    contextParts.push(`对话消息 ~${formatCompactTokens(breakdown.messageTokens)}`)
-    contextTitle += `${contextTitle ? ' · ' : ''}对话消息 ~${formatCompactTokens(breakdown.messageTokens)}（估算）`
+  if (messageTokens !== null) {
+    contextParts.push(`对话消息 ~${formatCompactTokens(messageTokens)}`)
+    contextTitle += `${contextTitle ? ' · ' : ''}对话消息 ~${formatCompactTokens(messageTokens)}（估算）`
   }
   const context = contextParts.length > 0 ? { parts: contextParts, title: contextTitle } : null
 
   return { activity, usage: usageGroup, context }
+}
+
+/**
+ * The one-line status bar keeps only the figures that change a decision:
+ * context pressure first, then how far the session has progressed. Everything
+ * else lives in the expandable detail popover.
+ */
+export function deriveStatsSummary(raw) {
+  const facts = statsFacts(raw)
+  const items = []
+  if (facts.occupancy) items.push({ id: 'context', text: `上下文 ${facts.occupancy.percent}%` })
+  if (facts.steps > 0) items.push({ id: 'activity', text: `${facts.turns} 轮 · ${facts.steps} 步` })
+  else if (facts.turns > 0) items.push({ id: 'activity', text: `${facts.turns} 轮` })
+  if (items.length === 0 && facts.total > 0) items.push({ id: 'usage', text: `${formatCompactTokens(facts.total)} tok` })
+  if (items.length === 0) return null
+  return { items, contextPercent: facts.occupancy ? facts.occupancy.percent : null }
+}
+
+function durationText(ms) {
+  const seconds = ms / 1_000
+  if (seconds < 60) return `${seconds >= 10 ? Math.round(seconds) : Math.round(seconds * 10) / 10} 秒`
+  const whole = Math.round(seconds)
+  const minutes = Math.floor(whole / 60)
+  const rest = whole % 60
+  return rest === 0 ? `${minutes} 分` : `${minutes} 分 ${rest} 秒`
+}
+
+function statRow(label, value, hint) {
+  return hint === undefined ? { label, value } : { label, value, hint }
+}
+
+function fullNumber(value) {
+  return Math.round(value).toLocaleString('en-US')
+}
+
+/**
+ * Structured detail groups for the statistics popover. The footer summary
+ * stays short; this is where the full breakdown is disclosed on demand.
+ */
+export function deriveStatsDetail(raw) {
+  const facts = statsFacts(raw)
+  const groups = []
+
+  if (facts.steps > 0) {
+    const rows = [
+      statRow('轮次', String(facts.turns)),
+      statRow('步数', String(facts.steps)),
+    ]
+    if (facts.decodeMs > 0) {
+      const speed = formatTokensPerSecond(facts.decodeTokens / (facts.decodeMs / 1_000))
+      rows.push(statRow('解码速度', `${speed} tok/s`, `${formatCompactTokens(facts.decodeTokens)} tokens · ${durationText(facts.decodeMs)}`))
+    }
+    groups.push({ id: 'activity', title: '会话进度', rows })
+  }
+
+  if (facts.total > 0) {
+    const rows = [
+      statRow('总 Token', `${formatCompactTokens(facts.total)} tok`, fullNumber(facts.total)),
+      statRow('未缓存输入', formatCompactTokens(facts.uncached), fullNumber(facts.uncached)),
+      statRow('缓存读取', formatCompactTokens(facts.cacheRead), fullNumber(facts.cacheRead)),
+      statRow('缓存写入', formatCompactTokens(facts.cacheWrite), fullNumber(facts.cacheWrite)),
+      statRow('输出', formatCompactTokens(facts.output), fullNumber(facts.output)),
+    ]
+    if (facts.cacheHit !== null) rows.push(statRow('缓存命中率', `${facts.cacheHit}%`))
+    groups.push({ id: 'usage', title: '累计 Token 用量', rows })
+  }
+
+  const contextRows = []
+  if (facts.occupancy) {
+    contextRows.push(statRow('上下文占用', `${facts.occupancy.percent}%`, `~${formatCompactTokens(facts.occupancy.usedTokens)} / ${formatCompactTokens(facts.occupancy.contextWindow)}`))
+  }
+  if (facts.messageTokens !== null) contextRows.push(statRow('对话消息（估算）', `~${formatCompactTokens(facts.messageTokens)}`))
+  if (facts.systemTokens !== null) contextRows.push(statRow('系统提示', formatCompactTokens(facts.systemTokens)))
+  if (facts.toolsTokens !== null) contextRows.push(statRow('工具定义', formatCompactTokens(facts.toolsTokens)))
+  if (contextRows.length > 0) {
+    groups.push({
+      id: 'context',
+      title: '上下文',
+      meter: facts.occupancy
+        ? { percent: facts.occupancy.percent, caption: `~${formatCompactTokens(facts.occupancy.usedTokens)} / ${formatCompactTokens(facts.occupancy.contextWindow)}` }
+        : null,
+      rows: contextRows,
+    })
+  }
+
+  return groups
 }

@@ -988,19 +988,85 @@ img { max-width: 100%; }
 .send-mode-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .session-stats {
-  display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
-  gap: 4px 14px; max-width: 100%; margin: 8px auto 0; padding: 0 2px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; max-width: 960px; margin: 8px auto 0; padding: 4px 6px;
+  border: 0; border-radius: 10px; background: transparent; text-align: left;
   color: #7d897f; font-family: var(--font-mono); font-size: 9.5px; line-height: 1.65; letter-spacing: 0.005em;
+  white-space: nowrap; overflow: hidden; cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
 }
+.session-stats:hover { background: rgba(23, 38, 31, 0.05); color: var(--ink-soft); }
+.session-stats:focus-visible { outline: 2px solid var(--orange); outline-offset: 0; }
+.stat-summary { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
 .stat-group { display: inline-flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; }
 .stat-icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; opacity: 0.78; }
-.stat-reading { display: inline-flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 0 4px; }
-.stat-part { white-space: nowrap; }
+.stat-reading { display: inline-block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stat-sep { padding: 0 1px; opacity: 0.42; }
+.stat-more { display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; color: #6d7a70; font-size: 9.5px; }
+.stat-more svg { opacity: 0.68; }
 .context-ring { flex: 0 0 auto; }
 .context-ring-track { fill: none; stroke: rgba(23, 38, 31, 0.14); stroke-width: 1.8; }
 .context-ring-fill { fill: none; stroke: var(--forest-soft); stroke-width: 1.8; stroke-linecap: round; }
 .stat-context { color: #647e72; }
+
+/* Session telemetry popover. The footer bar stays one line; this layer is
+   the on-demand breakdown anchored above it and sized to the live viewport. */
+.stats-layer { position: fixed; inset: 0; z-index: 300; }
+.stats-backdrop {
+  position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0;
+  background: rgba(6, 25, 20, 0.3);
+  -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px);
+  animation: fadeIn 0.18s ease;
+}
+.stats-panel {
+  position: absolute; left: 50%; width: min(94vw, 560px);
+  display: flex; flex-direction: column; overflow: hidden;
+  border: 1px solid var(--line); border-radius: 22px;
+  background: var(--paper-white); color: var(--ink);
+  box-shadow: 0 32px 76px -30px rgba(10, 42, 35, 0.7);
+  transform: translateX(-50%);
+  animation: statsPanelIn 0.22s var(--ease);
+}
+@keyframes statsPanelIn {
+  from { opacity: 0; transform: translate(-50%, 10px) scale(0.985); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+.stats-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 16px 18px 10px; }
+.stats-panel-kicker { margin: 0; color: var(--orange-deep); font-family: var(--font-mono); font-size: 8.5px; letter-spacing: 0.14em; }
+.stats-panel-head h2 { margin: 2px 0 0; font-family: var(--font-display); font-size: 23px; font-weight: 600; line-height: 1.2; letter-spacing: -0.02em; }
+.stats-close {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 31px; height: 31px; margin: -4px -6px 0 0; padding: 0;
+  border: 0; border-radius: 50%; background: transparent; color: var(--ink-soft);
+}
+.stats-close:hover { background: rgba(23, 38, 31, 0.06); }
+.stats-panel-body {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+  padding: 4px 18px 14px;
+}
+.stats-section { min-width: 0; padding: 11px 12px 10px; border: 1px solid var(--line); border-radius: 14px; background: rgba(248, 244, 234, 0.72); }
+.stats-section-context { grid-column: 1 / -1; }
+.stats-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.stats-section-head h3 { margin: 0; color: var(--ink-soft); font-size: 11px; font-weight: 650; line-height: 1.5; }
+.stats-meter-caption { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-family: var(--font-mono); font-size: 9px; white-space: nowrap; }
+.stats-meter { height: 4px; margin: 7px 0 2px; overflow: hidden; border-radius: 99px; background: rgba(23, 38, 31, 0.09); }
+.stats-meter i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--forest-soft), var(--lime)); }
+.stats-rows { display: grid; gap: 5px; margin: 8px 0 0; }
+.stats-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.stats-row dt { margin: 0; color: var(--muted); font-size: 10.5px; line-height: 1.5; }
+.stats-row dd { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; margin: 0; text-align: right; }
+.stats-row-value { color: var(--ink); font-family: var(--font-mono); font-size: 10.5px; line-height: 1.5; white-space: nowrap; }
+.stats-row-hint { color: var(--muted); font-family: var(--font-mono); font-size: 8.5px; line-height: 1.4; white-space: nowrap; }
+.stats-panel-foot { margin: 0; padding: 0 18px 13px; color: var(--muted); font-size: 9.5px; }
+.stats-empty { grid-column: 1 / -1; margin: 0; padding: 20px 4px; color: var(--muted); font-size: 12px; text-align: center; }
+@media (max-width: 520px) {
+  .stats-panel { width: calc(100vw - 16px); border-radius: 20px; }
+  .stats-panel-head { padding: 14px 15px 8px; }
+  .stats-panel-body { grid-template-columns: minmax(0, 1fr); padding: 4px 15px 12px; }
+  .stats-section-context { grid-column: auto; }
+  .stats-panel-foot { padding: 0 15px 12px; }
+}
 
 /* --------------------------------------------------------------------------
    Lightbox, lock overlay, toasts
@@ -1286,7 +1352,7 @@ textarea, input { -webkit-appearance: none; appearance: none; }
   .composer-input { padding: 15px 18px 5px; }
   .composer-actions { padding: 5px 11px 10px 12px; }
   .composer-mode { padding: 10px 16px 0; }
-  .session-stats { justify-content: space-between; margin-top: 10px; padding: 0 4px; gap: 8px 20px; font-size: 10px; }
+  .session-stats { justify-content: space-between; margin-top: 10px; padding: 4px 6px; gap: 8px 20px; font-size: 10px; }
 }
 
 /* The software keyboard leaves little vertical room on a phone. Drop the
