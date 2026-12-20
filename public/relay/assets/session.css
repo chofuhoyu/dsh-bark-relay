@@ -565,18 +565,18 @@ img { max-width: 100%; }
 .bubble-user .md-code { color: #edf4e9; }
 
 /* Message attachments */
-.msg-images { display: grid; grid-template-columns: repeat(auto-fit, minmax(138px, 1fr)); gap: 7px; margin: 2px 0 7px; }
+.msg-images { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 7px; margin: 2px 0 7px; }
 .md > .msg-images:first-child { margin-top: 0; }
-.msg-image { margin: 0; min-width: 0; }
+.msg-image { margin: 0; min-width: 0; max-width: 100%; }
 .image-button {
-  display: block; width: 100%; padding: 0;
+  display: block; width: fit-content; max-width: 100%; padding: 0;
   overflow: hidden; border: 0; border-radius: 13px;
   background: #152a22; cursor: zoom-in;
   box-shadow: 0 10px 22px -20px rgba(0, 0, 0, 0.45);
 }
-.image-button img { display: block; width: 100%; max-height: 310px; object-fit: cover; opacity: 0.55; transition: transform 0.3s var(--ease), opacity 0.22s ease; }
+.image-button img { display: block; width: auto; height: auto; max-width: 100%; max-height: min(310px, 42dvh); object-fit: contain; opacity: 0.55; transition: opacity 0.22s ease; }
 .image-button img.is-loaded { opacity: 1; }
-.image-button:hover img { transform: scale(1.025); opacity: 0.94; }
+.image-button:hover img { opacity: 0.94; }
 .image-button.is-broken { min-height: 96px; cursor: default; }
 .image-button.is-broken img { display: none; }
 .image-button.is-broken::after { content: "图片暂时无法显示"; display: flex; align-items: center; justify-content: center; min-height: 96px; color: #b9cec2; font-size: 11px; }
@@ -1347,7 +1347,6 @@ img { max-width: 100%; }
   .msg-avatar { width: 25px; height: 25px; border-radius: 8px; font-size: 6.5px; }
   .bubble { padding: 10px 11px; border-radius: 17px; font-size: 13.5px; }
   .msg-meta { font-size: 10px; }
-  .msg-images { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
   .msg-image figcaption { display: none; }
   .tool-summary { padding: 8px 9px; gap: 7px; }
   .tool-name { font-size: 11px; }

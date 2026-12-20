@@ -628,11 +628,12 @@ function renderImageBlock(block) {
   const src = previewSrc || remoteSrc;
   if (!src) return '';
   const name = String(att.name || '图片');
-  const dims = Number.isFinite(Number(att.width)) && Number.isFinite(Number(att.height)) && Number(att.width) > 0 && Number(att.height) > 0
-    ? `${Number(att.width)}×${Number(att.height)}` : '';
+  const width = Number.isFinite(Number(att.width)) && Number(att.width) > 0 ? Math.round(Number(att.width)) : 0;
+  const height = Number.isFinite(Number(att.height)) && Number(att.height) > 0 ? Math.round(Number(att.height)) : 0;
+  const dims = width && height ? `${width}×${height}` : '';
   return `<figure class="msg-image">
     <button type="button" class="image-button" data-action="open-lightbox" data-src="${esc(remoteSrc)}" data-alt="${esc(name)}" aria-label="查看大图：${esc(name)}">
-      <img loading="lazy" src="${esc(src)}"${previewSrc ? ` data-remote-src="${esc(remoteSrc)}"` : ''} alt="${esc(name)}" decoding="async">
+      <img loading="lazy" src="${esc(src)}"${width && height ? ` width="${width}" height="${height}"` : ''}${previewSrc ? ` data-remote-src="${esc(remoteSrc)}"` : ''} alt="${esc(name)}" decoding="async">
     </button>
     ${dims ? `<figcaption>${esc(name)} · ${esc(dims)}</figcaption>` : ''}
   </figure>`;

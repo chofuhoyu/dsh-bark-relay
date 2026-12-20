@@ -827,6 +827,36 @@ try {
   assert.match(imageSwap.src, /^blob:/, 'the local image preview was replaced before the server image was ready')
   assert.match(imageSwap.remote, /att-local-preview/)
   assert.match(imageSwap.buttonSrc, /att-local-preview/)
+  assert.equal(await evaluate(`getComputedStyle(document.querySelector('[data-message-id="m9"] .msg-image img')).objectFit`), 'contain')
+
+  // A tall screenshot is scaled down in full instead of being cropped to a
+  // fixed-height cover; clicking it still opens the uncropped lightbox.
+  const imageFit = await evaluate(`(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 100; canvas.height = 400;
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#3a7'; context.fillRect(0, 0, 100, 400);
+    const wrap = document.createElement('div');
+    wrap.className = 'msg-images';
+    wrap.style.cssText = 'position:fixed;left:0;top:0;width:600px;visibility:hidden';
+    wrap.innerHTML = '<figure class="msg-image"><button type="button" class="image-button"><img src="' + canvas.toDataURL('image/png') + '" width="100" height="400"></button></figure>';
+    document.body.append(wrap);
+    const img = wrap.querySelector('img');
+    await img.decode();
+    const imageRect = img.getBoundingClientRect();
+    const buttonRect = wrap.querySelector('.image-button').getBoundingClientRect();
+    const result = { naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight,
+      width: imageRect.width, height: imageRect.height, buttonWidth: buttonRect.width,
+      objectFit: getComputedStyle(img).objectFit };
+    wrap.remove();
+    return result;
+  })()`)
+  assert.equal(imageFit.naturalWidth, 100)
+  assert.equal(imageFit.naturalHeight, 400)
+  assert.ok(imageFit.height <= 310.5, `tall image was cropped: height ${imageFit.height}`)
+  assert.ok(imageFit.buttonWidth < 200, `tall image still filled the dialog: ${imageFit.buttonWidth}px`)
+  assert.ok(Math.abs(imageFit.width / imageFit.height - 0.25) < 0.03, `image aspect ratio was distorted: ${imageFit.width}x${imageFit.height}`)
+  assert.equal(imageFit.objectFit, 'contain')
 
   // A rejected send removes the optimistic row and restores the draft with
   // attachments marked for re-upload rather than reusing a stale upload.
