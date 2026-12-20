@@ -2842,12 +2842,18 @@ function wireEvents() {
   const resyncAfterFocusMove = (event) => {
     const target = event.target;
     if (!isTextEntry(target)) return;
+    if (event.type === 'focusin') cancelKeyboardRelease();
     window.setTimeout(scheduleViewportSync, 60);
     window.setTimeout(scheduleViewportSync, 240);
     window.setTimeout(scheduleViewportSync, 520);
   };
   document.addEventListener('focusin', resyncAfterFocusMove, true);
   document.addEventListener('focusout', resyncAfterFocusMove, true);
+  document.addEventListener('pointerdown', (event) => {
+    if (event.target instanceof Element && (isTextEntry(event.target) || event.target.closest('textarea, input'))) {
+      cancelKeyboardRelease();
+    }
+  }, true);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return;
     scheduleViewportSync();
@@ -2867,6 +2873,32 @@ function wireEvents() {
 
 let viewportFrame = 0;
 const appliedViewport = { height: undefined, keyboard: undefined, ready: false };
+let keyboardReleaseTimer = 0;
+function cancelKeyboardRelease() {
+  if (!keyboardReleaseTimer) return;
+  window.clearTimeout(keyboardReleaseTimer);
+  keyboardReleaseTimer = 0;
+}
+
+/**
+ * Safari updates visualViewport only at the end of the keyboard animation and
+ * can emit transient sizes on the way back up. Never blur on one shrunken or
+ * expanded frame: wait for a stable full-height viewport, and cancel on any
+ * pointer/focus activity so a second tap during the delay is never dismissed.
+ */
+function scheduleKeyboardRelease() {
+  if (keyboardReleaseTimer) return;
+  keyboardReleaseTimer = window.setTimeout(() => {
+    keyboardReleaseTimer = 0;
+    if (state.locked || appliedViewport.height !== null) return;
+    const vv = window.visualViewport;
+    const height = vv && vv.height > 0 ? vv.height : window.innerHeight;
+    if (window.innerHeight - height >= 1) return;
+    const active = document.activeElement;
+    if (isTextEntry(active)) active.blur();
+  }, 600);
+}
+
 function scheduleViewportSync() {
   if (viewportFrame) return;
   viewportFrame = window.requestAnimationFrame(() => {
@@ -2910,6 +2942,7 @@ function syncViewportHeight() {
     appliedViewport.keyboard = frame.keyboard;
   }
   if (frame.height !== null) {
+    cancelKeyboardRelease();
     // Safari can auto-scroll the page before our resize handler gets the
     // shrunken height. Put the document back at the origin so the pinned app
     // always fills the visible viewport from its top edge.
@@ -2917,9 +2950,10 @@ function syncViewportHeight() {
   } else if (wasPinned) {
     if (window.scrollX !== 0 || window.scrollY !== 0) window.scrollTo(0, 0);
     // iOS Safari can keep its previous/next/Done input assistant bar after
-    // hiding the keyboard while the textarea still owns focus. Drop that
-    // focus once the viewport is full height again so the native bar leaves.
-    if (isTextEntry(document.activeElement)) document.activeElement.blur();
+    // hiding the keyboard while the textarea still owns focus. Release that
+    // focus only after a stable full-height period; immediate blur here made
+    // the keyboard collapse again during a second open animation.
+    scheduleKeyboardRelease();
   }
 }
 

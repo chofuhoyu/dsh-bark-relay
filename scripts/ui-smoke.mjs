@@ -516,18 +516,29 @@ try {
     const firstOpen = state();
     // Safari keeps focus after hiding the keyboard via its accessory bar.
     fake.height = 844; window.dispatchEvent(new Event('resize')); await raf(); await new Promise(resolve => setTimeout(resolve, 40));
-    const dismissed = state();
+    const dismissedImmediate = state();
+    // A quick second tap cancels the pending focus release even before the
+    // visual viewport reports the keyboard again.
+    input.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
     fake.height = 416; input.focus(); window.dispatchEvent(new Event('resize')); await raf();
     const secondOpen = state();
+    await new Promise(resolve => setTimeout(resolve, 700));
+    const secondStillOpen = state();
+    // A genuine stable dismissal releases Safari's retained text focus.
+    fake.height = 844; window.dispatchEvent(new Event('resize')); await raf();
+    await new Promise(resolve => setTimeout(resolve, 700));
+    const dismissedAfterDelay = state();
     input.blur(); fake.height = 844; window.dispatchEvent(new Event('resize')); await raf();
     if (native) Object.defineProperty(window, 'visualViewport', native);
     document.documentElement.style.removeProperty('--app-height');
     document.documentElement.classList.remove('keyboard-open');
-    return { firstOpen, dismissed, secondOpen };
+    return { firstOpen, dismissedImmediate, secondOpen, secondStillOpen, dismissedAfterDelay };
   })()`)
   assert.deepEqual(viewportCycle.firstOpen, { rootHeight: 416, variable: '416px', keyboard: true, focused: true })
-  assert.deepEqual(viewportCycle.dismissed, { rootHeight: 844, variable: '', keyboard: false, focused: false })
+  assert.deepEqual(viewportCycle.dismissedImmediate, { rootHeight: 844, variable: '', keyboard: false, focused: true })
   assert.deepEqual(viewportCycle.secondOpen, { rootHeight: 416, variable: '416px', keyboard: true, focused: true })
+  assert.deepEqual(viewportCycle.secondStillOpen, { rootHeight: 416, variable: '416px', keyboard: true, focused: true })
+  assert.deepEqual(viewportCycle.dismissedAfterDelay, { rootHeight: 844, variable: '', keyboard: false, focused: false })
 
   assert.deepEqual(pageErrors, [], 'browser reported runtime errors')
   console.log('ui smoke ok')
