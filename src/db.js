@@ -1,0 +1,435 @@
+import { DatabaseSync } from 'node:sqlite'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { digest, generateBootstrapCode, randomToken } from './crypto.js'
+
+const SCHEMA = `
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
+
+CREATE TABLE IF NOT EXISTS meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS admins (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  password_hash TEXT NOT NULL,
+  totp_secret TEXT,
+  totp_enabled INTEGER NOT NULL DEFAULT 0,
+  totp_recovery TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS admin_sessions (
+  token_hash TEXT PRIMARY KEY,
+  admin_id INTEGER NOT NULL,
+  csrf TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  absolute_expires_at INTEGER NOT NULL,
+  ip TEXT NOT NULL DEFAULT '',
+  user_agent TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS enrollment_keys (
+  id TEXT PRIMARY KEY,
+  secret_hash TEXT NOT NULL UNIQUE,
+  label TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER,
+  used_by TEXT,
+  revoked_at INTEGER,
+  created_by TEXT NOT NULL DEFAULT 'admin'
+);
+
+CREATE TABLE IF NOT EXISTS instances (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  public_key TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  enrolled_ip TEXT NOT NULL DEFAULT '',
+  last_seen_at INTEGER,
+  last_ip TEXT NOT NULL DEFAULT '',
+  plugin_version TEXT NOT NULL DEFAULT '',
+  dsh_version TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS session_links (
+  token TEXT PRIMARY KEY,
+  instance_id TEXT NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  generation INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  rotated_at INTEGER,
+  updated_at INTEGER NOT NULL,
+  last_access_at INTEGER,
+  disabled_at INTEGER,
+  UNIQUE (instance_id, session_id)
+);
+
+CREATE TABLE IF NOT EXISTS audit_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at INTEGER NOT NULL,
+  type TEXT NOT NULL,
+  actor TEXT NOT NULL DEFAULT 'system',
+  instance_id TEXT,
+  session_id TEXT,
+  detail TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_events(at DESC);
+CREATE INDEX IF NOT EXISTS idx_session_links_instance ON session_links(instance_id);
+`
+
+export class Store {
+  constructor(dataDir) {
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 })
+    this.dataDir = dataDir
+    this.dbPath = join(dataDir, 'relay.sqlite')
+    this.db = new DatabaseSync(this.dbPath)
+    this.db.exec(SCHEMA)
+    if (this.getMeta('bootstrap_code') === undefined && !this.getAdmin()) {
+      this.setMeta('bootstrap_code', generateBootstrapCode())
+    }
+    const defaults = {
+      public_url: 'https://bark.ryohai.fun',
+      enrollment_ttl_minutes: '15',
+      upload_ttl_seconds: '300',
+    }
+    for (const [key, value] of Object.entries(defaults)) {
+      this.db.prepare('INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)').run(key, value)
+    }
+  }
+
+  close() {
+    this.db.close()
+  }
+
+  getMeta(key) {
+    return this.db.prepare('SELECT value FROM meta WHERE key = ?').get(key)?.value
+  }
+
+  setMeta(key, value) {
+    this.db.prepare('INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, String(value))
+  }
+
+  deleteMeta(key) {
+    this.db.prepare('DELETE FROM meta WHERE key = ?').run(key)
+  }
+
+  getAdmin() {
+    return this.db.prepare('SELECT * FROM admins WHERE id = 1').get()
+  }
+
+  createAdmin(passwordHash, now = Date.now()) {
+    this.db.prepare(`INSERT INTO admins(id, password_hash, totp_enabled, created_at, updated_at)
+      VALUES (1, ?, 0, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET password_hash = excluded.password_hash, updated_at = excluded.updated_at`).run(passwordHash, now, now)
+    this.deleteMeta('bootstrap_code')
+    return this.getAdmin()
+  }
+
+  updateAdmin(fields) {
+    const current = this.getAdmin()
+    if (!current) throw new Error('Admin is not configured')
+    const next = {
+      password_hash: fields.password_hash ?? current.password_hash,
+      totp_secret: fields.totp_secret === undefined ? current.totp_secret : fields.totp_secret,
+      totp_enabled: fields.totp_enabled === undefined ? current.totp_enabled : (fields.totp_enabled ? 1 : 0),
+      totp_recovery: fields.totp_recovery === undefined ? current.totp_recovery : fields.totp_recovery,
+      updated_at: Date.now(),
+    }
+    this.db.prepare(`UPDATE admins SET password_hash = ?, totp_secret = ?, totp_enabled = ?, totp_recovery = ?, updated_at = ? WHERE id = 1`)
+      .run(next.password_hash, next.totp_secret, next.totp_enabled, next.totp_recovery, next.updated_at)
+    return this.getAdmin()
+  }
+
+  resetAdminForBootstrap() {
+    this.db.exec('DELETE FROM admins; DELETE FROM admin_sessions;')
+    const code = generateBootstrapCode()
+    this.setMeta('bootstrap_code', code)
+    this.db.prepare("DELETE FROM meta WHERE key IN ('totp_pending','totp_recovery')").run()
+    return code
+  }
+
+  createAdminSession({ csrf, ip, userAgent, now = Date.now(), idleMs = 2 * 60 * 60 * 1000, absoluteMs = 12 * 60 * 60 * 1000 }) {
+    const token = randomToken(32)
+    const hash = digest(token)
+    this.db.prepare(`INSERT INTO admin_sessions(token_hash, admin_id, csrf, created_at, last_seen_at, expires_at, absolute_expires_at, ip, user_agent)
+      VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?)`).run(hash, csrf, now, now, now + idleMs, now + absoluteMs, ip ?? '', (userAgent ?? '').slice(0, 300))
+    return { token, csrf, expiresAt: now + idleMs }
+  }
+
+  getAdminSession(token, now = Date.now()) {
+    if (!token) return undefined
+    const hash = digest(token)
+    const row = this.db.prepare('SELECT * FROM admin_sessions WHERE token_hash = ?').get(hash)
+    if (!row) return undefined
+    if (row.expires_at <= now || row.absolute_expires_at <= now) {
+      this.db.prepare('DELETE FROM admin_sessions WHERE token_hash = ?').run(hash)
+      return undefined
+    }
+    return { ...row, rawToken: token }
+  }
+
+  touchAdminSession(tokenHash, now = Date.now(), idleMs = 2 * 60 * 60 * 1000) {
+    const row = this.db.prepare('SELECT * FROM admin_sessions WHERE token_hash = ?').get(tokenHash)
+    if (!row) return
+    const expiry = Math.min(now + idleMs, row.absolute_expires_at)
+    this.db.prepare('UPDATE admin_sessions SET last_seen_at = ?, expires_at = ? WHERE token_hash = ?').run(now, expiry, tokenHash)
+  }
+
+  deleteAdminSession(token) {
+    if (!token) return
+    this.db.prepare('DELETE FROM admin_sessions WHERE token_hash = ?').run(digest(token))
+  }
+
+  deleteAllAdminSessions() {
+    this.db.exec('DELETE FROM admin_sessions')
+  }
+
+  deleteOtherAdminSessions(currentTokenHash) {
+    this.db.prepare('DELETE FROM admin_sessions WHERE token_hash != ?').run(currentTokenHash)
+  }
+
+  deleteAdminSessionByHash(tokenHash) {
+    const result = this.db.prepare('DELETE FROM admin_sessions WHERE token_hash = ?').run(tokenHash)
+    if (result.changes > 0) this.audit('admin.session_revoked', { actor: 'admin' })
+    return result.changes > 0
+  }
+
+  listAdminSessions() {
+    return this.db.prepare('SELECT token_hash, created_at, last_seen_at, expires_at, absolute_expires_at, ip, user_agent FROM admin_sessions ORDER BY last_seen_at DESC').all()
+  }
+
+  createEnrollmentKey({ label, ttlMs, now = Date.now() }) {
+    const secret = `dshk_${randomToken(24)}`
+    const id = randomUUID()
+    const expiresAt = now + ttlMs
+    this.db.prepare(`INSERT INTO enrollment_keys(id, secret_hash, label, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?)`).run(id, digest(secret), label, now, expiresAt)
+    this.audit('enrollment_key.created', { actor: 'admin', detail: { id, label, expiresAt } })
+    return { id, secret, label, createdAt: now, expiresAt }
+  }
+
+  listEnrollmentKeys(now = Date.now()) {
+    const rows = this.db.prepare(`SELECT k.*, i.label AS instance_label FROM enrollment_keys k
+      LEFT JOIN instances i ON i.id = k.used_by ORDER BY k.created_at DESC`).all()
+    return rows.map(row => ({
+      id: row.id,
+      label: row.label,
+      status: row.revoked_at ? 'revoked' : row.used_at ? 'used' : row.expires_at <= now ? 'expired' : 'unused',
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+      usedAt: row.used_at,
+      usedBy: row.used_by,
+      instanceLabel: row.instance_label,
+      revokedAt: row.revoked_at,
+    }))
+  }
+
+  revokeEnrollmentKey(id, now = Date.now()) {
+    const result = this.db.prepare('UPDATE enrollment_keys SET revoked_at = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL').run(now, id)
+    if (result.changes > 0) this.audit('enrollment_key.revoked', { actor: 'admin', detail: { id } })
+    return result.changes > 0
+  }
+
+  consumeEnrollmentKey(secret, { instanceId, label, publicKey, now = Date.now(), ip = '' }) {
+    const hash = digest(secret)
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const row = this.db.prepare('SELECT * FROM enrollment_keys WHERE secret_hash = ?').get(hash)
+      if (!row || row.revoked_at !== null || row.used_at !== null || row.expires_at <= now) {
+        this.db.exec('ROLLBACK')
+        return { ok: false, error: 'invalid-key' }
+      }
+      const normalizedLabel = row.label || label
+      this.db.prepare(`INSERT INTO instances(id, label, public_key, status, created_at, updated_at, enrolled_ip)
+        VALUES (?, ?, ?, 'active', ?, ?, ?)`).run(instanceId, normalizedLabel, publicKey, now, now, ip)
+      this.db.prepare('UPDATE enrollment_keys SET used_at = ?, used_by = ? WHERE id = ?').run(now, instanceId, row.id)
+      this.db.exec('COMMIT')
+      this.audit('instance.enrolled', { actor: 'instance', instanceId, detail: { keyId: row.id, label: normalizedLabel } })
+      return { ok: true, instance: this.getInstance(instanceId) }
+    } catch (error) {
+      try { this.db.exec('ROLLBACK') } catch {}
+      return { ok: false, error: 'enroll-failed', message: String(error) }
+    }
+  }
+
+  getInstance(id) {
+    return this.db.prepare('SELECT * FROM instances WHERE id = ?').get(id)
+  }
+
+  listInstances() {
+    return this.db.prepare(`SELECT i.*,
+        (SELECT COUNT(*) FROM session_links l WHERE l.instance_id = i.id AND l.disabled_at IS NULL) AS session_count
+      FROM instances i ORDER BY i.created_at DESC`).all()
+  }
+
+  renameInstance(id, label) {
+    const result = this.db.prepare('UPDATE instances SET label = ?, updated_at = ? WHERE id = ?').run(label, Date.now(), id)
+    if (result.changes > 0) this.audit('instance.renamed', { actor: 'admin', instanceId: id, detail: { label } })
+    return result.changes > 0
+  }
+
+  markInstanceSeen(id, { ip, pluginVersion, dshVersion, now = Date.now() }) {
+    this.db.prepare('UPDATE instances SET last_seen_at = ?, last_ip = ?, plugin_version = ?, dsh_version = ? WHERE id = ?')
+      .run(now, ip ?? '', pluginVersion ?? '', dshVersion ?? '', id)
+  }
+
+  setInstanceStatus(id, status) {
+    const result = this.db.prepare('UPDATE instances SET status = ?, updated_at = ? WHERE id = ?').run(status, Date.now(), id)
+    if (result.changes > 0) {
+      this.audit(status === 'revoked' ? 'instance.revoked' : 'instance.restored', { actor: 'admin', instanceId: id })
+      if (status === 'revoked') this.disableLinksForInstance(id)
+    }
+    return result.changes > 0
+  }
+
+  getLinkByToken(token) {
+    return this.db.prepare('SELECT * FROM session_links WHERE token = ?').get(token)
+  }
+
+  getLinkByPair(instanceId, sessionId) {
+    return this.db.prepare('SELECT * FROM session_links WHERE instance_id = ? AND session_id = ?').get(instanceId, sessionId)
+  }
+
+  ensureLink(instanceId, sessionId, title = '', now = Date.now()) {
+    let row = this.getLinkByPair(instanceId, sessionId)
+    if (row === undefined) {
+      const token = randomToken(32)
+      try {
+        this.db.prepare(`INSERT INTO session_links(token, instance_id, session_id, title, generation, created_at, updated_at)
+          VALUES (?, ?, ?, ?, 1, ?, ?)`).run(token, instanceId, sessionId, title ?? '', now, now)
+        this.audit('link.created', { actor: 'instance', instanceId, sessionId })
+      } catch (error) {
+        row = this.getLinkByPair(instanceId, sessionId)
+        if (row === undefined) throw error
+      }
+      row = this.getLinkByPair(instanceId, sessionId)
+    } else if (row.disabled_at !== null) {
+      return { ...row, disabled: true }
+    } else if (title && title !== row.title) {
+      this.db.prepare('UPDATE session_links SET title = ?, updated_at = ? WHERE token = ?').run(title, now, row.token)
+      row = this.getLinkByToken(row.token)
+    }
+    return row
+  }
+
+  rotateLink(instanceId, sessionId, title = '', actor = 'plugin', now = Date.now()) {
+    const row = this.getLinkByPair(instanceId, sessionId)
+    if (row === undefined) {
+      const created = this.ensureLink(instanceId, sessionId, title, now)
+      return { previousToken: null, link: created }
+    }
+    const token = randomToken(32)
+    const generation = row.generation + 1
+    this.db.prepare(`UPDATE session_links SET token = ?, generation = ?, title = ?, rotated_at = ?, updated_at = ?, disabled_at = NULL
+      WHERE token = ?`).run(token, generation, title || row.title, now, now, row.token)
+    this.audit('link.rotated', { actor, instanceId, sessionId, detail: { generation } })
+    return { previousToken: row.token, link: this.getLinkByToken(token) }
+  }
+
+  disableLinkByToken(token, actor = 'admin', now = Date.now()) {
+    const row = this.getLinkByToken(token)
+    if (!row || row.disabled_at !== null) return false
+    this.db.prepare('UPDATE session_links SET disabled_at = ?, updated_at = ? WHERE token = ?').run(now, now, token)
+    this.audit('link.disabled', { actor, instanceId: row.instance_id, sessionId: row.session_id })
+    return true
+  }
+
+  disableLinkByPair(instanceId, sessionId, actor = 'admin', now = Date.now()) {
+    const row = this.getLinkByPair(instanceId, sessionId)
+    if (!row) return false
+    return this.disableLinkByToken(row.token, actor, now)
+  }
+
+  disableLinksForInstance(instanceId) {
+    this.db.prepare('UPDATE session_links SET disabled_at = ?, updated_at = ? WHERE instance_id = ? AND disabled_at IS NULL').run(Date.now(), Date.now(), instanceId)
+    this.audit('link.disabled_for_instance', { actor: 'admin', instanceId })
+  }
+
+  listLinks() {
+    return this.db.prepare(`SELECT l.*, i.label AS instance_label, i.status AS instance_status
+      FROM session_links l JOIN instances i ON i.id = l.instance_id ORDER BY l.updated_at DESC`).all()
+  }
+
+  markLinkAccess(token, title, now = Date.now()) {
+    const row = this.getLinkByToken(token)
+    if (!row || row.disabled_at !== null) return
+    if (title && title !== row.title) this.db.prepare('UPDATE session_links SET title = ?, last_access_at = ? WHERE token = ?').run(title, now, token)
+    else this.db.prepare('UPDATE session_links SET last_access_at = ? WHERE token = ?').run(now, token)
+  }
+
+  getSetting(key) {
+    return this.db.prepare('SELECT value FROM settings WHERE key = ?').get(key)?.value
+  }
+
+  setSetting(key, value) {
+    this.db.prepare('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, String(value))
+  }
+
+  getAllSettings() {
+    const rows = this.db.prepare('SELECT key, value FROM settings').all()
+    return Object.fromEntries(rows.map(row => [row.key, row.value]))
+  }
+
+  audit(type, { actor = 'system', instanceId = null, sessionId = null, detail = {} } = {}) {
+    try {
+      this.db.prepare('INSERT INTO audit_events(at, type, actor, instance_id, session_id, detail) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(Date.now(), type, actor, instanceId, sessionId, JSON.stringify(detail ?? {}))
+    } catch {
+      // Audit must never take down the request path.
+    }
+  }
+
+  listAudit({ limit = 100, search = '', type = '' } = {}) {
+    const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100))
+    let rows
+    if (type) {
+      rows = this.db.prepare('SELECT * FROM audit_events WHERE type = ? ORDER BY id DESC LIMIT ?').all(type, safeLimit)
+    } else if (search) {
+      const pattern = `%${String(search).replaceAll('%', '\\%').replaceAll('_', '\\_')}%`
+      rows = this.db.prepare(`SELECT * FROM audit_events WHERE type LIKE ? ESCAPE '\\' OR actor LIKE ? ESCAPE '\\' OR instance_id LIKE ? ESCAPE '\\' OR session_id LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\'
+        ORDER BY id DESC LIMIT ?`).all(pattern, pattern, pattern, pattern, pattern, safeLimit)
+    } else {
+      rows = this.db.prepare('SELECT * FROM audit_events ORDER BY id DESC LIMIT ?').all(safeLimit)
+    }
+    return rows.map(row => ({
+      id: row.id, at: row.at, type: row.type, actor: row.actor, instanceId: row.instance_id,
+      sessionId: row.session_id, detail: safeJson(row.detail),
+    }))
+  }
+
+  countAudit() {
+    return this.db.prepare('SELECT COUNT(*) AS count FROM audit_events').get().count
+  }
+
+  databaseInfo() {
+    const pageCount = this.db.prepare('PRAGMA page_count').get().page_count
+    const pageSize = this.db.prepare('PRAGMA page_size').get().page_size
+    return { path: this.dbPath, bytes: pageCount * pageSize, exists: existsSync(this.dbPath) }
+  }
+}
+
+function safeJson(text) {
+  try { return JSON.parse(text) } catch { return {} }
+}
+
+export function openStore(dataDir) {
+  return new Store(dataDir)
+}

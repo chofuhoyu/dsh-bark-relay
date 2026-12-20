@@ -1,0 +1,571 @@
+import { WebSocket } from 'ws'
+import { randomToken, randomUUID, verifyInstanceChallenge } from './crypto.js'
+
+const OPEN = WebSocket.OPEN
+const PROTOCOL = 1
+const UPSTREAM_TIMEOUT_MS = 30_000
+
+function safeSend(ws, value) {
+  if (ws.readyState !== OPEN) return false
+  try {
+    ws.send(JSON.stringify(value))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function cleanError(error) {
+  if (!error) return { code: 'internal', message: 'Unknown error' }
+  if (typeof error === 'string') return { code: 'error', message: error }
+  return { code: error.code ?? 'error', message: error.message ?? String(error) }
+}
+
+/**
+ * Live relay state. DSH instances own outbound WebSockets, browsers attach to
+ * sessions through bearer links, and HTTP operations are translated into RPC
+ * requests over the authenticated plugin socket. Durable state remains in Store.
+ */
+export class RelayHub {
+  constructor({ store, protocolVersion = 1, getAdminOverview = () => ({}) }) {
+    this.store = store
+    this.protocolVersion = protocolVersion
+    this.getAdminOverview = getAdminOverview
+    this.instances = new Map()
+    this.rooms = new Map()
+    this.adminClients = new Set()
+    this.uploads = new Map()
+    this._adminTimer = null
+    this._roomPrepare = new Map()
+  }
+
+  publicBase() {
+    return (this.store.getSetting('public_url') || 'https://bark.ryohai.fun').replace(/\/+$/, '')
+  }
+
+  linkUrl(token) {
+    return `${this.publicBase()}/relay/${token}`
+  }
+
+  instanceOnline(instanceId) {
+    return this.instances.get(instanceId)?.ws?.readyState === OPEN
+  }
+
+  snapshotRuntime() {
+    const activeRooms = []
+    for (const [token, clients] of this.rooms.entries()) {
+      const link = this.store.getLinkByToken(token)
+      if (!link) continue
+      activeRooms.push({
+        token, instanceId: link.instance_id, sessionId: link.session_id,
+        browserClients: clients.size, title: link.title,
+      })
+    }
+    return {
+      onlineInstances: [...this.instances.values()].filter(entry => entry.ws.readyState === OPEN).map(entry => entry.instanceId),
+      browserConnections: [...this.rooms.values()].reduce((sum, set) => sum + set.size, 0),
+      activeRooms,
+      browserRooms: [...this.rooms.entries()].map(([token, set]) => ({ token, clients: set.size })),
+      uploads: [...this.uploads.values()].map(item => ({
+        id: item.id, name: item.name, bytes: item.bytes, received: item.received, status: item.status,
+        instanceId: item.instanceId, sessionId: item.sessionId, token: item.token,
+      })),
+    }
+  }
+
+  adminOverview() {
+    return this.getAdminOverview(this)
+  }
+
+  broadcastAdmin() {
+    if (this._adminTimer) return
+    this._adminTimer = setTimeout(() => {
+      this._adminTimer = null
+      let data
+      try { data = this.adminOverview() } catch { return }
+      for (const ws of this.adminClients) safeSend(ws, { type: 'overview', data })
+    }, 80)
+    this._adminTimer.unref?.()
+  }
+
+  attachAdmin(ws, adminSession) {
+    this.adminClients.add(ws)
+    ws.on('close', () => this.adminClients.delete(ws))
+    ws.on('error', () => this.adminClients.delete(ws))
+    ws.on('message', (raw) => {
+      try {
+        const message = JSON.parse(raw.toString())
+        if (message.type === 'ping') safeSend(ws, { type: 'pong', at: Date.now() })
+        if (message.type === 'refresh') safeSend(ws, { type: 'overview', data: this.adminOverview() })
+      } catch {}
+    })
+    safeSend(ws, { type: 'overview', data: this.adminOverview(), admin: { csrf: adminSession.csrf } })
+  }
+
+  getInstanceConnection(instanceId) {
+    return this.instances.get(instanceId)
+  }
+
+  async sendRequest(instanceId, method, params, { timeoutMs = UPSTREAM_TIMEOUT_MS } = {}) {
+    const entry = this.instances.get(instanceId)
+    if (!entry || entry.ws.readyState !== OPEN) {
+      const error = new Error('DSH instance is offline')
+      error.code = 'offline'
+      throw error
+    }
+    if (entry.ws === undefined || entry.ws.readyState !== OPEN) {
+      const error = new Error('DSH instance is offline')
+      error.code = 'offline'
+      throw error
+    }
+    if (!entry.pending) entry.pending = new Map()
+    const id = randomToken(9)
+    return await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        entry.pending.delete(id)
+        const error = new Error(`${method} timed out`)
+        error.code = 'timeout'
+        reject(error)
+      }, timeoutMs)
+      timer.unref?.()
+      entry.pending.set(id, { resolve, reject, timer, method })
+      const sent = safeSend(entry.ws, { type: 'request', id, method, params })
+      if (!sent) {
+        clearTimeout(timer)
+        entry.pending.delete(id)
+        const error = new Error('DSH instance is offline')
+        error.code = 'offline'
+        reject(error)
+      }
+    })
+  }
+
+  handlePluginConnection(ws, request) {
+    const ip = request.headers['x-forwarded-for']?.split(',')[0]?.trim() || request.socket.remoteAddress || ''
+    ws.isAlive = true
+    const state = {
+      stage: 'challenge', instanceId: null, challenge: randomToken(24),
+      nonce: randomToken(8), ip, connectedAt: Date.now(), pending: new Map(), plugins: null,
+    }
+    state.ws = ws
+    ws.on('pong', () => { ws.isAlive = true })
+    ws.on('error', () => {})
+    const timeout = setTimeout(() => { if (state.stage !== 'ready') ws.close(4008, 'auth timeout') }, 10_000)
+    timeout.unref?.()
+    ws.on('close', () => { clearTimeout(timeout); this.dropPluginConnection(ws, state) })
+    ws.on('message', (raw) => {
+      let message
+      try { message = JSON.parse(raw.toString()) } catch { return }
+      if (state.stage === 'challenge') {
+        if (message.type !== 'auth' || typeof message.instanceId !== 'string' || typeof message.signature !== 'string') {
+          ws.close(4002, 'authentication required')
+          return
+        }
+        const instance = this.store.getInstance(message.instanceId)
+        const challengePayload = `dsh-bark-relay:${this.protocolVersion}:${state.challenge}`
+        if (!instance || instance.status !== 'active'
+          || !verifyInstanceChallenge(instance.public_key, challengePayload, message.signature)) {
+          this.store.audit('instance.auth_failed', { actor: 'instance', instanceId: message.instanceId, detail: { ip: state.ip } })
+          ws.close(4003, 'unauthorized')
+          return
+        }
+        clearTimeout(timeout)
+        state.stage = 'ready'
+        state.instanceId = instance.id
+        state.challenge = null
+        state.pluginVersion = String(message.pluginVersion ?? '').slice(0, 80)
+        state.dshVersion = String(message.dshVersion ?? '').slice(0, 80)
+        const previous = this.instances.get(instance.id)
+        if (previous && previous.ws !== ws) {
+          try { previous.ws.close(4004, 'replaced') } catch {}
+        }
+        this.instances.set(instance.id, state)
+        this.store.markInstanceSeen(instance.id, {
+          ip: state.ip, pluginVersion: state.pluginVersion, dshVersion: state.dshVersion,
+        })
+        this.store.audit('instance.connected', { actor: 'instance', instanceId: instance.id, detail: { ip: state.ip } })
+        safeSend(ws, { type: 'ready', instanceId: instance.id, protocol: this.protocolVersion, serverTime: Date.now() })
+        this.onInstanceConnected(instance.id).catch(() => {})
+        this.broadcastAdmin()
+        return
+      }
+      if (state.stage !== 'ready') return
+      if (message.type === 'response') {
+        const pending = state.pending.get(message.id)
+        if (!pending) return
+        state.pending.delete(message.id)
+        clearTimeout(pending.timer)
+        if (message.ok) pending.resolve(message.result)
+        else {
+          const error = new Error(message.error?.message ?? 'Plugin request failed')
+          error.code = message.error?.code ?? 'plugin_error'
+          pending.reject(error)
+        }
+        return
+      }
+      if (message.type === 'request') {
+        this.handlePluginRequest(state, ws, message).catch((error) => {
+          safeSend(ws, { type: 'response', id: message.id, ok: false, error: cleanError(error) })
+        })
+        return
+      }
+      if (message.type === 'notify') {
+        this.handlePluginNotify(state, message.method, message.params ?? {}).catch(() => {})
+      }
+    })
+    safeSend(ws, { type: 'challenge', protocol: this.protocolVersion, challenge: state.challenge })
+  }
+
+  async onInstanceConnected(instanceId) {
+    // Resume rooms that already have browsers waiting when a DSH instance reconnects.
+    const tokens = new Set()
+    for (const [token, clients] of this.rooms.entries()) {
+      if (clients.size === 0) continue
+      const link = this.store.getLinkByToken(token)
+      if (link && link.instance_id === instanceId && link.disabled_at === null) tokens.add(token)
+    }
+    for (const token of tokens) this.prepareRoom(token).catch(() => {})
+  }
+
+  dropPluginConnection(ws, state) {
+    if (state.stage !== 'ready' || !state.instanceId) return
+    const current = this.instances.get(state.instanceId)
+    if (current?.ws !== ws) return
+    this.instances.delete(state.instanceId)
+    for (const pending of state.pending.values()) {
+      clearTimeout(pending.timer)
+      const error = new Error('DSH instance disconnected')
+      error.code = 'offline'
+      pending.reject(error)
+    }
+    state.pending.clear()
+    for (const [id, upload] of this.uploads.entries()) {
+      if (upload.instanceId === state.instanceId) {
+        clearTimeout(upload.timer)
+        this.uploads.delete(id)
+      }
+    }
+    this.store.audit('instance.disconnected', { actor: 'instance', instanceId: state.instanceId })
+    for (const [token, clients] of this.rooms.entries()) {
+      const link = this.store.getLinkByToken(token)
+      if (!link || link.instance_id !== state.instanceId) continue
+      for (const client of clients) safeSend(client, { type: 'presence', online: false })
+    }
+    this.broadcastAdmin()
+  }
+
+  async handlePluginRequest(state, ws, message) {
+    const { id, method, params = {} } = message
+    try {
+      let result
+      if (method === 'link.ensure') {
+        const sessionId = String(params.sessionId ?? '')
+        if (!sessionId) throw Object.assign(new Error('sessionId is required'), { code: 'bad_request' })
+        const link = this.store.ensureLink(state.instanceId, sessionId, String(params.title ?? '').slice(0, 300))
+        if (link.disabled_at !== null) throw Object.assign(new Error('This session link has been disabled'), { code: 'link_disabled' })
+        result = this.linkPayload(link)
+      } else if (method === 'link.rotate') {
+        const sessionId = String(params.sessionId ?? '')
+        if (!sessionId) throw Object.assign(new Error('sessionId is required'), { code: 'bad_request' })
+        this.assertInstanceOwnsSession(state.instanceId, sessionId)
+        const { previousToken, link } = this.store.rotateLink(state.instanceId, sessionId, String(params.title ?? '').slice(0, 300), 'plugin')
+        if (previousToken) this.closeRoom(previousToken, 4001, 'link_rotated')
+        result = { ...this.linkPayload(link), previousRevoked: Boolean(previousToken) }
+        this.broadcastAdmin()
+      } else if (method === 'instance.unpairSelf') {
+        const links = this.store.listLinks().filter(link => link.instance_id === state.instanceId && link.disabled_at === null)
+        this.store.setInstanceStatus(state.instanceId, 'revoked')
+        for (const link of links) this.closeRoom(link.token, 4001, 'instance_revoked')
+        result = { ok: true }
+        await this.respond(ws, id, true, result)
+        ws.close(4005, 'unpaired')
+        return
+      } else {
+        throw Object.assign(new Error(`Unknown plugin method: ${method}`), { code: 'unknown_method' })
+      }
+      await this.respond(ws, id, true, result)
+    } catch (error) {
+      await this.respond(ws, id, false, undefined, cleanError(error))
+    }
+  }
+
+  respond(ws, id, ok, result, error) {
+    safeSend(ws, { type: 'response', id, ok, ...(ok ? { result } : { error }) })
+  }
+
+  assertInstanceOwnsSession(instanceId, sessionId) {
+    const existing = this.store.getLinkByPair(instanceId, sessionId)
+    if (!existing) {
+      // A reset through the panel is also allowed before the first link was issued.
+      return
+    }
+    if (existing.instance_id !== instanceId) throw Object.assign(new Error('Session belongs to another instance'), { code: 'forbidden' })
+  }
+
+  linkPayload(link) {
+    return {
+      url: this.linkUrl(link.token), token: link.token, sessionId: link.session_id,
+      instanceId: link.instance_id, generation: link.generation, title: link.title,
+    }
+  }
+
+  async handlePluginNotify(state, method, params) {
+    if (method === 'session.view' || method === 'session.streaming' || method === 'session.history_error') {
+      const sessionId = String(params.sessionId ?? '')
+      if (!sessionId) return
+      const link = this.store.getLinkByPair(state.instanceId, sessionId)
+      if (!link || link.disabled_at !== null) return
+      const clients = this.rooms.get(link.token)
+      if (!clients || clients.size === 0) {
+        if (method === 'session.view' && params.view?.title) {
+          this.store.markLinkAccess(link.token, String(params.view.title), Date.now())
+        }
+        return
+      }
+      if (method === 'session.view') {
+        if (params.view?.title) this.store.markLinkAccess(link.token, String(params.view.title), Date.now())
+        for (const client of clients) safeSend(client, { type: 'view', view: params.view })
+      } else if (method === 'session.streaming') {
+        for (const client of clients) safeSend(client, { type: 'streaming', streaming: params.streaming ?? null })
+      } else {
+        for (const client of clients) safeSend(client, { type: 'error', code: 'history_error', message: params.message ?? 'History error' })
+      }
+    }
+  }
+
+  attachBrowser(ws, token, request) {
+    const link = this.store.getLinkByToken(token)
+    let clients = this.rooms.get(token)
+    if (!clients) {
+      clients = new Set()
+      this.rooms.set(token, clients)
+    }
+    clients.add(ws)
+    ws.isAlive = true
+    ws.on('pong', () => { ws.isAlive = true })
+    ws.on('error', () => {})
+    ws.on('close', () => {
+      clients.delete(ws)
+      if (clients.size === 0) this.rooms.delete(token)
+      this.broadcastAdmin()
+    })
+    const online = this.instanceOnline(link.instance_id)
+    safeSend(ws, {
+      type: 'welcome', protocol: this.protocolVersion, sessionId: link.session_id,
+      title: link.title, online, generation: link.generation,
+    })
+    if (!online) {
+      safeSend(ws, { type: 'presence', online: false })
+    } else {
+      this.prepareRoom(token).catch(error => safeSend(ws, { type: 'error', code: error.code ?? 'attach_failed', message: error.message }))
+    }
+    ws.on('message', (raw) => {
+      this.handleBrowserMessage(ws, token, raw).catch((error) => {
+        safeSend(ws, { type: 'error', code: error.code ?? 'error', message: error.message })
+      })
+    })
+    this.store.audit('session_page.opened', { actor: 'link', instanceId: link.instance_id, sessionId: link.session_id, detail: { ip: request.headers['x-forwarded-for']?.split(',')[0]?.trim() || request.socket.remoteAddress || '' } })
+    this.broadcastAdmin()
+  }
+
+  async prepareRoom(token) {
+    const link = this.store.getLinkByToken(token)
+    if (!link || link.disabled_at !== null) return
+    const already = this._roomPrepare.get(token)
+    if (already) return already
+    const task = (async () => {
+      const result = await this.sendRequest(link.instance_id, 'session.attach', { sessionId: link.session_id })
+      const view = result?.view
+      if (view) {
+        if (view.title) this.store.markLinkAccess(token, String(view.title), Date.now())
+        for (const client of this.rooms.get(token) ?? []) {
+          safeSend(client, { type: 'presence', online: true })
+          safeSend(client, { type: 'view', view })
+        }
+      }
+    })().finally(() => this._roomPrepare.delete(token))
+    this._roomPrepare.set(token, task)
+    return task
+  }
+
+  async handleBrowserMessage(ws, token, raw) {
+    let message
+    try { message = JSON.parse(raw.toString()) } catch { return }
+    if (message.type === 'ping') { safeSend(ws, { type: 'pong', at: Date.now() }); return }
+    const link = this.store.getLinkByToken(token)
+    if (!link || link.disabled_at !== null) { ws.close(4001, 'revoked'); return }
+    if (message.type === 'history.more') {
+      try {
+        const page = await this.sendRequest(link.instance_id, 'session.history', {
+          sessionId: link.session_id, beforeSeq: Number(message.beforeSeq) || undefined, limit: 60,
+        })
+        safeSend(ws, { type: 'history', requestId: message.requestId, ...page })
+      } catch (error) {
+        safeSend(ws, { type: 'action_result', requestId: message.requestId, ok: false, error: cleanError(error) })
+      }
+      return
+    }
+    if (message.type === 'answer') {
+      try {
+        const result = await this.sendRequest(link.instance_id, 'session.answer', {
+          sessionId: link.session_id, pendingId: String(message.pendingId ?? ''), payload: message.payload ?? {},
+        })
+        safeSend(ws, { type: 'action_result', requestId: message.requestId, ok: true, result })
+      } catch (error) {
+        safeSend(ws, { type: 'action_result', requestId: message.requestId, ok: false, error: cleanError(error) })
+      }
+      return
+    }
+    if (message.type === 'send') {
+      try {
+        const text = typeof message.text === 'string' ? message.text : ''
+        const uploadIds = Array.isArray(message.uploadIds) ? message.uploadIds.slice(0, 30) : []
+        if (text.trim() === '' && uploadIds.length === 0) throw Object.assign(new Error('Message is empty'), { code: 'empty' })
+        const receipts = uploadIds.map(id => {
+          const upload = this.uploads.get(String(id))
+          if (!upload || upload.token !== token || upload.status !== 'ready'
+            || upload.instanceId !== link.instance_id || upload.sessionId !== link.session_id) {
+            throw Object.assign(new Error('Attachment is not ready or does not belong to this session'), { code: 'invalid_attachment' })
+          }
+          return { receiptId: upload.receiptId, kind: upload.kind, name: upload.name, mediaType: upload.mediaType }
+        })
+        const result = await this.sendRequest(link.instance_id, 'session.message', {
+          sessionId: link.session_id, text,
+          attachments: receipts,
+          requestId: `relay-${randomUUID()}`,
+        })
+        safeSend(ws, { type: 'action_result', requestId: message.requestId, ok: true, result })
+        this.broadcastAdmin()
+      } catch (error) {
+        safeSend(ws, { type: 'action_result', requestId: message.requestId, ok: false, error: cleanError(error) })
+      }
+    }
+  }
+
+  closeRoom(token, code, reason) {
+    const clients = this.rooms.get(token)
+    if (!clients) return
+    this.rooms.delete(token)
+    for (const ws of clients) {
+      safeSend(ws, { type: 'revoked', reason })
+      try { ws.close(code, reason) } catch {}
+    }
+    this.broadcastAdmin()
+  }
+
+  closeInstance(instanceId, code, reason) {
+    const entry = this.instances.get(instanceId)
+    if (entry?.ws.readyState === OPEN) {
+      try { entry.ws.close(code, reason) } catch {}
+    }
+  }
+
+  async beginUpload(token, body) {
+    const link = this.store.getLinkByToken(token)
+    if (!link || link.disabled_at !== null) throw Object.assign(new Error('Link is not active'), { code: 'revoked' })
+    if (!this.instanceOnline(link.instance_id)) throw Object.assign(new Error('DSH instance is offline'), { code: 'offline' })
+    const name = String(body?.name ?? 'attachment').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 180) || 'attachment'
+    const size = Number(body?.size)
+    if (!Number.isSafeInteger(size) || size < 0 || size > 128 * 1024 * 1024) {
+      throw Object.assign(new Error('Attachment size is outside the accepted range'), { code: 'invalid_size' })
+    }
+    const requestedKind = body?.kind === 'image' ? 'image' : 'file'
+    const imageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+    const mediaType = requestedKind === 'image' && imageTypes.includes(body?.mediaType) ? body.mediaType : 'application/octet-stream'
+    const kind = requestedKind === 'image' && imageTypes.includes(mediaType) ? 'image' : 'file'
+    const id = randomUUID()
+    await this.sendRequest(link.instance_id, 'upload.begin', {
+      sessionId: link.session_id, uploadId: id, name, mediaType, size, kind,
+    })
+    const ttl = Math.max(30, Math.min(3600, Number(this.store.getSetting('upload_ttl_seconds')) || 300)) * 1000
+    const record = {
+      id, token, instanceId: link.instance_id, sessionId: link.session_id,
+      name, mediaType, kind, bytes: size, received: 0, chunks: [],
+      status: 'uploading', receiptId: null, createdAt: Date.now(),
+    }
+    record.timer = setTimeout(() => {
+      if (record.status !== 'ready') {
+        this.sendRequest(record.instanceId, 'upload.cancel', { sessionId: record.sessionId, uploadId: id }).catch(() => {})
+      }
+      this.uploads.delete(id)
+      this.broadcastAdmin()
+    }, ttl)
+    record.timer.unref?.()
+    this.uploads.set(id, record)
+    this.broadcastAdmin()
+    return { id, chunkSize: 256 * 1024, expiresAt: record.createdAt + ttl }
+  }
+
+  async uploadChunk(token, id, offset, data) {
+    const upload = this.uploads.get(id)
+    if (!upload || upload.token !== token) throw Object.assign(new Error('Upload not found'), { code: 'not_found' })
+    if (upload.status !== 'uploading') throw Object.assign(new Error('Upload is not accepting chunks'), { code: 'invalid_state' })
+    if (Number(offset) !== upload.received) throw Object.assign(new Error('Chunk offset mismatch'), { code: 'offset_mismatch' })
+    if (upload.received + data.length > upload.bytes) throw Object.assign(new Error('Upload exceeds declared size'), { code: 'too_large' })
+    if (data.length > 1024 * 1024) throw Object.assign(new Error('Chunk is too large'), { code: 'chunk_too_large' })
+    await this.sendRequest(upload.instanceId, 'upload.chunk', {
+      sessionId: upload.sessionId, uploadId: id, data: data.toString('base64'),
+    }, { timeoutMs: 60_000 })
+    upload.received += data.length
+    return { received: upload.received, bytes: upload.bytes }
+  }
+
+  async finishUpload(token, id) {
+    const upload = this.uploads.get(id)
+    if (!upload || upload.token !== token) throw Object.assign(new Error('Upload not found'), { code: 'not_found' })
+    if (upload.status !== 'uploading') throw Object.assign(new Error('Upload is not in progress'), { code: 'invalid_state' })
+    if (upload.received !== upload.bytes) throw Object.assign(new Error('Upload is incomplete'), { code: 'incomplete' })
+    const result = await this.sendRequest(upload.instanceId, 'upload.finish', {
+      sessionId: upload.sessionId, uploadId: id,
+    }, { timeoutMs: 120_000 })
+    upload.status = 'ready'
+    upload.receiptId = result.receiptId
+    upload.attachment = result.attachment
+    this.broadcastAdmin()
+    return { id, status: 'ready', name: upload.name, kind: upload.kind, mediaType: upload.mediaType, bytes: upload.bytes, attachment: result.attachment }
+  }
+
+  async cancelUpload(token, id) {
+    const upload = this.uploads.get(id)
+    if (!upload || upload.token !== token) return false
+    clearTimeout(upload.timer)
+    this.uploads.delete(id)
+    if (upload.status === 'uploading') {
+      await this.sendRequest(upload.instanceId, 'upload.cancel', { sessionId: upload.sessionId, uploadId: id }).catch(() => {})
+    }
+    this.broadcastAdmin()
+    return true
+  }
+
+  async readAttachment(token, attachmentId, kindHint) {
+    const link = this.store.getLinkByToken(token)
+    if (!link || link.disabled_at !== null) throw Object.assign(new Error('Link is not active'), { code: 'revoked' })
+    if (!this.instanceOnline(link.instance_id)) throw Object.assign(new Error('DSH instance is offline'), { code: 'offline' })
+    const result = await this.sendRequest(link.instance_id, 'attachment.read', {
+      sessionId: link.session_id, attachmentId, kind: kindHint === 'image' ? 'image' : 'file',
+    }, { timeoutMs: 120_000 })
+    return result
+  }
+
+  heartbeat() {
+    for (const ws of this.adminClients) {
+      if (ws.isAlive === false) { try { ws.terminate() } catch {}; this.adminClients.delete(ws); continue }
+      ws.isAlive = false
+      try { ws.ping() } catch {}
+    }
+    for (const clients of this.rooms.values()) {
+      for (const ws of clients) {
+        if (ws.isAlive === false) { try { ws.terminate() } catch {}; continue }
+        ws.isAlive = false
+        try { ws.ping() } catch {}
+      }
+    }
+    for (const entry of this.instances.values()) {
+      const ws = entry.ws
+      if (ws.readyState !== OPEN) continue
+      if (ws.isAlive === false) { try { ws.terminate() } catch {}; continue }
+      ws.isAlive = false
+      try { ws.ping() } catch {}
+    }
+  }
+}

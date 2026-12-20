@@ -1,0 +1,201 @@
+# 中继协议
+
+协议版本：`1`。HTTP 与 WebSocket 均在同一公开源下，生产环境只使用 HTTPS/WSS。访问日志保留完整路径（包含会话令牌）。
+
+## 身份与配对
+
+### 一次性连接密钥
+
+管理员通过 `POST /admin/api/keys` 生成 `dshk_…` 密钥。中继只保存其 SHA-256 摘要、名称、有效期、使用状态与绑定实例。
+
+### 设备配对
+
+`POST /relay/_api/enroll`（JSON）：
+
+```json
+{
+  "code": "dshk_…",
+  "label": "办公室主机",
+  "publicKey": "<Ed25519 SPKI DER, base64url>",
+  "pluginVersion": "0.3.0",
+  "dshVersion": ""
+}
+```
+
+成功返回：
+
+```json
+{
+  "ok": true,
+  "instanceId": "inst_<uuid>",
+  "label": "办公室主机",
+  "protocol": 1,
+  "baseUrl": "https://bark.ryohai.fun"
+}
+```
+
+密钥一次性使用；过期、已用、已撤销或错误返回 `401 invalid-key`。私钥只在 DSH 本机保存。
+
+### 插件认证握手
+
+连接 `wss://<host>/relay/_plugin/ws` 后：
+
+1. 中继发送 `{"type":"challenge","protocol":1,"challenge":"<random>"}`。
+2. 插件签名 UTF-8 字符串 `dsh-bark-relay:1:<challenge>`（Ed25519，原始字节而非哈希），发送：
+
+```json
+{
+  "type": "auth",
+  "instanceId": "inst_…",
+  "signature": "<base64url>",
+  "pluginVersion": "0.3.0",
+  "dshVersion": ""
+}
+```
+
+3. 中继验证实例状态为 `active` 且签名匹配登记公钥，成功后发送：
+
+```json
+{"type":"ready","instanceId":"inst_…","protocol":1,"serverTime":1700000000000}
+```
+
+失败或超时关闭 WebSocket。服务器只在内存中保留当前实例连接；插件使用相同私钥重连即恢复其已有会话链接。
+
+## 中继内部消息
+
+两个方向共用三种消息：
+
+- `request`：`{"type":"request","id":"…","method":"…","params":{…}}`
+- `response`：`{"type":"response","id":"…","ok":true,"result":{…}}` 或 `{"type":"response","id":"…","ok":false,"error":{"code":"…","message":"…"}}`
+- `notify`：`{"type":"notify","method":"…","params":{…}}`
+
+### 插件 → 中继请求
+
+| 方法 | 参数 | 结果 |
+| --- | --- | --- |
+| `link.ensure` | `sessionId`, `title` | `url`, `token`, `sessionId`, `instanceId`, `generation`, `title` |
+| `link.rotate` | `sessionId`, `title` | 同上，加 `previousRevoked: true`；旧令牌立即删除并关闭旧页面 |
+| `instance.unpairSelf` | 无 | `{ok:true}`，随后插件连接被关闭 |
+
+一个 `(instanceId, sessionId)` 只有一个链接记录；重新申请返回同一 URL，重置会生成新令牌并将 `generation` 加一。令牌为 32 字节密码学随机数（base64url）。
+
+### 中继 → 插件请求
+
+| 方法 | 参数 | 结果 |
+| --- | --- | --- |
+| `session.attach` | `sessionId` | `{view}`。首次调用建立 DSH 事件跟随流 |
+| `session.history` | `sessionId`, `beforeSeq?`, `limit?` | `{messages, hasMore, oldestSeq}` |
+| `session.answer` | `sessionId`, `pendingId`, `payload` | 审批 payload：`{outcome:'allowed-once'\|'rejected'}`；提问 payload：`{answers:[{id,selected,custom?}]}`。过期请求返回 `stale` |
+| `session.message` | `sessionId`, `requestId`, `text`, `attachments` | `{accepted:true}`。有未处理提问/审批时返回 `pending` |
+| `upload.begin` | `sessionId`, `uploadId`, `name`, `size`, `kind`, `mediaType` | `{ok:true}` |
+| `upload.chunk` | `sessionId`, `uploadId`, `data`（base64） | `{received}` |
+| `upload.finish` | `sessionId`, `uploadId` | `{receiptId, attachment, kind, name, mediaType}` |
+| `upload.cancel` | `sessionId`, `uploadId` | `{ok:true}` |
+| `attachment.read` | `sessionId`, `attachmentId`, `kind` | `{kind,mediaType,name,dataBase64}` |
+
+`session.message` 把附件 receipt 交给 DSH `sessionController.prompt`，模式为 `queue`，`requestId` 用于 DSH 自身的幂等去重。
+
+### 插件 → 中继通知
+
+| 方法 | 参数 |
+| --- | --- |
+| `session.view` | `sessionId`, `view`：完整最新投影 |
+| `session.streaming` | `sessionId`, `streaming: {attemptId,text} \| null` |
+| `session.history_error` | `sessionId`, `message` |
+
+中继按 `sessionId` 与实例连接找到活动链接，把视图广播给该链接的全部页面。无浏览器时不推送。中继不持久化视图。
+
+### 视图格式
+
+```text
+view = {
+  sessionId, title, revision, running, streamingText,
+  messages: [
+    { id, seq, time, role: "user"|"assistant", blocks: [
+      { type: "text", text },
+      { type: "image", attachment: { attachmentId, mediaType, name?, bytes?, width?, height? } },
+      { type: "file", attachment: { attachmentId, name, bytes? } }
+    ] },
+    { id, seq, time, role: "tool", callId?, name, arguments, result?, isError?, pending? },
+    { id, seq, time, role: "system", kind: "error"|"notice", blocks: [...] }
+  ],
+  pending: [
+    { id, kind: "approval", toolName, reason, callId?, createdAt },
+    { id, kind: "question", callId?, createdAt, questions: [{ id, question, detail?, header?, options?, multiSelect?, intent? }] }
+  ],
+  hasMore, oldestSeq
+}
+```
+
+视图中不包含系统提示、隐藏推理或工具参数之外的服务端内部信息。过长的工具输出在归一化时截断；历史可通过 `session.history` 分页。
+
+## 会话网页
+
+页面地址：`GET /relay/<token>`。令牌不存在、已停用或所属实例撤销时返回失效页面/`410 Gone`。
+
+### 浏览器 WebSocket
+
+连接：`wss://<host>/relay/<token>/ws`。支持多条连接，同一链接的所有页面接收到相同广播。浏览器无需 Cookie 或登录。
+
+服务器消息：
+
+- `welcome {protocol, sessionId, title, online, generation}`
+- `presence {online}`
+- `view {view}`
+- `streaming {streaming: {attemptId,text} | null}`
+- `history {requestId, messages, hasMore, oldestSeq}`
+- `action_result {requestId, ok, result?, error?}`
+- `error {code, message}`
+- `revoked {reason}`，随后连接以 4001 关闭
+- `pong {at}`
+
+浏览器消息：
+
+- `{type:"ping"}`
+- `{type:"answer", requestId, pendingId, payload}`
+- `{type:"send", requestId, text, uploadIds}`
+- `{type:"history.more", requestId, beforeSeq}`
+
+每个操作使用客户端生成的 `requestId` 关联结果。重复回答会被插件识别为过期请求。多个页面可同时打开，第一个有效提交生效；其他页面由 `session.view` 刷新。
+
+### 上传
+
+先调用：
+
+`POST /relay/<token>/uploads/init`，JSON：`{name,size,kind:"image"|"file",mediaType}`，返回 `{id,chunkSize,expiresAt}`。
+
+随后按顺序发送原始字节块（`application/octet-stream`）：
+
+`POST /relay/<token>/uploads/<id>?offset=<offset>`，返回 `{received,bytes}`。
+
+完成：
+
+`POST /relay/<token>/uploads/<id>/finish`，返回 `{id,status:"ready",name,kind,mediaType,bytes,attachment}`。
+
+取消：`POST /relay/<token>/uploads/<id>/cancel` 或 `DELETE /relay/<token>/uploads/<id>`。
+
+上传数据通过已认证的插件连接转发，临时记录只存在于内存并有超时清理。调用 `send` 时在 `uploadIds` 中传入已完成的上传 ID；中继将对应 DSH receipt 交给插件。未完成、已过期、属于别的链接的上传会被拒绝。
+
+### 附件下载
+
+`GET /relay/<token>/attachments/<URL 编码的 attachmentId>?kind=image|file`
+
+从当前会话视图中核实附件引用后，经插件读取 DSH 附件存储。图片以原始图片 MIME 内联返回；文件以 `application/octet-stream` 与 `Content-Disposition: attachment` 返回。两者均带 `nosniff` 和严格的 CSP；不缓存。
+
+## 管理 API
+
+所有管理 API 位于 `/admin/api/`。除 `bootstrap-state`、`setup` 与 `login` 外，需要 Cookie `dsh_relay_admin`；除只读 GET 外，还必须带 `x-csrf-token` 并校验 `Origin`。
+
+- 首次初始化：`GET /admin/api/bootstrap-state` → `POST /admin/api/setup {code,password}`
+- 登录：`POST /admin/api/login {password,totp?}`（启用 TOTP 后 `totp` 为 6 位码或恢复码）
+- 当前状态：`GET /admin/api/me`、`GET /admin/api/overview`
+- 实例：`GET /admin/api/instances`、`POST /admin/api/instances/rename`、`POST /admin/api/instances/status`
+- 连接密钥：`GET|POST /admin/api/keys`、`POST /admin/api/keys/revoke`
+- 会话链接：`GET /admin/api/links`、`POST /admin/api/links/reset`、`POST /admin/api/links/disable`
+- 审计：`GET /admin/api/audit?search=&type=&limit=`
+- 管理员会话：`GET /admin/api/sessions`、`POST /admin/api/sessions/revoke {id|others:true}`
+- 设置：`GET|POST /admin/api/settings`
+- 管理员密码：`POST /admin/api/password`
+- 二次验证：`POST /admin/api/totp/setup`、`POST /admin/api/totp/enable`、`POST /admin/api/totp/disable`
+
+`GET /admin/api/live`（WebSocket）推送最新 `overview`；`GET /healthz` 只返回服务存活信息。

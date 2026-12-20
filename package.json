@@ -1,0 +1,21 @@
+{
+  "name": "dsh-bark-reminder-relay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Interactive session relay and admin console for dsh-bark-reminder",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js",
+    "cli": "node src/cli.js"
+  },
+  "dependencies": {
+    "@node-rs/argon2": "^2.2.2",
+    "qrcode": "^1.5.4",
+    "ws": "^8.23.4"
+  }
+}

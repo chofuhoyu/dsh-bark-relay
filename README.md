@@ -1,0 +1,91 @@
+# dsh-bark-reminder-relay
+
+`dsh-bark-reminder-relay` 是 [dsh-bark-reminder](https://github.com/chofuhoyu/dsh-bark-reminder) 的交互式中继后端。它让 Bark 通知携带一条属于 DSH 会话的固定链接：打开链接即可查看实时会话、处理审批与提问（包括 DSH 原生跳过），并继续向 AI 发送文字、图片和文件。
+
+- 一个 DSH 会话对应一条固定链接：`https://bark.ryohai.fun/relay/<会话令牌>`
+- 每个 DSH profile 是一个独立实例，自带 Ed25519 身份；中继只保存公钥
+- 管理后台位于 `https://bark.ryohai.fun/`，可查看在线情况、管理实例、生成一次性连接密钥、管理会话链接与审计
+- 聊天记录与附件不保存在中继数据库；中继持久化的只有实例、链接、管理凭据与审计元数据
+- 完整的讨论定稿见 [doc/roadmap.md](doc/roadmap.md)，协议说明见 [doc/protocol.md](doc/protocol.md)
+
+## 本地运行
+
+需要 Node.js 24 或更高版本（使用内置 `node:sqlite`）。
+
+```sh
+npm install
+npm run cli -- bootstrap   # 在 data/ 中创建首个一次性初始化码
+npm start                  # http://localhost:8787
+```
+
+首次打开 `/` 输入初始化码并设置管理员密码（至少 12 个字符）。打开管理后台 →「连接密钥」，填写实例名生成一次性 `dshk_…` 密钥，再在 DSH 的「设置 → Bark 提醒 → 中继连接」中输入中继地址、实例名与该密钥。
+
+环境变量：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `PORT` | `8787` | HTTP/WSS 监听端口 |
+| `HOST` | `0.0.0.0` | 监听地址 |
+| `DATA_DIR` | `./data`（容器内 `/data`） | SQLite、主密钥和初始化码目录 |
+
+管理命令：
+
+```sh
+npm run cli -- status        # 汇总管理员、实例、链接与数据库状态
+npm run cli -- bootstrap     # 尚未初始化时打印一次性初始化码
+npm run cli -- reset-admin   # 重置管理员与所有管理会话，打印新的初始化码
+```
+
+`reset-admin` 不改变已登记的 DSH 实例和会话链接。持久卷丢失会导致实例、链接与管理员全部需要重新建立。
+
+## 测试
+
+```sh
+npm test
+```
+
+测试覆盖：首次初始化、密码与 TOTP、CSRF、实例配对与 Ed25519 挑战认证、稳定会话链接、浏览器 WebSocket、审批/提问回答转发、附件上传与下载、管理员重置/停用链接、实例撤销、管理员会话与审计。
+
+## 容器与部署
+
+```sh
+docker build -t ccr.ccs.tencentyun.com/ryohai/dsh-bark-reminder-relay:<tag> .
+docker push ccr.ccs.tencentyun.com/ryohai/dsh-bark-reminder-relay:<tag>
+```
+
+容器内以 `node` 用户运行，数据位于 `/data`。应把它挂载到持久卷。
+
+生产部署在 `tencent` 的 `/home/ubuntu/server`（对应本机仓库 [chofuhoyu/server](https://github.com/chofuhoyu/server)）：
+
+- Compose stack：`stacks/bark-relay/compose.yaml`
+- Traefik 按 `Host(bark.ryohai.fun)` 转发 `/`、`/admin/`、`/relay/` 与 `/healthz`
+- TLS 使用现有 `le` 解析器，HTTP 自动跳转 HTTPS
+- 不发布宿主机端口，只接入 `server_default` 网络
+- 保留 Traefik 访问日志与完整请求路径
+- 中继容器与命名卷 `server_bark_relay_data` 承载状态
+
+首次部署后在服务器执行：
+
+```sh
+cd /home/ubuntu/server
+docker compose exec bark-relay npm run cli -- bootstrap
+```
+
+将初始化码在 `https://bark.ryohai.fun/` 输入。初始化链接只显示一次；完成前不要暴露服务器 SSH 或容器执行权限。
+
+### 备份
+
+需要备份的是命名卷中的 `relay.sqlite`（以及 `master.key`、`master.key` 用于加密二次验证密钥）。推荐定期在容器停止或 SQLite 在线备份后复制 `/data/relay.sqlite*` 和 `/data/master.key`。聊天正文与附件不在中继中，由 DSH 自己的存储负责。
+
+## 管理后台与安全
+
+- 管理员密码使用 Argon2id；Cookie 为 `HttpOnly; Secure; SameSite=Strict; Path=/admin`
+- 支持 TOTP 二次验证与一次性恢复码，管理 API 带 CSRF 校验，登录限流
+- 会话链接是 bearer 能力，拿到链接即可操作对应会话；请把链接和访问日志当作敏感资料
+- 可在 DSH 会话面板或管理后台重置链接；旧令牌立即失效并断开现有页面
+- 连接密钥只能成功使用一次；私钥由 DSH 插件本机生成，中继只收到公钥
+- 中继不记录聊天正文、上传文件内容、管理员密码、Cookie 或私钥
+
+## License
+
+MIT
