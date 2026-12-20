@@ -52,6 +52,10 @@ const state = {
   composerText: '',
   sending: false,
   composerError: '',
+  optimistic: [],
+  echoMatchedMessageIds: new Set(),
+  suppressEnterIds: new Set(),
+  imagePreviewByAttachmentId: new Map(),
   attachments: [],
   attachmentSeq: 0,
   queue: [],
@@ -402,7 +406,15 @@ function getCombinedMessages() {
   return sorted.length > MAX_DISPLAY_MESSAGES ? sorted.slice(sorted.length - MAX_DISPLAY_MESSAGES) : sorted;
 }
 
+function getThreadMessages() {
+  const sorted = [...state.messagesMap.values(), ...state.optimistic].sort(compareMessages);
+  return sorted.length > MAX_DISPLAY_MESSAGES ? sorted.slice(sorted.length - MAX_DISPLAY_MESSAGES) : sorted;
+}
+
 function attachmentSrc(attachment, kind) {
+  if (isObj(attachment) && typeof attachment.previewUrl === 'string' && attachment.previewUrl !== '') {
+    return attachment.previewUrl;
+  }
   const id = isObj(attachment) ? attachment.attachmentId ?? attachment.id : undefined;
   if (id === undefined || id === null || String(id) === '') return '';
   return `${API_BASE}/attachments/${encodeURIComponent(String(id))}?kind=${kind === 'image' ? 'image' : 'file'}`;
@@ -428,14 +440,16 @@ function compactPreview(text) {
 
 function renderImageBlock(block) {
   const att = isObj(block.attachment) ? block.attachment : block;
-  const src = attachmentSrc(att, 'image');
+  const remoteSrc = attachmentSrc(att, 'image');
+  const previewSrc = att.attachmentId ? state.imagePreviewByAttachmentId.get(String(att.attachmentId)) : '';
+  const src = previewSrc || remoteSrc;
   if (!src) return '';
   const name = String(att.name || '图片');
   const dims = Number.isFinite(Number(att.width)) && Number.isFinite(Number(att.height)) && Number(att.width) > 0 && Number(att.height) > 0
     ? `${Number(att.width)}×${Number(att.height)}` : '';
   return `<figure class="msg-image">
-    <button type="button" class="image-button" data-action="open-lightbox" data-src="${esc(src)}" data-alt="${esc(name)}" aria-label="查看大图：${esc(name)}">
-      <img loading="lazy" src="${esc(src)}" alt="${esc(name)}" decoding="async">
+    <button type="button" class="image-button" data-action="open-lightbox" data-src="${esc(remoteSrc)}" data-alt="${esc(name)}" aria-label="查看大图：${esc(name)}">
+      <img loading="lazy" src="${esc(src)}"${previewSrc ? ` data-remote-src="${esc(remoteSrc)}"` : ''} alt="${esc(name)}" decoding="async">
     </button>
     ${dims ? `<figcaption>${esc(name)} · ${esc(dims)}</figcaption>` : ''}
   </figure>`;
@@ -444,9 +458,16 @@ function renderImageBlock(block) {
 function renderFileBlock(block) {
   const att = isObj(block.attachment) ? block.attachment : block;
   const src = attachmentSrc(att, 'file');
-  if (!src) return '';
   const name = String(att.name || '附件');
   const size = Number.isFinite(Number(att.bytes)) ? fmtBytes(Number(att.bytes)) : '文件';
+  if (!src) {
+    if (!att.local) return '';
+    return `<div class="file-attachment is-local" aria-disabled="true">
+      <span class="file-icon">${icon('file', 16)}</span>
+      <span class="file-info"><span class="file-name">${esc(name)}</span><span class="file-size">${esc(size)} · 等待发送</span></span>
+      <span class="file-download">${icon('clock', 15)}</span>
+    </div>`;
+  }
   return `<a class="file-attachment" href="${esc(src)}" download="${esc(name)}" target="_blank" rel="noopener noreferrer" title="下载 ${esc(name)}">
     <span class="file-icon">${icon('file', 16)}</span>
     <span class="file-info"><span class="file-name">${esc(name)}</span><span class="file-size">${esc(size)} · 点击下载</span></span>
@@ -587,6 +608,18 @@ function renderContextMessage(message, info) {
   </div>`;
 }
 
+function localQueueItemFor(message) {
+  const fingerprint = echoFingerprint(message.blocks);
+  return state.queue.find((item) => echoFingerprint(item.blocks) === fingerprint) || null;
+}
+
+function localDeliveryState(message) {
+  if (message.delivery !== 'accepted') return 'sending';
+  const queued = localQueueItemFor(message);
+  if (!queued) return 'accepted';
+  return queued.placement === 'steering' ? 'steering' : 'queued';
+}
+
 function renderMessageHtml(message) {
   if (message.role === 'tool') return renderToolMessage(message);
   if (message.role === 'context') return renderContextMessage(message, isObj(message.context) ? message.context : null);
@@ -607,10 +640,26 @@ function renderMessageHtml(message) {
   const time = Number.isFinite(message.time)
     ? `<time class="msg-time" datetime="${esc(new Date(message.time).toISOString())}" title="${esc(fmtFull(message.time))}">${esc(fmtClock(message.time))}</time>`
     : '';
-  return `<div class="msg-row ${isUser ? 'is-user' : 'is-assistant'}">
+  let delivery = '';
+  if (message.local === true) {
+    const stateName = localDeliveryState(message);
+    if (stateName === 'queued') {
+      const queued = localQueueItemFor(message);
+      const busy = Boolean(queued && state.queueBusyId === queued.id);
+      const disabled = busy || Boolean(state.queueBusyId) || !state.running;
+      delivery = `<span class="msg-delivery is-queued" role="status"><span>已排队</span><button type="button" class="msg-queue-steer" data-action="queue-steer" data-item-id="${esc(queued?.id ?? '')}" ${disabled ? 'disabled' : ''}>${busy ? '<span class="spinner spinner-xs" aria-hidden="true"></span><span>插队中…</span>' : `${icon('bolt', 11)}<span>强制插队</span>`}</button></span>`;
+    } else if (stateName === 'steering') {
+      delivery = `<span class="msg-delivery is-steering" role="status">${icon('bolt', 11)}<span>已插队 · 等待下一步</span></span>`;
+    } else if (stateName === 'accepted') {
+      delivery = `<span class="msg-delivery is-accepted" role="status">${icon('check', 11)}<span>已发送</span></span>`;
+    } else {
+      delivery = `<span class="msg-delivery is-sending" role="status"><span class="spinner spinner-xs" aria-hidden="true"></span><span>发送中</span></span>`;
+    }
+  }
+  return `<div class="msg-row ${isUser ? 'is-user' : 'is-assistant'}${message.local === true ? ' is-local' : ''}">
     ${avatar}
     <div class="msg-main">
-      <div class="msg-meta"><span class="msg-author">${isUser ? '你' : 'DSH'}</span>${time}</div>
+      <div class="msg-meta"><span class="msg-author">${isUser ? '你' : 'DSH'}</span>${time}${delivery}</div>
       <div class="bubble ${isUser ? 'bubble-user' : 'bubble-assistant'}">${blocks || '<span class="muted">（空消息）</span>'}</div>
     </div>
   </div>`;
@@ -662,7 +711,7 @@ function renderEmptyAndSkeleton() {
   if (!skeleton || !empty || !list) return;
   const loaded = state.viewLoaded;
   const offlineNoView = !loaded && state.online === false;
-  const messages = getCombinedMessages();
+  const messages = getThreadMessages();
   skeleton.hidden = loaded || offlineNoView;
   const showEmpty = loaded ? (messages.length === 0 && !state.streaming) : offlineNoView;
   empty.hidden = !showEmpty;
@@ -713,7 +762,7 @@ function reconcileChildren(list, wanted) {
 function renderMessagesDom() {
   const list = $('#messageList');
   if (!list) return;
-  const messages = getCombinedMessages();
+  const messages = getThreadMessages();
   if (!messages.length) {
     if (list.firstElementChild) list.replaceChildren();
     renderEmptyAndSkeleton();
@@ -747,20 +796,47 @@ function renderMessagesDom() {
       }
     }
     const id = String(message.id);
-    const signature = JSON.stringify(message);
+    const signature = JSON.stringify(message)
+      + (message.local === true ? `|${localDeliveryState(message)}|${state.queueBusyId}` : '');
     let node = existingMessages.get(id);
     if (!node || renderedMessageSignatures.get(node) !== signature) {
       const fresh = createElementFromHtml(renderMessageHtml(message));
       if (!fresh) continue;
       fresh.dataset.messageId = id;
       renderedMessageSignatures.set(fresh, signature);
-      if (node) fresh.classList.add('no-enter');
+      if (node || state.suppressEnterIds.has(id)) fresh.classList.add('no-enter');
       node = fresh;
     }
     wanted.push(node);
   }
   reconcileChildren(list, wanted);
   renderEmptyAndSkeleton();
+  hydrateDeferredImages();
+}
+
+/**
+ * After an echo is replaced by the authoritative view, keep the local blob
+ * preview on screen until the server image has decoded, then swap sources in
+ * place. This removes the one-by-one image flash after sending.
+ */
+function hydrateDeferredImages() {
+  for (const img of $all('img[data-remote-src]')) {
+    const stateKey = img.dataset.remoteState;
+    if (stateKey === 'pending' || stateKey === 'failed') continue;
+    const remote = img.dataset.remoteSrc;
+    if (!remote) continue;
+    img.dataset.remoteState = 'pending';
+    const probe = new Image();
+    probe.decoding = 'async';
+    probe.onload = () => {
+      if (!img.isConnected) return;
+      img.src = remote;
+      delete img.dataset.remoteSrc;
+      delete img.dataset.remoteState;
+    };
+    probe.onerror = () => { img.dataset.remoteState = 'failed'; };
+    probe.src = remote;
+  }
 }
 
 function renderStreaming() {
@@ -775,7 +851,7 @@ function renderStreaming() {
     return;
   }
   const text = typeof state.streaming.text === 'string' ? state.streaming.text : '';
-  const messages = getCombinedMessages();
+  const messages = getThreadMessages();
   const last = messages[messages.length - 1];
   const today = Date.now();
   const showDay = !last || !Number.isFinite(last.time) || dayKey(last.time) !== dayKey(today);
@@ -1206,10 +1282,30 @@ function queuePreviewText(item) {
   return text.length > 500 ? `${text.slice(0, 500)}…` : text;
 }
 
+function visibleQueueItems() {
+  const remaining = new Map();
+  for (const echo of state.optimistic) {
+    const key = echoFingerprint(echo.blocks);
+    remaining.set(key, (remaining.get(key) || 0) + 1);
+  }
+  const visible = [];
+  for (const item of state.queue) {
+    const key = echoFingerprint(item.blocks);
+    const count = remaining.get(key) || 0;
+    if (count > 0) {
+      remaining.set(key, count - 1);
+      continue;
+    }
+    visible.push(item);
+  }
+  return visible;
+}
+
 function renderQueueDock() {
   const dock = $('#queueDock');
   if (!dock) return;
-  if (state.locked || !state.queue.length) {
+  const queued = state.locked ? [] : visibleQueueItems();
+  if (!queued.length) {
     if (!dock.hidden || dock.firstElementChild) {
       dock.hidden = true;
       dock.replaceChildren();
@@ -1217,7 +1313,7 @@ function renderQueueDock() {
     }
     return;
   }
-  const rows = state.queue.map((item) => {
+  const rows = queued.map((item) => {
     const images = item.blocks.filter((block) => block.type === 'image').length;
     const files = item.blocks.filter((block) => block.type === 'file').length;
     const text = queuePreviewText(item);
@@ -1248,7 +1344,7 @@ function renderQueueDock() {
     </li>`;
   }).join('');
   const html = `<div class="queue-card">
-    <div class="queue-head"><span class="queue-head-icon" aria-hidden="true">${icon('queue', 12)}</span><span>待发送队列</span><span class="queue-count">${state.queue.length}</span></div>
+    <div class="queue-head"><span class="queue-head-icon" aria-hidden="true">${icon('queue', 12)}</span><span>待发送队列</span><span class="queue-count">${queued.length}</span></div>
     <ul class="queue-list">${rows}</ul>
   </div>`;
   dock.hidden = false;
@@ -1680,14 +1776,14 @@ function failPendingRequest(requestId, message) {
       ui.error = message;
     }
   } else if (request.kind === 'send') {
-    state.sending = false;
-    if (!state.locked) state.composerError = message;
+    failOptimisticSend(requestId, message);
   } else if (request.kind === 'history') {
     state.historyLoading = false;
     state.historyError = message;
   } else if (request.kind === 'queue-steer') {
     state.queueBusyId = '';
   }
+  renderMessagesDom();
   renderPendingDock();
   renderQueueDock();
   renderHistoryBar();
@@ -1803,6 +1899,8 @@ function failPendingRequests(message) {
     } else if (req.kind === 'send') {
       state.sending = false;
       if (!state.locked) state.composerError = message;
+      const echo = findOptimisticEcho(req.requestId);
+      if (echo) discardOptimisticEcho(echo);
     } else if (req.kind === 'history') {
       state.historyLoading = false;
       state.historyError = message;
@@ -1810,6 +1908,8 @@ function failPendingRequests(message) {
       state.queueBusyId = '';
     }
   }
+  state.optimistic = [];
+  renderMessagesDom();
   renderPendingDock();
   renderQueueDock();
   renderHistoryBar();
@@ -1914,6 +2014,10 @@ function handleView(view) {
     }
   }
   for (const message of incoming) state.messagesMap.set(message.id, message);
+  const matchedEchoIds = reconcileOptimisticEchoes();
+  if (hasNewVisible && matchedEchoIds.size > 0) {
+    hasNewVisible = incoming.some((message) => !beforeIds.has(message.id) && message.role !== 'context' && !matchedEchoIds.has(message.id));
+  }
 
   if (typeof view.title === 'string' && view.title.trim() !== '') state.title = view.title;
   if (typeof view.sessionId === 'string' && view.sessionId) state.sessionId = view.sessionId;
@@ -2035,19 +2139,139 @@ function handleHistory(message) {
   });
 }
 
-function clearComposerAfterSend() {
-  state.composerText = '';
-  const textarea = $('#messageInput');
-  if (textarea) { textarea.value = ''; textarea.style.height = ''; }
-  clearAttachments();
+function echoFingerprint(blocks) {
+  const parts = [];
+  for (const block of asArray(blocks)) {
+    if (!isObj(block)) continue;
+    if (block.type === 'text') parts.push(['text', String(block.text ?? '')]);
+    else if (block.type === 'image' || block.type === 'file') parts.push([block.type]);
+  }
+  return JSON.stringify(parts);
+}
+
+function highestAuthoritativeSeq() {
+  let highest = 0;
+  for (const message of state.messagesMap.values()) {
+    if (Number.isFinite(message.seq) && message.seq > highest) highest = message.seq;
+  }
+  return highest;
+}
+
+function nextOptimisticSeq() {
+  let highest = highestAuthoritativeSeq();
+  for (const echo of state.optimistic) {
+    if (Number.isFinite(echo.seq) && echo.seq > highest) highest = echo.seq;
+  }
+  return highest + 0.5;
+}
+
+function createOptimisticEcho(requestId, text, attachments) {
+  const blocks = [];
+  if (text.trim() !== '') blocks.push({ type: 'text', text });
+  for (const att of attachments) {
+    if (att.kind === 'image' && att.previewUrl) {
+      blocks.push({
+        type: 'image',
+        attachment: {
+          attachmentId: '', name: att.name, mediaType: (att.file && att.file.type) || 'image/*',
+          bytes: att.size, previewUrl: att.previewUrl, local: true,
+        },
+      });
+    } else {
+      blocks.push({ type: 'file', attachment: { attachmentId: '', name: att.name, bytes: att.size, local: true } });
+    }
+  }
+  return {
+    id: `local-${requestId}`, requestId, role: 'user', local: true, delivery: 'sending',
+    time: Date.now(), seq: nextOptimisticSeq(), baselineSeq: highestAuthoritativeSeq(),
+    blocks, text, attachments: attachments.slice(),
+  };
+}
+
+function findOptimisticEcho(requestId) {
+  return state.optimistic.find((echo) => echo.requestId === requestId) || null;
+}
+
+function discardOptimisticEcho(echo) {
+  state.optimistic = state.optimistic.filter((entry) => entry !== echo);
+}
+
+function transferEchoPreviews(echo, message) {
+  const echoImages = echo.blocks.filter((block) => block.type === 'image' && block.attachment?.previewUrl);
+  if (!echoImages.length) return;
+  const realImages = asArray(message.blocks).filter((block) => block.type === 'image' && block.attachment?.attachmentId);
+  const used = new Set();
+  for (const image of echoImages) {
+    let target = realImages.find((block) => !used.has(block) && String(block.attachment.name ?? '') === String(image.attachment.name ?? ''));
+    if (!target) target = realImages.find((block) => !used.has(block));
+    if (!target) continue;
+    used.add(target);
+    state.imagePreviewByAttachmentId.set(String(target.attachment.attachmentId), image.attachment.previewUrl);
+  }
+}
+
+function restoreDraftFromEcho(echo) {
   state.sending = false;
+  state.composerText = echo.text;
+  const textarea = $('#messageInput');
+  if (textarea) textarea.value = echo.text;
+  state.attachments = echo.attachments.slice();
   state.sendMode = 'queue';
-  state.composerError = '';
-  state.forceScrollOnNextView = true;
   renderAttachments();
   syncComposerControls();
   syncComposerNotice();
   window.requestAnimationFrame(() => { autosizeComposer(); });
+}
+
+function failOptimisticSend(requestId, message) {
+  const echo = findOptimisticEcho(requestId);
+  state.sending = false;
+  state.composerError = message;
+  if (echo) {
+    discardOptimisticEcho(echo);
+    restoreDraftFromEcho(echo);
+  } else {
+    syncComposerControls();
+    syncComposerNotice();
+  }
+}
+
+/**
+ * Retire a local echo once the authoritative view contains its user message.
+ * The matched row skips its entrance animation so the preview swaps to the
+ * authoritative copy without a second pop; local image URLs stay on screen
+ * until the server image has decoded.
+ */
+function reconcileOptimisticEchoes() {
+  const matchedIds = new Set();
+  if (!state.optimistic.length) return matchedIds;
+  const messages = [...state.messagesMap.values()].sort(compareMessages);
+  let accepted = false;
+  for (const echo of [...state.optimistic]) {
+    const fingerprint = echoFingerprint(echo.blocks);
+    const match = messages.find((message) => message.role === 'user'
+      && !state.echoMatchedMessageIds.has(message.id)
+      && message.seq > echo.baselineSeq
+      && echoFingerprint(message.blocks) === fingerprint);
+    if (!match) continue;
+    state.echoMatchedMessageIds.add(match.id);
+    state.suppressEnterIds.add(match.id);
+    matchedIds.add(match.id);
+    transferEchoPreviews(echo, match);
+    discardOptimisticEcho(echo);
+    if (state.pendingRequests.delete(echo.requestId) && state.sending) accepted = true;
+  }
+  if (accepted) {
+    state.sending = false;
+    state.sendMode = 'queue';
+    state.composerError = '';
+    state.forceScrollOnNextView = true;
+  }
+  if (state.pendingRequests.size === 0 && requestWatchdogTimer) {
+    window.clearInterval(requestWatchdogTimer);
+    requestWatchdogTimer = null;
+  }
+  return matchedIds;
 }
 
 function handleActionResult(message) {
@@ -2082,18 +2306,20 @@ function handleActionResult(message) {
   }
   if (request.kind === 'send') {
     if (ok) {
-      clearComposerAfterSend();
-    } else {
-      const reason = localizeError(message.error, '请稍后重试。');
+      const echo = findOptimisticEcho(request.requestId);
+      if (echo) echo.delivery = 'accepted';
       state.sending = false;
-      state.composerError = `消息发送失败：${reason}`;
-      for (const att of state.attachments) {
-        if (att.status === 'ready') { att.status = 'pending'; att.progress = 0; att.uploadId = null; }
-      }
-      showToast('消息发送失败，草稿与附件已保留。', 'error');
-      renderAttachments();
+      state.sendMode = 'queue';
+      state.composerError = '';
+      state.forceScrollOnNextView = true;
+      renderMessagesDom();
       syncComposerControls();
       syncComposerNotice();
+      window.requestAnimationFrame(() => { autosizeComposer(); });
+    } else {
+      const reason = localizeError(message.error, '请稍后重试。');
+      failOptimisticSend(request.requestId, `消息发送失败：${reason}`);
+      showToast('消息发送失败，草稿与附件已保留。', 'error');
     }
     return;
   }
@@ -2102,6 +2328,7 @@ function handleActionResult(message) {
       state.queueBusyId = '';
       const reason = localizeError(message.error, '请稍后重试。');
       showToast(`强制插队失败：${reason}`, 'error');
+      renderMessagesDom();
       renderQueueDock();
     }
     return;
@@ -2144,7 +2371,8 @@ function lockSession(kind, reason = '') {
     ws.onopen = null; ws.onmessage = null; ws.onerror = null; ws.onclose = null;
     try { ws.close(); } catch { /* no-op */ }
   }
-  for (const att of state.attachments) {
+  const liveAttachments = [...state.attachments, ...state.optimistic.flatMap((echo) => echo.attachments)];
+  for (const att of liveAttachments) {
     if (att.status === 'uploading') {
       att.cancelled = true;
       const controller = att.controller;
@@ -2504,7 +2732,7 @@ async function fetchJson(url, options = {}) {
 }
 
 async function uploadAttachment(att) {
-  if (!state.attachments.includes(att) || att.cancelled) return false;
+  if (att.cancelled) return false;
   att.status = 'uploading';
   att.progress = 0;
   att.error = '';
@@ -2605,19 +2833,29 @@ async function sendCurrentMessage() {
   if (state.composerText.trim() === '' && state.attachments.length === 0) return;
   state.composerError = '';
   state.sending = true;
+  const text = state.composerText;
+  const attachments = state.attachments.slice();
+  const requestId = makeRequestId('send');
+  const echo = createOptimisticEcho(requestId, text, attachments);
+  const scroller = $('#threadScroll');
+  const stickToBottom = !scroller || (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 200);
+
+  // Clear the composer immediately and let the local echo carry the
+  // confirmation; the server view will replace it once it is authoritative.
+  state.composerText = '';
+  const textarea = $('#messageInput');
+  if (textarea) { textarea.value = ''; textarea.style.height = ''; }
+  state.attachments = [];
+  state.optimistic.push(echo);
+  renderAttachments();
+  renderMessagesDom();
+  renderStreaming();
   syncComposerControls();
   syncComposerNotice();
-  renderAttachments();
+  if (stickToBottom) scrollToBottom(false);
+  else { state.unseen = true; updateScrollButton(); }
 
-  for (const att of state.attachments.slice()) {
-    if (!state.attachments.includes(att)) {
-      state.sending = false;
-      if (!state.composerError) state.composerError = '附件已变更，消息尚未发送。';
-      renderAttachments();
-      syncComposerControls();
-      syncComposerNotice();
-      return;
-    }
+  for (const att of attachments) {
     if (att.status === 'ready' && att.uploadId) continue;
     if (att.status !== 'uploading') {
       att.cancelled = false;
@@ -2625,47 +2863,36 @@ async function sendCurrentMessage() {
     }
     const ok = await startAttachmentUpload(att);
     if (!ok) {
-      state.sending = false;
-      if (!att.cancelled && !state.locked) {
-        state.composerError = `附件「${att.name}」上传失败${att.error ? `：${att.error}` : ''}。请移除该附件或重试。`;
+      if (state.locked) return;
+      if (!att.cancelled) {
+        failOptimisticSend(requestId, `附件「${att.name}」上传失败${att.error ? `：${att.error}` : ''}。请移除该附件或重试。`);
         showToast('附件上传失败，消息尚未发送。', 'error');
       }
-      renderAttachments();
-      syncComposerControls();
-      syncComposerNotice();
       return;
     }
     if (state.locked) return;
   }
 
   if (!canInteract()) {
-    state.sending = false;
-    state.composerError = '连接中断，消息尚未发送。草稿与附件已保留。';
-    syncComposerControls();
-    syncComposerNotice();
+    failOptimisticSend(requestId, '连接中断，消息尚未发送。草稿与附件已保留。');
     return;
   }
-  const uploadIds = state.attachments.map((att) => att.uploadId).filter((id) => typeof id === 'string' && id);
-  if (uploadIds.length !== state.attachments.length) {
-    state.sending = false;
-    state.composerError = '部分附件尚未准备完成，消息未发送。';
-    syncComposerControls();
-    syncComposerNotice();
+  const uploadIds = attachments.map((att) => att.uploadId).filter((id) => typeof id === 'string' && id);
+  if (uploadIds.length !== attachments.length) {
+    failOptimisticSend(requestId, '部分附件尚未准备完成，消息未发送。');
     return;
   }
-  const requestId = makeRequestId('send');
+  if (!findOptimisticEcho(requestId)) return;
   const mode = state.running && state.sendMode === 'steer' ? 'steer' : 'queue';
-  const message = { type: 'send', requestId, text: state.composerText, uploadIds, mode };
+  const message = { type: 'send', requestId, text, uploadIds, mode };
   registerPendingRequest(requestId, { kind: 'send', requestId, mode }, message);
   const sent = wsSend(message);
   if (!sent) {
     state.pendingRequests.delete(requestId);
-    state.sending = false;
-    state.composerError = '连接已断开，消息尚未发送。草稿与附件已保留。';
-    syncComposerControls();
-    syncComposerNotice();
-    renderAttachments();
+    failOptimisticSend(requestId, '连接已断开，消息尚未发送。草稿与附件已保留。');
+    return;
   }
+  syncComposerControls();
 }
 
 function steerQueueItem(itemId) {
@@ -2685,10 +2912,12 @@ function steerQueueItem(itemId) {
   state.queueBusyId = id;
   const message = { type: 'queue.steer', requestId, itemId: id };
   registerPendingRequest(requestId, { kind: 'queue-steer', itemId: id }, message);
+  renderMessagesDom();
   renderQueueDock();
   if (!wsSend(message)) {
     state.pendingRequests.delete(requestId);
     state.queueBusyId = '';
+    renderMessagesDom();
     renderQueueDock();
     showToast('连接已断开，无法强制插队。', 'error');
   }
@@ -2699,7 +2928,7 @@ function steerQueueItem(itemId) {
    -------------------------------------------------------------------------- */
 
 function openLightbox(src, alt) {
-  if (typeof src !== 'string' || !src.startsWith(`${API_BASE}/attachments/`)) return;
+  if (typeof src !== 'string' || !(src.startsWith(`${API_BASE}/attachments/`) || src.startsWith('blob:'))) return;
   const lightbox = $('#lightbox');
   const image = $('#lightboxImg');
   const caption = $('#lightboxCaption');
@@ -2950,6 +3179,10 @@ function wireEvents() {
       const button = target.closest('.image-button');
       if (button) button.classList.add('is-broken');
     }
+  }, true);
+  document.addEventListener('load', (event) => {
+    const target = event.target;
+    if (target instanceof HTMLImageElement) target.classList.add('is-loaded');
   }, true);
 }
 

@@ -351,16 +351,55 @@ try {
   await evaluate(`document.querySelector('[data-action="set-send-mode"][data-mode="steer"]').click()`)
   assert.equal(await evaluate(`document.querySelector('[data-action="set-send-mode"][data-mode="steer"]').getAttribute('aria-pressed')`), 'true')
   await evaluate(`(() => { const input = document.querySelector('#messageInput'); input.value = '这条要强制插队'; input.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#composerForm').requestSubmit(); })()`)
+  // The local echo is visible before the server confirms, and the composer is
+  // already clear: the click has an immediate, in-thread confirmation.
+  const echoImmediate = await evaluate(`(() => {
+    const echo = [...document.querySelectorAll('.msg-row.is-local')].at(-1);
+    return { text: echo?.textContent.replace(/\\s+/g, ' ').trim() || '',
+      localCount: document.querySelectorAll('.msg-row.is-local').length,
+      input: document.querySelector('#messageInput').value,
+      sending: document.querySelector('#sendBtn').textContent.replace(/\\s+/g, ' ').trim() };
+  })()`)
+  assert.equal(echoImmediate.localCount, 1)
+  assert.match(echoImmediate.text, /发送中.*这条要强制插队/)
+  assert.equal(echoImmediate.input, '')
+  assert.match(echoImmediate.sending, /发送中/)
+  await screenshot('desktop-echo.png')
   await sleep(50)
   const sent = await evaluate(`window.__sent.find(item => item.type === 'send')`)
   assert.equal(sent.mode, 'steer')
   assert.equal(sent.text, '这条要强制插队')
+  assert.match(await evaluate(`document.querySelector('.msg-row.is-local .msg-delivery').textContent.replace(/\\s+/g, ' ').trim()`), /已发送/)
+
+  // A queue snapshot echoing the just-sent message must not show it twice: the
+  // optimistic row owns the presentation until the durable user message lands.
+  const queuedWithEcho = JSON.parse(JSON.stringify(afterSteer))
+  queuedWithEcho.revision = 3
+  queuedWithEcho.queue.push({ id: 'inbox-echo', placement: 'queued', blocks: [{ type: 'text', text: '这条要强制插队' }] })
+  await evaluate(`(() => { window.__fixture = ${JSON.stringify(queuedWithEcho)}; window.__sockets[0].emit({ type: 'view', view: window.__fixture }); })()`)
+  await sleep(30)
+  assert.equal(await evaluate(`document.querySelectorAll('.queue-item').length`), 1)
+  assert.doesNotMatch(await evaluate(`document.querySelector('#queueDock').textContent.replace(/\\s+/g, ' ')`), /这条要强制插队/)
+  const queuedEcho = await evaluate(`(() => {
+    const delivery = document.querySelector('.msg-row.is-local .msg-delivery');
+    const button = delivery?.querySelector('.msg-queue-steer');
+    return { text: delivery?.textContent.replace(/\\s+/g, ' ').trim() || '',
+      itemId: button?.dataset.itemId || '', disabled: button?.disabled };
+  })()`)
+  assert.match(queuedEcho.text, /已排队/)
+  assert.equal(queuedEcho.itemId, 'inbox-echo')
+  assert.equal(queuedEcho.disabled, false, 'the queued echo lost its force-insert action')
+  await evaluate(`document.querySelector('.msg-queue-steer').click()`)
+  await sleep(25)
+  assert.equal(await evaluate(`window.__sent.filter(item => item.type === 'queue.steer').at(-1).itemId`), 'inbox-echo')
+  assert.match(await evaluate(`document.querySelector('.msg-queue-steer')?.textContent.replace(/\\s+/g, ' ').trim() || ''`), /插队中/)
 
   // View refreshes must keep existing nodes, typed text and focus intact.
   await evaluate(`(() => { const input = document.querySelector('#messageInput'); input.focus(); input.value = '我正在输入，不能被刷新打断'; input.setSelectionRange(5, 5); input.dispatchEvent(new Event('input', { bubbles: true })); window.__keepNode = document.querySelector('[data-message-id="m4"]'); window.__keepContext = document.querySelector('[data-message-id="m2"] details'); window.__keepTodo = document.querySelector('#todoDock').firstElementChild; window.__keepComposer = document.querySelector('#composerCard'); window.__keepMode = document.querySelector('.todo-toggle'); window.__keepStats = document.querySelector('#sessionStats'); })()`)
   const updated = JSON.parse(JSON.stringify(afterSteer))
-  updated.revision = 3
+  updated.revision = 4
   updated.messages.push({ id: 'm7', seq: 7, time: Date.now(), role: 'assistant', blocks: [{ type: 'text', text: '新的回复已经到达。' }] })
+  updated.messages.push({ id: 'm8', seq: 8, time: Date.now(), role: 'user', blocks: [{ type: 'text', text: '这条要强制插队' }] })
   updated.stats.session.steps = 248
   updated.stats.session.decodeTokens = 18000
   updated.stats.pressure.projectedTokens = 76800
@@ -389,6 +428,18 @@ try {
   assert.equal(kept.value, '我正在输入，不能被刷新打断')
   assert.equal(kept.caret, 5)
   assert.equal(kept.animation, 0, 'reused message replayed its entrance animation')
+  const echoSwap = await evaluate(`(() => {
+    const row = document.querySelector('[data-message-id="m8"]');
+    return { localCount: document.querySelectorAll('.msg-row.is-local').length, exists: Boolean(row),
+      noEnter: row?.classList.contains('no-enter'),
+      text: row?.textContent.replace(/\\s+/g, ' ').trim() || '',
+      occurrences: document.querySelector('#messageList').innerText.split('这条要强制插队').length - 1 };
+  })()`)
+  assert.equal(echoSwap.exists, true)
+  assert.equal(echoSwap.noEnter, true, 'the authoritative message replayed its entrance animation after the echo')
+  assert.equal(echoSwap.localCount, 0, 'the local echo stayed after its authoritative message arrived')
+  assert.equal(echoSwap.occurrences, 1)
+  assert.match(echoSwap.text, /这条要强制插队/)
   assert.match(kept.queue, /更新后的排队内容/)
   assert.match(kept.stats, /2 轮 · 248 步/)
   assert.match(kept.stats, /上下文 60%/)
@@ -459,12 +510,47 @@ try {
   assert.match(uploadReady.chip, /is-ready/)
   assert.match(uploadReady.label, /picked\.png.*已就绪，等待发送/)
   await evaluate(`(() => { const input = document.querySelector('#messageInput'); input.value = '带图发送'; input.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#composerForm').requestSubmit(); })()`)
+  const imageEcho = await evaluate(`(() => {
+    const row = [...document.querySelectorAll('.msg-row.is-local')].at(-1);
+    const img = row?.querySelector('.msg-image img');
+    return { text: row?.textContent.replace(/\\s+/g, ' ').trim() || '', src: img?.getAttribute('src') || '' };
+  })()`)
+  assert.match(imageEcho.text, /带图发送/)
+  assert.match(imageEcho.src, /^blob:/, 'the sent image did not appear from its local preview immediately')
   await sleep(50)
   const uploadSend = await evaluate(`window.__sent.filter(item => item.type === 'send').at(-1)`)
   assert.equal(uploadSend.text, '带图发送')
   assert.deepEqual(uploadSend.uploadIds, ['11111111-1111-4111-8111-111111111111'])
   assert.deepEqual(await evaluate(`window.__uploads.slice()`), ['init', 'chunk', 'finish'], 'send started a duplicate upload')
   assert.equal(await evaluate(`document.querySelectorAll('.attachment-chip').length`), 0)
+
+  // Once the authoritative message lands, the local echo swaps to it without
+  // replaying the entrance animation and keeps the blob preview on screen
+  // until the server image has loaded.
+  const localBeforeImageSwap = await evaluate(`document.querySelectorAll('.msg-row.is-local').length`)
+  const withImage = JSON.parse(JSON.stringify(updated))
+  withImage.revision = 5
+  withImage.messages.push({
+    id: 'm9', seq: 9, time: Date.now(), role: 'user',
+    blocks: [{ type: 'text', text: '带图发送' }, { type: 'image', attachment: { attachmentId: 'att-local-preview', name: 'picked.png', mediaType: 'image/png', bytes: 3, width: 10, height: 10 } }],
+  })
+  await evaluate(`(() => { window.__fixture = ${JSON.stringify(withImage)}; window.__sockets.at(-1).emit({ type: 'view', view: window.__fixture }); })()`)
+  await sleep(30)
+  const imageSwap = await evaluate(`(() => {
+    const row = document.querySelector('[data-message-id="m9"]');
+    const img = row?.querySelector('.msg-image img');
+    return { exists: Boolean(row), noEnter: row?.classList.contains('no-enter'),
+      text: row?.textContent.replace(/\\s+/g, ' ').trim() || '',
+      src: img?.getAttribute('src') || '', remote: img?.dataset.remoteSrc || '',
+      buttonSrc: row?.querySelector('.image-button')?.dataset.src || '' };
+  })()`)
+  assert.equal(imageSwap.exists, true)
+  assert.equal(imageSwap.noEnter, true)
+  assert.equal(await evaluate(`document.querySelectorAll('.msg-row.is-local').length`), localBeforeImageSwap - 1)
+  assert.match(imageSwap.text, /带图发送/)
+  assert.match(imageSwap.src, /^blob:/, 'the local image preview was replaced before the server image was ready')
+  assert.match(imageSwap.remote, /att-local-preview/)
+  assert.match(imageSwap.buttonSrc, /att-local-preview/)
 
   // Desktop Enter sends; a touch-primary device lets Enter insert a newline
   // and only the explicit Send path may dispatch a send request.
