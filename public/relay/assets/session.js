@@ -68,6 +68,7 @@ const state = {
   statsOpen: false,
   blockerOpen: false,
   blockerReturnFocus: null,
+  blockerReturnPendingId: '',
   displayMode: 'compact',
   forceScrollOnNextView: false,
   unseen: false,
@@ -1685,6 +1686,7 @@ function openBlockerDialog(pendingId = '') {
   if (state.statsOpen) closeStatsPanel({ restoreFocus: false });
   closeLightbox();
   state.blockerReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  state.blockerReturnPendingId = String(pendingId || '');
   state.blockerOpen = true;
   layer.hidden = false;
   document.body.classList.add('blocker-open');
@@ -1710,9 +1712,19 @@ function closeBlockerDialog({ restoreFocus = true } = {}) {
   }
   syncAppInert();
   const target = state.blockerReturnFocus;
+  const returnPendingId = state.blockerReturnPendingId;
   state.blockerReturnFocus = null;
-  if (restoreFocus && target instanceof HTMLElement && target.isConnected) {
-    try { target.focus({ preventScroll: true }); } catch { /* no-op */ }
+  state.blockerReturnPendingId = '';
+  if (restoreFocus) {
+    let focusTarget = target instanceof HTMLElement && target.isConnected
+      && target !== document.body && target !== document.documentElement ? target : null;
+    if (!focusTarget && returnPendingId !== '') {
+      focusTarget = $all('#messageList .blocker-summary')
+        .find((button) => button.dataset.pendingId === returnPendingId) || null;
+    }
+    if (focusTarget) {
+      try { focusTarget.focus({ preventScroll: true }); } catch { /* no-op */ }
+    }
   }
 }
 

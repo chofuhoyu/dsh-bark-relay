@@ -399,6 +399,7 @@ try {
       hidden: document.querySelector('#blockerLayer').hidden,
       appInert: document.querySelector('#sessionApp').inert === true,
       summaryExists: Boolean(document.querySelector('#messageList .msg-row.is-blocker[data-pending-id="approval-ui-1"]')),
+      focusedSummary: document.activeElement === document.querySelector('#messageList .blocker-summary'),
       inputDisabled: input.disabled, placeholder: input.placeholder,
       notice: notice.textContent.replace(/\\s+/g, ' ').trim(), noticeHidden: notice.hidden,
     };
@@ -406,6 +407,7 @@ try {
   assert.equal(blockerClosed.hidden, true)
   assert.equal(blockerClosed.appInert, false)
   assert.equal(blockerClosed.summaryExists, true)
+  assert.equal(blockerClosed.focusedSummary, true)
   assert.equal(blockerClosed.inputDisabled, false)
   assert.match(blockerClosed.placeholder, /会话被阻塞.*草稿/)
   assert.equal(blockerClosed.noticeHidden, false)
