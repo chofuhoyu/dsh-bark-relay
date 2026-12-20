@@ -356,6 +356,14 @@ try {
   assert.match(blockerDetail.closeText, /关闭/)
   assert.equal(blockerDetail.pendingDock, false)
   await screenshot('desktop-blocker-detail.png')
+  const blockedProcess = await evaluate(`(() => {
+    const card = document.querySelector('#messageList .process-card');
+    return { className: card?.className || '', summary: card?.querySelector('.process-summary')?.textContent.replace(/\\s+/g, ' ').trim() || '' };
+  })()`)
+  assert.match(blockedProcess.className, /is-blocked/)
+  assert.doesNotMatch(blockedProcess.className, /is-running/)
+  assert.match(blockedProcess.summary, /已阻塞/)
+  assert.doesNotMatch(blockedProcess.summary, /正在工作/)
 
   const blockerSummary = await evaluate(`(() => {
     const row = document.querySelector('#messageList .msg-row.is-blocker[data-pending-id="approval-ui-1"]');
@@ -512,6 +520,7 @@ try {
   assert.equal(await evaluate(`document.querySelector('#blockerLayer').hidden`), true)
   assert.equal(await evaluate(`Boolean(document.querySelector('#messageList .msg-row.is-blocker'))`), false)
   assert.equal(await evaluate(`document.querySelector('#sessionApp').inert === true`), false)
+  assert.match(await evaluate(`document.querySelector('#messageList .process-summary')?.textContent.replace(/\\s+/g, ' ').trim() || ''`), /正在工作/)
 
   // Questions use the same process branch and focus surface, including
   // option selection and the DSH-shaped answer payload.

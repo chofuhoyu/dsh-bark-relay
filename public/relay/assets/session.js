@@ -862,16 +862,16 @@ function renderProcessEntryHtml(entry) {
   return '';
 }
 
-function renderProcessCard(item) {
+function renderProcessCard(item, blocked = false) {
   const counts = summarizeProcessEntries(item.entries);
   const active = Boolean(item.active);
   const summary = counts || (active ? '等待输出…' : '');
   const body = item.entries.map(renderProcessEntryHtml).join('');
   return `<div class="msg-row is-process">
-    <details class="process-card${active ? ' is-running' : ''}">
+    <details class="process-card${blocked ? ' is-blocked' : active ? ' is-running' : ''}">
       <summary class="process-summary">
-        <span class="process-icon" aria-hidden="true">${active ? '<span class="spinner spinner-sm"></span>' : icon('layers', 14)}</span>
-        <span class="process-title">${active ? '正在工作' : '过程'}</span>
+        <span class="process-icon" aria-hidden="true">${blocked ? icon('alert', 14) : active ? '<span class="spinner spinner-sm"></span>' : icon('layers', 14)}</span>
+        <span class="process-title">${blocked ? '已阻塞' : active ? '正在工作' : '过程'}</span>
         ${summary ? `<span class="process-count">${esc(summary)}</span>` : ''}
         <span class="process-chevron" aria-hidden="true">${icon('chevronDown', 14)}</span>
       </summary>
@@ -1129,11 +1129,15 @@ function renderMessagesDom() {
   }
   const baseItems = state.displayMode === 'compact' ? buildCompactDisplayItems(messages) : buildLinearDisplayItems(messages);
   const displayItems = appendPendingBlockers(baseItems, state.pending, messages);
+  const blockedProcessIds = new Set(displayItems
+    .filter((item) => item.kind === 'blocker' && item.anchorKind === 'process' && item.anchorId)
+    .map((item) => item.anchorId));
 
   const wanted = [];
   let lastDay = null;
   for (const item of displayItems) {
     const message = item.kind === 'message' ? item.message : null;
+    const blocked = item.kind === 'process' && blockedProcessIds.has(item.id);
     const time = message ? message.time : item.time;
     if (Number.isFinite(time)) {
       const key = dayKey(time);
@@ -1160,7 +1164,7 @@ function renderMessagesDom() {
         ? JSON.stringify(item.messages)
         : item.kind === 'blocker'
           ? blockerSummarySignature(item)
-          : JSON.stringify({ active: item.active, entries: item.entries }))
+          : JSON.stringify({ active: item.active, entries: item.entries }) + (blocked ? '|blocked' : ''))
       + `|${state.displayMode}`;
     let node = existingMessages.get(id);
     if (!node || renderedMessageSignatures.get(node) !== signature) {
@@ -1170,7 +1174,7 @@ function renderMessagesDom() {
           ? renderContextGroup(item.messages)
           : item.kind === 'blocker'
             ? renderBlockerSummary(item)
-            : renderProcessCard(item));
+            : renderProcessCard(item, blocked));
       if (!fresh) continue;
       fresh.dataset.messageId = id;
       renderedMessageSignatures.set(fresh, signature);
