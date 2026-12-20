@@ -3,7 +3,7 @@
  */
 
 import { computeViewportFrame } from './viewport.js';
-import { deriveStatsSummary, deriveStatsDetail, contextOccupancy } from './stats.js';
+import { deriveStatsSummary, deriveStatsDetail } from './stats.js';
 
 function readTokenFromPath() {
   const segments = location.pathname.split('/').filter(Boolean);
@@ -1400,21 +1400,9 @@ function renderStatsFooter() {
     }
     return;
   }
-  const occupancy = contextOccupancy(state.stats.pressure);
-  const groups = summary.items.map((item) => {
-    let meter = `<span class="stat-icon" aria-hidden="true">${icon('database', 12)}</span>`;
-    if (item.id === 'context') {
-      meter = `<span class="stat-icon" aria-hidden="true">${icon('layers', 12)}</span>`;
-      if (occupancy) {
-        const circumference = 2 * Math.PI * 5.5;
-        const filled = circumference * occupancy.percent / 100;
-        meter = `<svg class="context-ring" viewBox="0 0 14 14" width="13" height="13" aria-hidden="true"><circle class="context-ring-track" cx="7" cy="7" r="5.5"/><circle class="context-ring-fill" cx="7" cy="7" r="5.5" stroke-dasharray="${filled.toFixed(2)} ${circumference.toFixed(2)}" transform="rotate(-90 7 7)"/></svg>`;
-      }
-    } else if (item.id === 'activity') {
-      meter = `<span class="stat-icon" aria-hidden="true">${icon('gauge', 13)}</span>`;
-    }
-    return `<span class="stat-group stat-${esc(item.id)}">${meter}<span class="stat-reading">${esc(item.text)}</span></span>`;
-  }).join('<span class="stat-sep" aria-hidden="true">·</span>');
+  const groups = summary.items
+    .map((item) => `<span class="stat-group stat-${esc(item.id)}"><span class="stat-reading">${esc(item.text)}</span></span>`)
+    .join('<span class="stat-sep" aria-hidden="true">·</span>');
   const html = `<span class="stat-summary">${groups}</span><span class="stat-more"><span>详情</span>${icon('arrowUp', 12)}</span>`;
   host.hidden = false;
   host.setAttribute('aria-label', `会话统计：${summary.items.map((item) => item.text).join('，')}。点击查看详情`);
@@ -1430,6 +1418,11 @@ function renderStatsPanel() {
   const body = $('#statsPanelBody');
   if (!body || !isObj(state.stats)) return;
   const groups = deriveStatsDetail(state.stats);
+  const sessionMeta = `<div class="stats-session">
+    <p class="stats-session-kicker">当前会话</p>
+    <p class="stats-session-title">${esc(state.title || 'DSH 会话')}</p>
+    <p class="stats-session-meta">${state.running ? '运行中' : '空闲'} · 已加载 ${state.messagesMap.size} 条消息${state.sessionId ? ` · <code>${esc(state.sessionId)}</code>` : ''}</p>
+  </div>`;
   const html = groups.map((group) => {
     const meter = group.meter
       ? `<div class="stats-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${clamp(Math.round(group.meter.percent), 0, 100)}" aria-label="上下文占用"><i style="width:${clamp(group.meter.percent, 0, 100)}%"></i></div>`
@@ -1441,7 +1434,7 @@ function renderStatsPanel() {
       <dl class="stats-rows">${rows}</dl>
     </section>`;
   }).join('');
-  const content = html || '<p class="stats-empty">暂时没有可显示的会话统计。</p>';
+  const content = sessionMeta + (html || '<p class="stats-empty">暂时没有可显示的会话统计。</p>');
   if (body._lastHtml === content) return;
   body.innerHTML = content;
   body._lastHtml = content;

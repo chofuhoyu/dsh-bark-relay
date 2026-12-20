@@ -147,7 +147,7 @@ view = {
 
 `queue` 来自 DSH `inbox` 投影及实时 `agent/inbox/spliced` 事件，只暴露 `next-turn` 的待发送消息与 `next-step` 中的人类 steering 消息；`todos` 来自 `todos` 投影与 `todo/write` 事件，并在下一次 `turn/start` 时清空。视图中不包含系统提示、隐藏推理或工具参数之外的服务端内部信息。过长的工具输出在归一化时截断；历史可通过 `session.history` 分页。
 
-`stats` 是 DSH 全日志统计投影的只读副本：`sessionStats` 提供轮次、已结束步数、解码耗时与输出 Token；`tokenUsage` 提供未缓存输入、输出、缓存读取和缓存写入四个互斥桶；`contextPressure` 提供最近请求压力、下一请求预估占用与上下文容量；`contextBreakdown` 提供系统提示词、工具定义与对话消息的启发式 Token 占比。网页端用单行状态条概括上下文占用与轮次/步数，点击后弹出的详情面板再显示解码速度、累计 Token、缓存命中率、上下文占用明细和对话消息估算；缺失或尚未产生的字段不显示。插件在开场快照读取这些投影，并通过 `session.observeProjections` / `session.projections` 的带序号更新保持实时一致。
+`stats` 是 DSH 全日志统计投影的只读副本：`sessionStats` 提供轮次、已结束步数、解码耗时与输出 Token；`tokenUsage` 提供未缓存输入、输出、缓存读取和缓存写入四个互斥桶；`contextPressure` 提供最近请求压力、下一请求预估占用与上下文容量；`contextBreakdown` 提供系统提示词、工具定义与对话消息的启发式 Token 占比。网页端用单行状态条概括上下文占用、对话消息 Token、缓存命中率与解码速度；点击后弹出的详情面板先给出当前会话标题、运行状态、已加载消息数与会话 ID，再展开轮次/步数、解码明细、累计 Token 用量及上下文构成。缺失或尚未产生的字段不显示；数值直接写成紧凑形式，不加估算波浪号。插件在开场快照读取这些投影，并通过 `session.observeProjections` / `session.projections` 的带序号更新保持实时一致。
 
 ## 会话网页
 

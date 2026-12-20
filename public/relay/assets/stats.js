@@ -153,11 +153,11 @@ export function deriveStatsDisplay(raw) {
   let contextTitle = ''
   if (occupancy) {
     contextParts.push(`上下文 ${occupancy.percent}%`)
-    contextTitle = `上下文已用 ~${formatCompactTokens(occupancy.usedTokens)} / ${formatCompactTokens(occupancy.contextWindow)}`
+    contextTitle = `上下文已用 ${formatCompactTokens(occupancy.usedTokens)} / ${formatCompactTokens(occupancy.contextWindow)}`
   }
   if (messageTokens !== null) {
-    contextParts.push(`对话消息 ~${formatCompactTokens(messageTokens)}`)
-    contextTitle += `${contextTitle ? ' · ' : ''}对话消息 ~${formatCompactTokens(messageTokens)}（估算）`
+    contextParts.push(`对话消息 ${formatCompactTokens(messageTokens)}`)
+    contextTitle += `${contextTitle ? ' · ' : ''}对话消息 ${formatCompactTokens(messageTokens)}（估算）`
   }
   const context = contextParts.length > 0 ? { parts: contextParts, title: contextTitle } : null
 
@@ -165,16 +165,18 @@ export function deriveStatsDisplay(raw) {
 }
 
 /**
- * The one-line status bar keeps only the figures that change a decision:
- * context pressure first, then how far the session has progressed. Everything
- * else lives in the expandable detail popover.
+ * The one-line status bar: context pressure, conversation-message token
+ * estimate, cache hit rate and decode speed. Everything else lives in the
+ * expandable detail popover.
  */
 export function deriveStatsSummary(raw) {
   const facts = statsFacts(raw)
   const items = []
   if (facts.occupancy) items.push({ id: 'context', text: `上下文 ${facts.occupancy.percent}%` })
-  if (facts.steps > 0) items.push({ id: 'activity', text: `${facts.turns} 轮 · ${facts.steps} 步` })
-  else if (facts.turns > 0) items.push({ id: 'activity', text: `${facts.turns} 轮` })
+  if (facts.messageTokens !== null) items.push({ id: 'messages', text: `对话消息 ${formatCompactTokens(facts.messageTokens)}` })
+  if (facts.cacheHit !== null) items.push({ id: 'cache', text: `缓存命中 ${facts.cacheHit}%` })
+  if (facts.decodeMs > 0) items.push({ id: 'speed', text: `${formatTokensPerSecond(facts.decodeTokens / (facts.decodeMs / 1_000))} tok/s` })
+  if (items.length === 0 && facts.steps > 0) items.push({ id: 'activity', text: `${facts.turns} 轮 · ${facts.steps} 步` })
   if (items.length === 0 && facts.total > 0) items.push({ id: 'usage', text: `${formatCompactTokens(facts.total)} tok` })
   if (items.length === 0) return null
   return { items, contextPercent: facts.occupancy ? facts.occupancy.percent : null }
@@ -231,9 +233,9 @@ export function deriveStatsDetail(raw) {
 
   const contextRows = []
   if (facts.occupancy) {
-    contextRows.push(statRow('上下文占用', `${facts.occupancy.percent}%`, `~${formatCompactTokens(facts.occupancy.usedTokens)} / ${formatCompactTokens(facts.occupancy.contextWindow)}`))
+    contextRows.push(statRow('上下文占用', `${facts.occupancy.percent}%`, `${formatCompactTokens(facts.occupancy.usedTokens)} / ${formatCompactTokens(facts.occupancy.contextWindow)}`))
   }
-  if (facts.messageTokens !== null) contextRows.push(statRow('对话消息（估算）', `~${formatCompactTokens(facts.messageTokens)}`))
+  if (facts.messageTokens !== null) contextRows.push(statRow('对话消息（估算）', formatCompactTokens(facts.messageTokens)))
   if (facts.systemTokens !== null) contextRows.push(statRow('系统提示', formatCompactTokens(facts.systemTokens)))
   if (facts.toolsTokens !== null) contextRows.push(statRow('工具定义', formatCompactTokens(facts.toolsTokens)))
   if (contextRows.length > 0) {
@@ -241,7 +243,7 @@ export function deriveStatsDetail(raw) {
       id: 'context',
       title: '上下文',
       meter: facts.occupancy
-        ? { percent: facts.occupancy.percent, caption: `~${formatCompactTokens(facts.occupancy.usedTokens)} / ${formatCompactTokens(facts.occupancy.contextWindow)}` }
+        ? { percent: facts.occupancy.percent, caption: `${formatCompactTokens(facts.occupancy.usedTokens)} / ${formatCompactTokens(facts.occupancy.contextWindow)}` }
         : null,
       rows: contextRows,
     })
