@@ -249,6 +249,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
     pending: [{ id: 'q1', kind: 'question', questions: [{ id: 'approach', question: '选择方法', options: [{ label: 'A' }, { label: 'B' }] }] }],
   }
   const pluginCalls = []
+  let pluginTooOld = false
   let plugin
   const pluginWss = new WebSocket(`ws://127.0.0.1:${port}/relay/_plugin/ws`)
   const pluginQueue = []
@@ -277,11 +278,11 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
           case 'upload.chunk': result = { received: message.params.data.length }; break
           case 'upload.finish': result = { receiptId: 'receipt-1', attachment: { attachmentId: 'sha256:demo', name: 'note.txt', bytes: 5 }, kind: 'file', name: 'note.txt', mediaType: 'text/plain' }; break
           case 'session.history': result = { messages: [], hasMore: false }; break
-          case 'catalog.list': result = { workspaces: [{ id: 'ws-main', title: '主工作区', path: '/work/main', sessions: [
+          case 'catalog.list': if (pluginTooOld) throw Object.assign(new Error('未知方法：catalog.list'), { code: 'unknown_method' }); result = { workspaces: [{ id: 'ws-main', title: '主工作区', path: '/work/main', sessions: [
             { sessionId: 'session-demo', title: '测试会话', updatedAt: 2000, running: true, blank: false, agentAvailable: true },
             { sessionId: 'session-other', title: '', updatedAt: 1000, running: false, blank: false, agentAvailable: false },
           ] }, { id: 'ws-empty', title: '空工作区', path: '/work/empty', sessions: [] }], otherSessions: [] }; break
-          case 'session.create': result = { sessionId: 'session-created', title: '新建会话' }; break
+          case 'session.create': if (pluginTooOld) throw Object.assign(new Error('未知方法：session.create'), { code: 'unknown_method' }); result = { sessionId: 'session-created', title: '新建会话' }; break
           case 'attachment.open': result = { streamId: 'stream-1', totalBytes: 5, kind: 'file', mediaType: 'application/octet-stream', name: 'note.txt', chunkSize: 4 }; break
           case 'attachment.read': {
             const offset = Number(message.params.offset) || 0
@@ -369,6 +370,19 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.ok(app.store.getLinkByPair(enrolled.instanceId, 'session-created'))
   assert.ok(pluginCalls.some(call => call.method === 'session.create' && call.params.workspaceId === 'ws-main'))
   assert.ok(app.store.listAudit({ type: 'session.created', limit: 10 }).some(event => event.sessionId === 'session-created'))
+  // Older plugins without the catalog methods produce clear upgrade guidance instead of a raw unknown-method error.
+  pluginTooOld = true
+  response = await api(`/admin/api/remote/catalog?instanceId=${enrolled.instanceId}`, { headers: { cookie: adminCookie } })
+  assert.equal(response.status, 409)
+  let outdatedBody = await response.json()
+  assert.equal(outdatedBody.code, 'plugin_outdated')
+  assert.match(outdatedBody.message, /0\.3\.0/)
+  assert.match(outdatedBody.message, /0\.6\.3/)
+  response = await jsonPost('/admin/api/remote/create', { instanceId: enrolled.instanceId, workspaceId: 'ws-main' }, adminHeaders)
+  assert.equal(response.status, 409)
+  outdatedBody = await response.json()
+  assert.equal(outdatedBody.code, 'plugin_outdated')
+  pluginTooOld = false
   // The new session link exists before any notification; opening it attaches through the same plugin.
   response = await sessionApi(`/relay/${createdRemote.token}/meta`)
   assert.equal(response.status, 200)
