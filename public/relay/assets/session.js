@@ -7,89 +7,76 @@ import { deriveStatsSummary, deriveStatsDetail } from './stats.js';
 import { appendPendingBlockers } from './blockers.js';
 import { renderMarkdown } from './markdown.js';
 
-function readTokenFromPath() {
-  const segments = location.pathname.split('/').filter(Boolean);
-  if (segments[0] !== 'relay' || !segments[1]) return '';
-  try { return decodeURIComponent(segments[1]); } catch { return segments[1]; }
+let API_BASE = ''
+let mounted = false
+let mountSeq = 0
+let sessionTemplate = ''
+
+function createSessionState(token = '') {
+  return {
+    token,
+    ws: null,
+    wsState: 'connecting',
+    everOpened: false,
+    hadDisconnect: false,
+    awaitingSync: true,
+    reconnectAttempt: 0,
+    reconnectTimer: null,
+    heartbeatTimer: null,
+    lastServerAt: 0,
+    welcome: null,
+    title: '',
+    sessionId: '',
+    generation: null,
+    online: null,
+    viewLoaded: false,
+    messagesMap: new Map(),
+    pending: [],
+    pendingSignature: '',
+    pendingUi: {},
+    pendingRequests: new Map(),
+    running: false,
+    streaming: null,
+    hasMore: false,
+    historyCursor: null,
+    historyLoading: false,
+    historyError: '',
+    requestSeq: 0,
+    composerText: '',
+    sending: false,
+    composerError: '',
+    optimistic: [],
+    echoMatchedMessageIds: new Set(),
+    suppressEnterIds: new Set(),
+    imagePreviewByAttachmentId: new Map(),
+    attachments: [],
+    attachmentSeq: 0,
+    queue: [],
+    queueBusyId: '',
+    sendMode: 'queue',
+    todos: [],
+    todoCollapsed: true,
+    stats: null,
+    statsOpen: false,
+    blockerOpen: false,
+    blockerReturnFocus: null,
+    blockerReturnPendingId: '',
+    displayMode: 'compact',
+    forceScrollOnNextView: false,
+    unseen: false,
+    locked: null,
+    lightboxReturnFocus: null,
+    instanceId: '',
+    instanceLabel: '',
+  }
 }
 
-const TOKEN = readTokenFromPath();
-const API_BASE = `/relay/${encodeURIComponent(TOKEN)}`;
-const MAX_FILE_BYTES = 128 * 1024 * 1024;
-const MAX_ATTACHMENTS = 30;
-const MAX_DISPLAY_MESSAGES = 800;
-const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
-const DAY_MS = 86_400_000;
-
-const state = {
-  token: TOKEN,
-  ws: null,
-  wsState: 'connecting',
-  everOpened: false,
-  hadDisconnect: false,
-  awaitingSync: true,
-  reconnectAttempt: 0,
-  reconnectTimer: null,
-  heartbeatTimer: null,
-  lastServerAt: 0,
-  welcome: null,
-  title: '',
-  sessionId: '',
-  generation: null,
-  online: null,
-  viewLoaded: false,
-  messagesMap: new Map(),
-  pending: [],
-  pendingSignature: '',
-  pendingUi: {},
-  pendingRequests: new Map(),
-  running: false,
-  streaming: null,
-  hasMore: false,
-  historyCursor: null,
-  historyLoading: false,
-  historyError: '',
-  requestSeq: 0,
-  composerText: '',
-  sending: false,
-  composerError: '',
-  optimistic: [],
-  echoMatchedMessageIds: new Set(),
-  suppressEnterIds: new Set(),
-  imagePreviewByAttachmentId: new Map(),
-  attachments: [],
-  attachmentSeq: 0,
-  queue: [],
-  queueBusyId: '',
-  sendMode: 'queue',
-  todos: [],
-  todoCollapsed: true,
-  stats: null,
-  statsOpen: false,
-  blockerOpen: false,
-  blockerReturnFocus: null,
-  blockerReturnPendingId: '',
-  displayMode: 'compact',
-  forceScrollOnNextView: false,
-  unseen: false,
-  locked: null,
-  lightboxReturnFocus: null,
-  instanceId: '',
-  instanceLabel: '',
-  aggregateOpen: false,
-  aggregateLoaded: false,
-  aggregateLoading: false,
-  aggregateError: '',
-  aggregateUsername: 'chofu',
-  aggregateRole: 'admin',
-  aggregateCsrf: '',
-  aggregateInstances: [],
-  aggregateInstanceId: '',
-  aggregateCatalog: null,
-  aggregateWorkspaceId: '',
-  aggregateBusy: false,
-  aggregateReturnFocus: null,
-};
+let state = createSessionState()
+const MAX_FILE_BYTES = 128 * 1024 * 1024
+const MAX_ATTACHMENTS = 30
+const MAX_DISPLAY_MESSAGES = 800
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+const DAY_MS = 86_400_000
 
 const DISPLAY_MODES = ['compact', 'standard', 'detailed', 'verbose'];
 const DISPLAY_MODE_LABELS = { compact: '简洁', standard: '标准', detailed: '详细', verbose: '完全展开' };
@@ -1241,6 +1228,23 @@ function updateHeader() {
     el.title = display;
   }
   document.title = `${display.length > 90 ? `${display.slice(0, 90)}…` : display} · DSH Relay`;
+  announceSessionInfo();
+}
+
+let lastSessionInfoKey = '';
+function announceSessionInfo() {
+  const info = {
+    token: state.token,
+    title: state.title,
+    sessionId: state.sessionId,
+    instanceId: state.instanceId,
+    instanceLabel: state.instanceLabel,
+    online: state.online,
+  };
+  const key = JSON.stringify(info);
+  if (key === lastSessionInfoKey) return;
+  lastSessionInfoKey = key;
+  window.dispatchEvent(new CustomEvent('relay:session-info', { detail: info }));
 }
 
 /* --------------------------------------------------------------------------
@@ -1531,7 +1535,7 @@ function renderBlockerDialog() {
 function syncAppInert() {
   const app = $('#sessionApp');
   if (!app) return;
-  const inert = Boolean(state.locked) || state.blockerOpen || state.aggregateOpen;
+  const inert = Boolean(state.locked) || state.blockerOpen;
   if (inert) {
     app.inert = true;
     app.setAttribute('inert', '');
@@ -2236,6 +2240,7 @@ function startHeartbeat() {
   stopHeartbeat();
   state.lastServerAt = Date.now();
   state.heartbeatTimer = window.setInterval(() => {
+    if (!mounted) return;
     const ws = state.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     if (Date.now() - state.lastServerAt > 30000) {
@@ -2266,6 +2271,11 @@ function registerPendingRequest(requestId, entry, payload) {
 function ensureRequestWatchdog() {
   if (requestWatchdogTimer) return;
   requestWatchdogTimer = window.setInterval(() => {
+    if (!mounted) {
+      window.clearInterval(requestWatchdogTimer);
+      requestWatchdogTimer = null;
+      return;
+    }
     if (state.pendingRequests.size === 0) {
       window.clearInterval(requestWatchdogTimer);
       requestWatchdogTimer = null;
@@ -2340,20 +2350,20 @@ async function checkLinkStatus() {
 }
 
 function scheduleReconnect() {
-  if (state.locked || state.ws) return;
+  if (!mounted || state.locked || state.ws) return;
   if (state.reconnectTimer) return;
   state.reconnectAttempt += 1;
   const attempt = state.reconnectAttempt;
   const delay = Math.min(15000, 800 * (2 ** Math.min(attempt - 1, 4))) + Math.round(Math.random() * 250);
   state.reconnectTimer = window.setTimeout(() => {
     state.reconnectTimer = null;
-    if (!state.locked && !state.ws) openSocket();
+    if (mounted && !state.locked && !state.ws) openSocket();
   }, delay);
   updateConnectivityUI();
 }
 
 function openSocket() {
-  if (state.locked) return;
+  if (!mounted || state.locked) return;
   if (state.reconnectTimer) { window.clearTimeout(state.reconnectTimer); state.reconnectTimer = null; }
   const previous = state.ws;
   if (previous) {
@@ -2402,7 +2412,7 @@ function openSocket() {
 }
 
 function handleSocketClosed() {
-  if (state.locked) return;
+  if (!mounted || state.locked) return;
   state.wsState = 'reconnecting';
   state.awaitingSync = true;
   if (state.everOpened) state.hadDisconnect = true;
@@ -2411,7 +2421,7 @@ function handleSocketClosed() {
   renderStreaming();
   updateConnectivityUI();
   checkLinkStatus().then((result) => {
-    if (state.locked) return;
+    if (!mounted || state.locked) return;
     if (result.invalid) {
       lockSession(result.notFound ? 'invalid' : 'revoked', 'link_unavailable');
       return;
@@ -2496,6 +2506,7 @@ function handleWelcome(message) {
   }
   updateConnectivityUI();
   replayPendingRequests();
+  announceSessionInfo();
 }
 
 function handlePresence(message) {
@@ -2912,7 +2923,6 @@ function lockSession(kind, reason = '') {
   if (state.locked) return;
   const lockKind = kind === 'invalid' ? 'invalid' : 'revoked';
   state.locked = { kind: lockKind, reason: String(reason || '') };
-  if (state.aggregateOpen) closeAggregatePanel({ restoreFocus: false });
   state.wsState = 'revoked';
   state.awaitingSync = false;
   state.sending = false;
@@ -2938,16 +2948,16 @@ function lockSession(kind, reason = '') {
   closeBlockerDialog({ restoreFocus: false });
   closeLightbox();
   const reasonMap = {
-    link_rotated: '这张会话链接已被管理员重置，旧令牌已作废。请使用重置后的新链接，或等待新的 Bark 通知。',
-    link_disabled: '管理员已停用这张会话链接。如需继续访问，请联系管理员或等待新的通知。',
-    instance_revoked: '所属的 DSH 实例已被管理员撤销，会话入口已停用。',
-    instance_deleted: '所属的 DSH 实例已被管理员删除，会话入口已停用。',
+    link_rotated: '这张会话链接已被重置，旧令牌已作废。请使用重置后的新链接，或等待新的 Bark 通知。',
+    link_disabled: '这张会话链接已停用。请返回会话首页选择其他会话，或等待新的通知。',
+    instance_revoked: '所属的 DSH 实例已停用，会话入口不再可用。',
+    instance_deleted: '所属的 DSH 实例已被删除，会话入口已停用。',
     link_unavailable: '这张会话链接已无法访问，可能已被停用、重置或过期。请等待新的 Bark 通知。',
   };
   let message;
   if (lockKind === 'invalid') message = '这张会话链接无效或已过期。请确认链接是否完整，或等待新的 Bark 通知。';
   else if (reasonMap[state.locked.reason]) message = reasonMap[state.locked.reason];
-  else message = '这张会话链接已无法继续使用。请等待新的 Bark 通知，或联系中继管理员。';
+  else message = '这张会话链接已无法继续使用。请等待新的 Bark 通知，或返回会话首页选择其他会话。';
   const lockMessage = $('#lockMessage');
   if (lockMessage) lockMessage.textContent = message;
   const overlay = $('#lockOverlay');
@@ -3479,285 +3489,6 @@ function steerQueueItem(itemId) {
 }
 
 /* --------------------------------------------------------------------------
-   Aggregate instance and session panel
-   -------------------------------------------------------------------------- */
-
-let aggregateLoadSeq = 0;
-
-async function aggregateFetchJson(url, { method = 'GET', body, csrf = false } = {}) {
-  const headers = { Accept: 'application/json' };
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (csrf) headers['x-csrf-token'] = state.aggregateCsrf;
-  let res;
-  try {
-    res = await fetch(url, {
-      method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      credentials: 'same-origin', cache: 'no-store',
-    });
-  } catch { throw new Error('网络连接异常，请检查网络后重试。'); }
-  let data = null;
-  try { data = await res.json(); } catch { /* empty body */ }
-  if (res.status === 401) {
-    window.location.replace(`/?next=${encodeURIComponent(location.pathname)}`);
-    throw Object.assign(new Error('登录状态已失效，请重新登录。'), { status: 401 });
-  }
-  if (!res.ok) throw new Error(data?.message || `请求失败（HTTP ${res.status}）`);
-  return data && typeof data === 'object' ? data : {};
-}
-
-function aggregateCurrentInstance() {
-  return state.aggregateInstances.find(instance => instance.id === state.aggregateInstanceId);
-}
-
-function aggregateSessionTitle(session) {
-  return String(session?.title || '').trim() || '未命名会话';
-}
-
-function aggregateWorkspaceForCurrentSession(workspaces) {
-  return workspaces.find(workspace => asArray(workspace.sessions).some(session => String(session.sessionId) === state.sessionId)) || null;
-}
-
-function aggregateSessionButton(session) {
-  const sessionId = String(session.sessionId || '');
-  const title = aggregateSessionTitle(session);
-  const current = sessionId === state.sessionId;
-  const meta = [
-    session.running ? '运行中' : session.blank ? '空白会话' : '会话',
-    session.updatedAt ? `更新于 ${fmtFull(session.updatedAt)}` : '',
-  ].filter(Boolean).join(' · ');
-  return `<button type="button" class="aggregate-session ${current ? 'is-current' : ''}" data-action="aggregate-open-session" data-session-id="${esc(sessionId)}" data-title="${esc(title)}" ${current ? 'aria-current="true"' : ''}>
-    <span class="aggregate-session-dot ${session.running ? 'is-running' : ''}" aria-hidden="true"></span>
-    <span class="aggregate-session-copy">
-      <strong>${esc(title)}</strong>
-      <span>${esc(meta)}</span>
-    </span>
-    ${current ? '<em class="aggregate-current">当前</em>' : icon('chevronRight', 15)}
-  </button>`;
-}
-
-function aggregateWorkspaceButton(workspace, active) {
-  const sessions = asArray(workspace.sessions);
-  return `<button type="button" class="aggregate-workspace ${active ? 'is-active' : ''}" data-action="aggregate-select-workspace" data-workspace-id="${esc(workspace.id)}" aria-pressed="${active ? 'true' : 'false'}">
-    <span class="aggregate-workspace-icon">${icon('folder', 16)}</span>
-    <span class="aggregate-workspace-copy">
-      <strong>${esc(workspace.title || '未命名工作区')}</strong>
-      <span>${esc(workspace.path || '')}</span>
-    </span>
-    <em>${sessions.length}</em>
-  </button>`;
-}
-
-function renderAggregateBody() {
-  const body = $('#aggregateBody');
-  if (!body) return;
-  const username = $('#aggregateUsername');
-  if (username) username.textContent = state.aggregateUsername || 'chofu';
-  const select = $('#aggregateInstance');
-  const instances = asArray(state.aggregateInstances);
-  if (select) {
-    select.innerHTML = instances.length
-      ? instances.map(instance => `<option value="${esc(instance.id)}" ${instance.id === state.aggregateInstanceId ? 'selected' : ''}>${esc(instance.label || '未命名实例')}${instance.online ? '' : ' · 离线'}</option>`).join('')
-      : '<option value="">没有已配对的实例</option>';
-    select.disabled = instances.length === 0 || state.aggregateLoading;
-  }
-  if (state.aggregateLoading) {
-    body.innerHTML = `<div class="aggregate-state"><span class="spinner" aria-hidden="true"></span><p>正在读取实例与会话…</p></div>`;
-    return;
-  }
-  if (state.aggregateError) {
-    body.innerHTML = `<div class="aggregate-state is-error">${icon('alert', 24)}<h3>读取失败</h3><p>${esc(state.aggregateError)}</p><button type="button" class="aggregate-retry" data-action="aggregate-retry">${icon('refresh', 15)}<span>重新加载</span></button></div>`;
-    return;
-  }
-  if (instances.length === 0) {
-    body.innerHTML = `<div class="aggregate-state">${icon('server', 24)}<h3>还没有已配对的 DSH 实例</h3><p>先到管理后台的「连接密钥」生成密钥，并在 DSH 的 Bark 通知设置里完成配对。</p><a class="aggregate-state-link" href="/admin/#keys">前往管理后台</a></div>`;
-    return;
-  }
-  const instance = aggregateCurrentInstance();
-  if (!instance) {
-    body.innerHTML = `<div class="aggregate-state">${icon('server', 24)}<h3>请选择一个 DSH 实例</h3></div>`;
-    return;
-  }
-  if (!instance.online) {
-    body.innerHTML = `<div class="aggregate-state">${icon('wifiOff', 24)}<h3>${esc(instance.label || '这个实例')} 当前离线</h3><p>离线时不能读取实时的会话目录。可以在上方切换到其他在线实例；已缓存的当前会话历史仍可查看。</p></div>`;
-    return;
-  }
-  const catalog = state.aggregateCatalog;
-  if (!catalog) {
-    body.innerHTML = `<div class="aggregate-state">${icon('server', 24)}<h3>正在准备会话目录</h3></div>`;
-    return;
-  }
-  const workspaces = asArray(catalog.workspaces);
-  const otherSessions = asArray(catalog.otherSessions);
-  let workspace = workspaces.find(item => item.id === state.aggregateWorkspaceId) || null;
-  if (!workspace) workspace = aggregateWorkspaceForCurrentSession(workspaces) || workspaces[0] || null;
-  if (workspace && workspace.id !== state.aggregateWorkspaceId) state.aggregateWorkspaceId = workspace.id;
-  const sessions = workspace ? asArray(workspace.sessions) : [];
-  body.innerHTML = `<div class="aggregate-catalog">
-    <div class="aggregate-group-head"><span>工作区</span><em>${workspaces.length}</em></div>
-    <div class="aggregate-workspace-list">
-      ${workspaces.length ? workspaces.map(item => aggregateWorkspaceButton(item, workspace?.id === item.id)).join('') : '<p class="aggregate-empty">这个实例还没有登记的工作区。</p>'}
-    </div>
-    ${workspace ? `<div class="aggregate-workspace-head">
-      <div class="aggregate-workspace-head-copy">
-        <strong>${esc(workspace.title || '未命名工作区')}</strong>
-        <span>${esc(workspace.path || '')}</span>
-      </div>
-      <button type="button" class="aggregate-create" data-action="aggregate-create-session" data-workspace-id="${esc(workspace.id)}" data-workspace-title="${esc(workspace.title || '')}" ${state.aggregateBusy ? 'disabled' : ''}>${icon('plus', 14)}<span>新建空白会话</span></button>
-    </div>
-    <div class="aggregate-session-list">
-      ${sessions.length ? sessions.map(aggregateSessionButton).join('') : '<p class="aggregate-empty">这个工作区还没有会话。可以创建第一个不带当前上下文的空白会话。</p>'}
-    </div>` : '<p class="aggregate-empty">在 DSH 中添加并打开一个工作区后，再回来刷新。</p>'}
-    ${otherSessions.length ? `<div class="aggregate-group-head aggregate-group-sub"><span>其他会话</span><em>${otherSessions.length}</em></div>
-    <div class="aggregate-session-list">${otherSessions.map(aggregateSessionButton).join('')}</div>` : ''}
-  </div>`;
-}
-
-async function loadAggregateCatalog() {
-  const seq = ++aggregateLoadSeq;
-  const instance = aggregateCurrentInstance();
-  state.aggregateCatalog = null;
-  state.aggregateWorkspaceId = '';
-  if (!instance) { state.aggregateLoading = false; renderAggregateBody(); return; }
-  if (!instance.online) { state.aggregateLoading = false; state.aggregateError = ''; renderAggregateBody(); return; }
-  state.aggregateLoading = true;
-  state.aggregateError = '';
-  renderAggregateBody();
-  try {
-    const catalog = await aggregateFetchJson(`/admin/api/remote/catalog?instanceId=${encodeURIComponent(instance.id)}`);
-    if (seq !== aggregateLoadSeq) return;
-    state.aggregateCatalog = catalog;
-  } catch (error) {
-    if (seq !== aggregateLoadSeq) return;
-    state.aggregateError = error?.message || '读取工作区失败，请稍后重试。';
-  }
-  if (seq !== aggregateLoadSeq) return;
-  state.aggregateLoading = false;
-  renderAggregateBody();
-}
-
-async function loadAggregate() {
-  const seq = ++aggregateLoadSeq;
-  state.aggregateLoading = true;
-  state.aggregateError = '';
-  renderAggregateBody();
-  try {
-    const [me, overview] = await Promise.all([
-      aggregateFetchJson('/admin/api/me'),
-      aggregateFetchJson('/admin/api/overview'),
-    ]);
-    if (seq !== aggregateLoadSeq) return;
-    state.aggregateUsername = String(me.username || 'chofu');
-    state.aggregateRole = String(me.role || 'admin');
-    state.aggregateCsrf = String(me.csrf || '');
-    const instances = asArray(overview.instances).filter(instance => instance.status !== 'revoked' || instance.id === state.instanceId);
-    state.aggregateInstances = instances;
-    state.aggregateLoaded = true;
-    if (!instances.some(instance => instance.id === state.aggregateInstanceId)) {
-      const initial = instances.find(instance => instance.id === state.instanceId)
-        || instances.find(instance => instance.online)
-        || instances[0];
-      state.aggregateInstanceId = initial?.id || '';
-    }
-  } catch (error) {
-    if (seq !== aggregateLoadSeq) return;
-    state.aggregateLoading = false;
-    state.aggregateError = error?.message || '读取实例失败，请稍后重试。';
-    renderAggregateBody();
-    return;
-  }
-  if (seq !== aggregateLoadSeq) return;
-  state.aggregateLoading = false;
-  renderAggregateBody();
-  await loadAggregateCatalog();
-}
-
-function openAggregatePanel() {
-  if (state.aggregateOpen) return;
-  state.aggregateOpen = true;
-  state.aggregateReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  const layer = $('#aggregateLayer');
-  if (layer) layer.hidden = false;
-  document.body.classList.add('aggregate-open');
-  $('#aggregateToggle')?.setAttribute('aria-expanded', 'true');
-  syncAppInert();
-  state.aggregateCatalog = null;
-  state.aggregateError = '';
-  state.aggregateLoading = true;
-  renderAggregateBody();
-  window.requestAnimationFrame(() => { try { $('#aggregatePanel')?.focus({ preventScroll: true }); } catch { /* no-op */ } });
-  void loadAggregate();
-}
-
-function closeAggregatePanel({ restoreFocus = true } = {}) {
-  if (!state.aggregateOpen) return;
-  state.aggregateOpen = false;
-  const layer = $('#aggregateLayer');
-  if (layer) layer.hidden = true;
-  document.body.classList.remove('aggregate-open');
-  $('#aggregateToggle')?.setAttribute('aria-expanded', 'false');
-  syncAppInert();
-  const previous = state.aggregateReturnFocus;
-  state.aggregateReturnFocus = null;
-  if (restoreFocus && previous instanceof HTMLElement && previous.isConnected) {
-    try { previous.focus({ preventScroll: true }); } catch { /* no-op */ }
-  }
-}
-
-async function aggregateOpenSession(btn) {
-  const sessionId = btn?.dataset?.sessionId || '';
-  if (!sessionId || state.aggregateBusy) return;
-  if (sessionId === state.sessionId) { closeAggregatePanel(); return; }
-  state.aggregateBusy = true;
-  btn.disabled = true;
-  try {
-    const data = await aggregateFetchJson('/admin/api/remote/open', {
-      method: 'POST', csrf: true,
-      body: { instanceId: state.aggregateInstanceId, sessionId, title: btn.dataset.title || '' },
-    });
-    if (data?.url) window.location.assign(data.url);
-    else throw new Error('服务器没有返回会话链接。');
-  } catch (error) {
-    state.aggregateBusy = false;
-    showToast(error?.message || '无法打开会话，请稍后重试。', 'error');
-    renderAggregateBody();
-  }
-}
-
-async function aggregateCreateSession(btn) {
-  const workspaceId = btn?.dataset?.workspaceId || '';
-  if (!workspaceId || state.aggregateBusy) return;
-  const title = btn.dataset.workspaceTitle || '未命名工作区';
-  if (!window.confirm(`在「${title}」中创建一个全新的空白会话？\n\n新会话不会携带当前上下文，也不会修改现有会话。`)) return;
-  state.aggregateBusy = true;
-  btn.disabled = true;
-  try {
-    const data = await aggregateFetchJson('/admin/api/remote/create', {
-      method: 'POST', csrf: true,
-      body: { instanceId: state.aggregateInstanceId, workspaceId },
-    });
-    if (data?.url) window.location.assign(data.url);
-    else throw new Error('服务器没有返回新会话链接。');
-  } catch (error) {
-    state.aggregateBusy = false;
-    showToast(error?.message || '无法创建会话，请稍后重试。', 'error');
-    renderAggregateBody();
-  }
-}
-
-async function aggregateLogout() {
-  if (state.aggregateBusy) return;
-  state.aggregateBusy = true;
-  try {
-    await aggregateFetchJson('/admin/api/logout', { method: 'POST', csrf: true, body: {} });
-  } catch (error) {
-    state.aggregateBusy = false;
-    if (error?.status !== 401) showToast(error?.message || '退出登录失败，请稍后重试。', 'error');
-    return;
-  }
-  window.location.replace(`/?next=${encodeURIComponent(location.pathname)}`);
-}
-
-/* --------------------------------------------------------------------------
    Lightbox
    -------------------------------------------------------------------------- */
 
@@ -3797,6 +3528,7 @@ function closeLightbox() {
    -------------------------------------------------------------------------- */
 
 function handleDocumentClick(event) {
+  if (!mounted) return;
   const target = event.target instanceof Element ? event.target : null;
   if (!target) return;
   if (state.statsOpen && !target.closest('#statsPanel') && !target.closest('#sessionStats')) {
@@ -3878,36 +3610,13 @@ function handleDocumentClick(event) {
       }
       break;
     }
-    case 'toggle-aggregate':
-      event.preventDefault();
-      if (state.aggregateOpen) closeAggregatePanel();
-      else openAggregatePanel();
-      break;
-    case 'close-aggregate':
-      closeAggregatePanel();
-      break;
-    case 'aggregate-select-workspace':
-      state.aggregateWorkspaceId = actionEl.dataset.workspaceId || '';
-      renderAggregateBody();
-      break;
-    case 'aggregate-retry':
-      void loadAggregate();
-      break;
-    case 'aggregate-open-session':
-      void aggregateOpenSession(actionEl);
-      break;
-    case 'aggregate-create-session':
-      void aggregateCreateSession(actionEl);
-      break;
-    case 'aggregate-logout':
-      void aggregateLogout();
-      break;
     default:
       break;
   }
 }
 
 function handleDocumentSubmit(event) {
+  if (!mounted) return;
   const form = event.target;
   if (form instanceof HTMLFormElement && form.id === 'composerForm') {
     event.preventDefault();
@@ -3916,6 +3625,7 @@ function handleDocumentSubmit(event) {
 }
 
 function handleDocumentInput(event) {
+  if (!mounted) return;
   const target = event.target;
   if (target instanceof HTMLTextAreaElement && target.id === 'messageInput') {
     state.composerText = target.value;
@@ -3933,12 +3643,8 @@ function handleDocumentInput(event) {
 }
 
 function handleDocumentChange(event) {
+  if (!mounted) return;
   const target = event.target;
-  if (target instanceof HTMLSelectElement && target.id === 'aggregateInstance') {
-    state.aggregateInstanceId = target.value || '';
-    void loadAggregateCatalog();
-    return;
-  }
   if (target instanceof HTMLInputElement && target.matches('[data-question-option]')) {
     handleQuestionOptionChange(target);
     return;
@@ -3965,11 +3671,7 @@ function isTextEntry(target) {
 }
 
 function handleDocumentKeydown(event) {
-  if (state.aggregateOpen && event.key === 'Escape' && !event.isComposing) {
-    event.preventDefault();
-    closeAggregatePanel();
-    return;
-  }
+  if (!mounted) return;
   if (state.blockerOpen) {
     if (event.key === 'Escape' && !event.isComposing) {
       event.preventDefault();
@@ -4005,35 +3707,12 @@ function handleDocumentKeydown(event) {
   }
 }
 
-function wireEvents() {
-  document.addEventListener('click', handleDocumentClick);
-  document.addEventListener('change', handleDocumentChange);
-  document.addEventListener('input', handleDocumentInput);
-  document.addEventListener('keydown', handleDocumentKeydown);
-  document.addEventListener('submit', handleDocumentSubmit);
+function wireSessionElements() {
   const scroller = $('#threadScroll');
   scroller?.addEventListener('scroll', () => {
+    if (!mounted) return;
     if (isNearBottom(70)) state.unseen = false;
     updateScrollButton();
-  }, { passive: true });
-  window.addEventListener('online', () => {
-    if (state.locked || state.ws) return;
-    if (state.reconnectTimer) { window.clearTimeout(state.reconnectTimer); state.reconnectTimer = null; }
-    openSocket();
-  });
-  window.addEventListener('orientationchange', () => {
-    window.setTimeout(scheduleViewportSync, 80);
-    window.setTimeout(scheduleViewportSync, 220);
-    window.setTimeout(scheduleViewportSync, 520);
-  });
-  window.addEventListener('resize', scheduleViewportSync, { passive: true });
-  let statsFitFrame = 0;
-  window.addEventListener('resize', () => {
-    if (statsFitFrame) return;
-    statsFitFrame = window.requestAnimationFrame(() => {
-      statsFitFrame = 0;
-      renderStatsFooter();
-    });
   }, { passive: true });
   const statsPanel = $('#statsPanel');
   let statsDrag = null;
@@ -4050,7 +3729,7 @@ function wireEvents() {
     }
   };
   statsPanel?.addEventListener('pointerdown', (event) => {
-    if (!state.statsOpen || statsDrag) return;
+    if (!mounted || !state.statsOpen || statsDrag) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     if (event.target instanceof Element && event.target.closest('button, a, input, select, textarea, summary')) return;
     if (!(event.target instanceof Element) || !event.target.closest('.stats-panel-head, .stats-sheet-grab')) return;
@@ -4071,12 +3750,41 @@ function wireEvents() {
     }
     if (statsDrag.dragging) {
       if (event.cancelable) event.preventDefault();
-      if (statsPanel) statsPanel.style.transform = `translateY(${dy}px)`;
+      if (statsPanel) statsPanel.style.transform = 'translateY(' + dy + 'px)';
     }
   });
   statsPanel?.addEventListener('pointerup', finishStatsDrag);
   statsPanel?.addEventListener('pointercancel', finishStatsDrag);
+}
+
+function wireDocumentEvents() {
+  document.addEventListener('click', handleDocumentClick);
+  document.addEventListener('change', handleDocumentChange);
+  document.addEventListener('input', handleDocumentInput);
+  document.addEventListener('keydown', handleDocumentKeydown);
+  document.addEventListener('submit', handleDocumentSubmit);
+  window.addEventListener('online', () => {
+    if (!mounted || state.locked || state.ws) return;
+    if (state.reconnectTimer) { window.clearTimeout(state.reconnectTimer); state.reconnectTimer = null; }
+    openSocket();
+  });
+  window.addEventListener('orientationchange', () => {
+    if (!mounted) return;
+    window.setTimeout(scheduleViewportSync, 80);
+    window.setTimeout(scheduleViewportSync, 220);
+    window.setTimeout(scheduleViewportSync, 520);
+  });
+  window.addEventListener('resize', scheduleViewportSync, { passive: true });
+  let statsFitFrame = 0;
+  window.addEventListener('resize', () => {
+    if (!mounted || statsFitFrame) return;
+    statsFitFrame = window.requestAnimationFrame(() => {
+      statsFitFrame = 0;
+      if (mounted) renderStatsFooter();
+    });
+  }, { passive: true });
   const recoverPinnedScroll = () => {
+    if (!mounted) return;
     if (appliedViewport.height !== null && appliedViewport.height !== undefined) scheduleViewportSync();
   };
   window.addEventListener('scroll', recoverPinnedScroll, { passive: true });
@@ -4085,6 +3793,7 @@ function wireEvents() {
     window.visualViewport.addEventListener('scroll', recoverPinnedScroll, { passive: true });
   }
   const resyncAfterFocusMove = (event) => {
+    if (!mounted) return;
     const target = event.target;
     if (!isTextEntry(target)) return;
     if (event.type === 'focusin') cancelKeyboardRelease();
@@ -4095,12 +3804,13 @@ function wireEvents() {
   document.addEventListener('focusin', resyncAfterFocusMove, true);
   document.addEventListener('focusout', resyncAfterFocusMove, true);
   document.addEventListener('pointerdown', (event) => {
+    if (!mounted) return;
     if (event.target instanceof Element && (isTextEntry(event.target) || event.target.closest('textarea, input'))) {
       cancelKeyboardRelease();
     }
   }, true);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible') return;
+    if (!mounted || document.visibilityState !== 'visible') return;
     scheduleViewportSync();
     if (state.locked) return;
     // iOS restores background tabs with half-dead WebSockets whose readyState
@@ -4108,6 +3818,7 @@ function wireEvents() {
     openSocket();
   });
   document.addEventListener('error', (event) => {
+    if (!mounted) return;
     const target = event.target;
     if (target instanceof HTMLImageElement) {
       const button = target.closest('.image-button');
@@ -4115,6 +3826,7 @@ function wireEvents() {
     }
   }, true);
   document.addEventListener('load', (event) => {
+    if (!mounted) return;
     const target = event.target;
     if (target instanceof HTMLImageElement) target.classList.add('is-loaded');
   }, true);
@@ -4139,7 +3851,7 @@ function scheduleKeyboardRelease() {
   if (keyboardReleaseTimer) return;
   keyboardReleaseTimer = window.setTimeout(() => {
     keyboardReleaseTimer = 0;
-    if (state.locked || appliedViewport.height !== null) return;
+    if (!mounted || state.locked || appliedViewport.height !== null) return;
     const vv = window.visualViewport;
     const height = vv && vv.height > 0 ? vv.height : window.innerHeight;
     if (window.innerHeight - height >= 1) return;
@@ -4149,7 +3861,7 @@ function scheduleKeyboardRelease() {
 }
 
 function scheduleViewportSync() {
-  if (viewportFrame) return;
+  if (!mounted || viewportFrame) return;
   viewportFrame = window.requestAnimationFrame(() => {
     viewportFrame = 0;
     syncViewportHeight();
@@ -4165,6 +3877,7 @@ function scheduleViewportSync() {
  * leaves the previous geometry untouched.
  */
 function syncViewportHeight() {
+  if (!mounted) return;
   const vv = window.visualViewport;
   const frame = computeViewportFrame({
     visualHeight: vv?.height,
@@ -4206,17 +3919,58 @@ function syncViewportHeight() {
   }
 }
 
-function init() {
+/** Mount the session view for one token. Called by the app router. */
+export function mountSession(token) {
+  if (!token) return;
+  unmountSession();
+  const host = $('#sessionView');
+  if (!host) return;
+  if (!sessionTemplate) sessionTemplate = host.innerHTML;
+  else host.innerHTML = sessionTemplate;
+  mounted = true;
+  mountSeq += 1;
+  state = createSessionState(String(token));
+  API_BASE = '/relay/' + encodeURIComponent(String(token));
   syncViewportHeight();
-  wireEvents();
+  wireSessionElements();
   updateHeader();
   updateConnectivityUI();
-  if (!state.token) {
-    lockSession('invalid', '');
-    return;
-  }
   openSocket();
 }
 
-if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true });
-else init();
+/** Detach the session socket/timers so the user can move to another view. */
+export function unmountSession() {
+  if (!mounted) return;
+  mounted = false;
+  mountSeq += 1;
+  const previous = state;
+  if (previous.ws) {
+    previous.ws.onopen = null; previous.ws.onmessage = null; previous.ws.onerror = null; previous.ws.onclose = null;
+    try { previous.ws.close(); } catch { /* no-op */ }
+  }
+  if (previous.reconnectTimer) window.clearTimeout(previous.reconnectTimer);
+  if (previous.heartbeatTimer) window.clearInterval(previous.heartbeatTimer);
+  if (requestWatchdogTimer) { window.clearInterval(requestWatchdogTimer); requestWatchdogTimer = null; }
+  for (const att of previous.attachments) {
+    if (att.status === 'uploading') { try { att.controller?.abort(); } catch { /* no-op */ } }
+  }
+  if (viewportFrame) { window.cancelAnimationFrame(viewportFrame); viewportFrame = 0; }
+  cancelKeyboardRelease();
+  document.documentElement.style.removeProperty('--app-height');
+  document.documentElement.classList.remove('keyboard-open');
+  document.body.classList.remove('blocker-open', 'lightbox-open', 'modal-open');
+  state = createSessionState();
+  API_BASE = '';
+  lastSessionInfoKey = '';
+  appliedViewport.height = undefined;
+  appliedViewport.keyboard = undefined;
+}
+
+export function mountedSession() { return mounted }
+export function resyncSession() { if (mounted && !state.locked) openSocket() }
+
+wireDocumentEvents();
+if (document.readyState === 'loading') {
+  // DOM is already present at module evaluation time because the module is imported
+  // by the app router after the shell has loaded. Nothing else to wait for.
+}

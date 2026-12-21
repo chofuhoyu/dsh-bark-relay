@@ -23,6 +23,7 @@ const JSON_LIMIT = 1024 * 1024
 const PASSKEY_FLOW_TTL_MS = 5 * 60_000
 const PASSKEY_FLOW_LIMIT = 200
 const MAX_ADMIN_PASSKEYS = 20
+const APP_VIEW_PATHS = new Set(['/instances', '/keys', '/links', '/storage', '/audit', '/settings'])
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -982,14 +983,12 @@ export function createRelayServer(options) {
     const invalid = !link || link.disabled_at !== null || !instance || instance.status !== 'active'
     if (rest === '') {
       if (req.method !== 'GET' && req.method !== 'HEAD') return false
-      if (invalid) {
-        const file = join(publicDir, 'relay', 'invalid.html')
-        const body = existsSync(file) ? (await import('node:fs')).readFileSync(file, 'utf8') : '<!doctype html><meta charset="utf-8"><title>已失效</title><h1>链接已失效</h1>'
-        html(res, link ? 410 : 404, body)
-      } else {
-        const file = join(publicDir, 'relay', 'index.html')
-        html(res, 200, (await import('node:fs')).readFileSync(file, 'utf8'))
-      }
+      // The session view, its invalid-link state, and every management view
+      // are rendered by the same authenticated application shell. The shell
+      // is only HTML/CSS/JS; the client uses /meta and the WebSocket to learn
+      // whether this token is still active, so keep the HTTP status accurate.
+      const appHtml = readFileSync(join(publicDir, 'admin', 'index.html'), 'utf8')
+      html(res, invalid ? (link ? 410 : 404) : 200, appHtml)
       return true
     }
     if (invalid) { json(res, 410, { code: 'revoked', message: 'This session link is no longer active.' }); return true }
@@ -1096,22 +1095,20 @@ export function createRelayServer(options) {
         json(res, 200, { ok: true, service: 'dsh-bark-relay' })
         return
       }
-      if (url.pathname === '/' || url.pathname === '/admin' || url.pathname === '/admin/') {
+      const isAppShell = url.pathname === '/' || url.pathname === '/admin' || url.pathname === '/admin/' || APP_VIEW_PATHS.has(url.pathname)
+      if (isAppShell) {
         if (req.method !== 'GET' && req.method !== 'HEAD') { json(res, 405, { code: 'method_not_allowed' }); return }
-        if (url.pathname === '/' && adminSessionFromRequest(req, { touch: false })) {
-          const next = url.searchParams.get('next') ?? ''
-          if (next.startsWith('/') && !next.startsWith('//') && !next.includes('\\')) redirect(res, next, 302)
-          else redirect(res, '/admin/', 302)
-          return
-        }
-        if (url.pathname === '/' && req.method === 'GET') {
-          const file = join(publicDir, 'admin', 'index.html')
-          html(res, 200, (await import('node:fs')).readFileSync(file, 'utf8'))
-          return
-        }
         if (url.pathname === '/admin') { redirect(res, '/admin/', 301); return }
-        const file = join(publicDir, 'admin', 'index.html')
-        html(res, 200, (await import('node:fs')).readFileSync(file, 'utf8'))
+        // The login view is served by this same shell at `/`. Every other app
+        // path, including a session deep link, is protected server-side by the
+        // passkey-backed account session before any shell is sent.
+        const signedIn = Boolean(adminSessionFromRequest(req, { touch: false }))
+        if (!signedIn && url.pathname !== '/' && url.pathname !== '/admin/') {
+          redirect(res, `/?next=${encodeURIComponent(url.pathname + url.search)}`, 302)
+          return
+        }
+        const appHtml = readFileSync(join(publicDir, 'admin', 'index.html'), 'utf8')
+        html(res, 200, appHtml)
         return
       }
       if (url.pathname.startsWith('/admin/assets/')) {
@@ -1122,10 +1119,14 @@ export function createRelayServer(options) {
       if (url.pathname.startsWith('/admin/api/')) { await handleAdminApi(req, res, url); return }
       if (url.pathname.startsWith('/relay/')) {
         if (await handleRelayHttp(req, res, url)) return
-        // Do not reflect arbitrary relay paths. A known session page path is handled above.
-        if (/^\/relay\/[A-Za-z0-9_-]+$/.test(url.pathname)) {
-          const file = join(publicDir, 'relay', 'invalid.html')
-          html(res, 404, (await import('node:fs')).readFileSync(file, 'utf8'))
+        // Malformed or unknown token paths render the unified app's invalid
+        // state too, after the same account check as every other app route.
+        if (/^\/relay\/[A-Za-z0-9_-]+\/?$/.test(url.pathname) && (req.method === 'GET' || req.method === 'HEAD')) {
+          if (!adminSessionFromRequest(req, { touch: false })) {
+            redirect(res, `/?next=${encodeURIComponent(url.pathname)}`, 302)
+            return
+          }
+          html(res, 404, readFileSync(join(publicDir, 'admin', 'index.html'), 'utf8'))
           return
         }
         json(res, 404, { code: 'not_found', message: 'Not found' })

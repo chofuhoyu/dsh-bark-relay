@@ -1,29 +1,36 @@
-/* DSH Relay — Admin Console
+/* DSH Relay — unified workspace app
  * Pure ES module. No external dependencies. All API data is treated as untrusted.
+ * One router and one shell cover the session directory, sessions, and management.
  */
 
 const VIEW_META = {
-  overview: { title: '概览', kicker: 'OVERVIEW', desc: '' },
-  instances: { title: 'DSH 实例', kicker: 'INSTANCES', desc: '查看每个接入中继的 DSH 实例、插件版本与实时连接状态。重命名仅影响控制台显示。' },
+  sessions: { title: '会话', kicker: 'SESSIONS', desc: '选择一台在线的 DSH 实例，进入工作区继续已有会话，或新建一个会话。' },
+  instances: { title: '实例', kicker: 'INSTANCES', desc: '查看每台已接入的 DSH 实例、插件版本和连接状态。重命名只影响这里显示的名称。' },
   keys: { title: '连接密钥', kicker: 'ENROLLMENT KEYS', desc: '生成一次性连接密钥，让新的 DSH 实例安全接入中继。密钥明文只在创建时显示一次。' },
-  links: { title: '会话链接', kicker: 'SESSION LINKS', desc: '管理发送到 Bark 通知中的会话入口。令牌等同访问凭证，默认脱敏显示；可随时重置或停用。' },
-  remote: { title: '远程会话', kicker: 'REMOTE DSH', desc: '选择在线 DSH 实例的工作区与已有会话，或在一个工作区创建全新的会话。新建会话不会携带当前上下文。' },
-  storage: { title: '实例存储', kicker: 'SESSION STORAGE', desc: '查看中继为每个 DSH 实例保存的会话快照与占用空间，并清理单个会话、单个实例或全部缓存。' },
-  audit: { title: '审计日志', kicker: 'AUDIT TRAIL', desc: '追踪管理员操作、实例接入与链接变更。事件详情以 JSON 记录，便于核对与排查。' },
-  settings: { title: '设置', kicker: 'SETTINGS', desc: '管理中继公开地址、临时上传时限，以及管理员通行密钥与登录会话。' },
+  links: { title: '会话链接', kicker: 'SESSION LINKS', desc: '管理发送到 Bark 通知中的会话链接。链接默认脱敏显示，可随时重置或停用。' },
+  storage: { title: '实例存储', kicker: 'SESSION STORAGE', desc: '查看中继为每台 DSH 实例保存的会话快照与占用空间，并清理单个会话、单台实例或全部缓存。' },
+  audit: { title: '审计日志', kicker: 'AUDIT TRAIL', desc: '追踪账号操作、实例接入与链接变更。事件详情以 JSON 记录，便于核对与排查。' },
+  settings: { title: '设置', kicker: 'SETTINGS', desc: '管理中继公开地址、临时上传时限，以及通行密钥与登录会话。' },
 };
 
+const VIEW_PATHS = {
+  sessions: '/', instances: '/instances', keys: '/keys', links: '/links',
+  storage: '/storage', audit: '/audit', settings: '/settings',
+};
+const PATH_VIEWS = Object.fromEntries(Object.entries(VIEW_PATHS).map(([view, path]) => [path, view]));
+const LEGACY_VIEWS = { overview: 'sessions', remote: 'sessions', ...Object.fromEntries(Object.keys(VIEW_META).map(view => [view, view])) };
+
 const AUDIT_META = {
-  'admin.created': { label: '完成控制台初始化', category: 'auth' },
-  'admin.logged_in': { label: '管理员登录成功', category: 'auth' },
-  'admin.logged_out': { label: '管理员退出登录', category: 'auth' },
-  'admin.login_failed': { label: '管理员登录失败', category: 'auth', danger: true },
+  'admin.created': { label: '完成首次初始化', category: 'auth' },
+  'admin.logged_in': { label: '登录成功', category: 'auth' },
+  'admin.logged_out': { label: '退出登录', category: 'auth' },
+  'admin.login_failed': { label: '登录失败', category: 'auth', danger: true },
   'admin.setup_failed': { label: '初始化码验证失败', category: 'auth', danger: true },
-  'admin.passkey_added': { label: '添加管理员通行密钥', category: 'auth' },
-  'admin.passkey_removed': { label: '删除管理员通行密钥', category: 'auth', danger: true },
-  'admin.passkey_renamed': { label: '重命名管理员通行密钥', category: 'auth' },
-  'admin.password_changed': { label: '管理员修改密码', category: 'auth' },
-  'admin.session_revoked': { label: '撤销管理员会话', category: 'auth', danger: true },
+  'admin.passkey_added': { label: '添加通行密钥', category: 'auth' },
+  'admin.passkey_removed': { label: '删除通行密钥', category: 'auth', danger: true },
+  'admin.passkey_renamed': { label: '重命名通行密钥', category: 'auth' },
+  'admin.password_changed': { label: '修改密码', category: 'auth' },
+  'admin.session_revoked': { label: '撤销登录会话', category: 'auth', danger: true },
   'admin.totp_enabled': { label: '启用二次验证', category: 'auth' },
   'admin.totp_disabled': { label: '关闭二次验证', category: 'auth', danger: true },
   'enrollment_key.created': { label: '生成连接密钥', category: 'key' },
@@ -101,9 +108,12 @@ const state = {
   passkeys: null,
   username: '',
   role: '',
-  remote: { instanceId: '', workspaceId: '', catalog: null, loading: false, error: '', busySessionId: '', creatingWorkspaceId: '' },
+  directory: { instanceId: '', workspaceId: '', catalog: null, loading: false, error: '', busySessionId: '', creatingWorkspaceId: '', loadedOnce: false },
   storage: null,
-  currentView: 'overview',
+  currentView: 'sessions',
+  currentToken: '',
+  activeSession: null,
+  routeSeq: 0,
   navSeq: 0,
   viewLoading: false,
   viewError: null,
@@ -753,10 +763,34 @@ function safeNextPath() {
 
 function finishSignIn(data, { toast = '' } = {}) {
   const next = safeNextPath();
-  if (next) { window.location.replace(next); return; }
-  history.replaceState(null, '', '/admin/');
+  if (next) history.replaceState(null, '', next);
+  normalizeAppLocation();
   enterAdmin({ csrf: data.csrf, passkeyCount: data.passkeyCount, username: data.username, role: data.role });
   if (toast) showToast(toast, 'success');
+}
+
+/** Map legacy `/admin/#view` bookmarks onto the unified path routes. */
+function normalizeAppLocation() {
+  let path = location.pathname.replace(/\/+$/, '') || '/';
+  let search = location.search;
+  const hash = location.hash.replace(/^#\/?/, '');
+  if (path === '/admin') path = '/';
+  else if (path.startsWith('/admin/')) {
+    const rest = path.slice('/admin/'.length);
+    path = rest && PATH_VIEWS[`/${rest}`] ? `/${rest}` : '/';
+  }
+  if (hash) {
+    const view = LEGACY_VIEWS[hash];
+    if (view) {
+      path = VIEW_PATHS[view] || '/';
+      search = '';
+    }
+  }
+  if (path === '/sessions') path = '/';
+  const target = `${path}${search}`;
+  if (target !== `${location.pathname}${location.search}${location.hash}`) {
+    history.replaceState(null, '', target);
+  }
 }
 
 function readSessionNotice() {
@@ -783,14 +817,14 @@ function renderLogin(notice = '') {
       <div class="field">
         <span class="field-label" id="loginUsernameLabel">用户名</span>
         <output class="input auth-account-value" id="loginUsername" aria-labelledby="loginUsernameLabel">${esc(state.boot?.username || 'chofu')}</output>
-        <p class="field-hint">当前中继只有一个账号，默认拥有管理员权限。</p>
+        <p class="field-hint">当前中继只有一个账号 chofu；登录后可进入会话与管理页面。</p>
       </div>
       <button class="btn btn-primary btn-block btn-lg auth-submit" type="submit" id="loginPasskeyBtn">
         ${icon('shieldCheck', 18)}<span>使用通行密钥登录</span>${icon('arrowRight', 17, 'arrow')}
       </button>
       <div class="auth-hint-box">
         ${icon('info', 16)}
-        <p>首次使用请在服务器终端执行 <code>npm run cli -- bootstrap</code>，再刷新本页用初始化码创建第一个管理员通行密钥。</p>
+        <p>首次使用请在服务器终端执行 <code>npm run cli -- bootstrap</code>，再刷新本页用初始化码创建第一个通行密钥。</p>
       </div>
     </form>
     <p class="auth-footnote">通行密钥由浏览器或密码管理器保存，私钥不会发送到中继服务器。连续尝试次数受限。</p>`;
@@ -841,14 +875,14 @@ function renderSetup() {
     <form id="setupForm" class="auth-form" novalidate>
       <div class="auth-card-head">
         <p class="auth-card-eyebrow">First-run setup</p>
-        <h2>创建管理员通行密钥</h2>
-        <p class="auth-card-sub">这是第一次启动。输入服务器终端显示的一次性初始化码，然后为管理员创建第一个通行密钥。</p>
+        <h2>创建通行密钥</h2>
+        <p class="auth-card-sub">这是第一次启动。输入服务器终端显示的一次性初始化码，然后为账号 chofu 创建第一个通行密钥。</p>
       </div>
       <div id="setupAlert" class="form-alert" role="alert" aria-live="assertive" hidden></div>
       <div class="field">
         <span class="field-label" id="setupUsernameLabel">账号</span>
         <output class="input auth-account-value" id="setupUsername" aria-labelledby="setupUsernameLabel">${esc(state.boot?.username || 'chofu')}</output>
-        <p class="field-hint">第一个通行密钥创建后，chofu 就是统一的管理员账号。</p>
+        <p class="field-hint">第一个通行密钥创建后，chofu 就是统一账号。</p>
       </div>
       <div class="field">
         <label class="field-label" for="setupCode">一次性初始化码</label>
@@ -886,12 +920,12 @@ async function handleSetupSubmit(event) {
       method: 'POST', body: { flowId: options.flowId, response: registrationCredentialJSON(credential) },
     });
     if (submit?.isConnected) setBusy(submit, false);
-    finishSignIn(data, { toast: '管理员通行密钥已创建，欢迎使用 DSH Relay。' });
+    finishSignIn(data, { toast: '通行密钥已创建，欢迎使用 DSH Relay。' });
   } catch (error) {
     if (submit?.isConnected) setBusy(submit, false);
     if (error?.status === 409) {
       state.boot = { ...(state.boot || {}), setupRequired: false };
-      showToast('管理员已经初始化，请直接登录。', 'info');
+      showToast('已经初始化，请直接登录。', 'info');
       renderLogin();
       return;
     }
@@ -915,7 +949,7 @@ function renderAuthError(error) {
     <div class="auth-form">
       <button type="button" class="btn btn-primary btn-block btn-lg auth-submit" data-action="retry-boot">${icon('refresh', 17)}<span>重新连接</span></button>
     </div>
-    <p class="auth-footnote">如果你正在配置反向代理，请确认 /admin/ 与 /admin/api/ 均已正确转发。</p>`;
+    <p class="auth-footnote">如果你正在配置反向代理，请确认应用页面与 /admin/api/ 均已正确转发。</p>`;
 }
 
 async function rawBootstrap() {
@@ -927,7 +961,7 @@ async function rawBootstrap() {
   }
   const data = await parseResponse(res);
   if (!res.ok || !data || typeof data !== 'object') {
-    throw new UiError((data && data.message) || `无法获取控制台状态（HTTP ${res.status}）。`, res.status, 'bootstrap_failed');
+    throw new UiError((data && data.message) || `无法获取 DSH Relay 状态（HTTP ${res.status}）。`, res.status, 'bootstrap_failed');
   }
   return data;
 }
@@ -950,11 +984,8 @@ async function boot() {
     }
     if (info.authenticated) {
       const next = safeNextPath();
-      if (next) { window.location.replace(next); return; }
-      if (location.pathname === '/' || location.pathname === '/admin') {
-        window.location.replace('/admin/');
-        return;
-      }
+      if (next) history.replaceState(null, '', next);
+      normalizeAppLocation();
       try {
         const me = await api('/admin/api/me', { quietAuth: true });
         enterAdmin(me);
@@ -982,12 +1013,9 @@ function enterAdmin(me) {
   }
   revealAppShell();
   updateSidebarMeta();
-  const rawHash = location.hash.replace(/^#\/?/, '');
-  if (!Object.prototype.hasOwnProperty.call(VIEW_META, rawHash)) {
-    history.replaceState(null, '', `${location.pathname}${location.search}#overview`);
-  }
+  normalizeAppLocation();
   connectLive();
-  handleRoute({ initial: true });
+  void handleRoute({ initial: true });
 }
 
 /* --------------------------------------------------------------------------
@@ -1157,17 +1185,24 @@ function handleLiveMessage(message) {
     const fingerprint = overviewFingerprint(message.data);
     const changed = fingerprint !== state.lastLiveFp;
     state.lastLiveFp = fingerprint;
+    const beforeInstances = asArray(state.instances).map((item) => `${item.id}:${item.online ? 1 : 0}:${item.plugin_version || ''}`).join('|');
     applyOverviewMeta(message.data);
     if (Array.isArray(message.data.instances)) state.instances = message.data.instances;
     if (Array.isArray(message.data.links)) state.links = message.data.links;
+    const afterInstances = asArray(state.instances).map((item) => `${item.id}:${item.online ? 1 : 0}:${item.plugin_version || ''}`).join('|');
+    if (beforeInstances !== afterInstances) scheduleDirectoryRefresh();
     if (!state.authenticated || state.viewLoading) return;
     const view = state.currentView;
-    if ((view === 'overview' || view === 'instances' || view === 'links') && canLiveRerender()) {
+    if ((view === 'instances' || view === 'links') && canLiveRerender()) {
+      renderCurrentView();
+    } else if (view === 'sessions' && changed && canLiveRerender()) {
       renderCurrentView();
     } else if (view === 'audit' && changed) {
       scheduleAuditLiveRefresh();
     } else if (view === 'settings' && changed) {
       updatePasskeyBadgeOnly();
+    } else if (view === 'session' && changed) {
+      renderSidebarDirectory();
     }
   } else if (message.type === 'pong') {
     // Keepalive acknowledgement; nothing to render.
@@ -1181,9 +1216,41 @@ function updatePasskeyBadgeOnly() {
   badge.textContent = `${state.passkeyCount} 个通行密钥`;
 }
 
-function parseViewHash() {
-  const raw = location.hash.replace(/^#\/?/, '');
-  return Object.prototype.hasOwnProperty.call(VIEW_META, raw) ? raw : 'overview';
+let sessionModulePromise = null;
+
+function getSessionModule() {
+  if (!sessionModulePromise) sessionModulePromise = import('/relay/assets/session.js');
+  return sessionModulePromise;
+}
+
+function parseAppRoute() {
+  let path = location.pathname.replace(/\/+$/, '') || '/';
+  if (path === '/admin') path = '/';
+  else if (path.startsWith('/admin/')) {
+    const rest = path.slice('/admin/'.length);
+    path = rest ? `/${rest}` : '/';
+  }
+  if (path === '/sessions') path = '/';
+  const tokenMatch = /^\/relay\/([^/]+)$/.exec(path);
+  if (tokenMatch) {
+    let token = tokenMatch[1];
+    try { token = decodeURIComponent(token); } catch { /* keep raw */ }
+    return { name: 'session', token };
+  }
+  if (path === '/') return { name: 'sessions' };
+  if (PATH_VIEWS[path]) return { name: PATH_VIEWS[path] };
+  return { name: 'sessions', unknown: true };
+}
+
+async function navigate(target, { replace = false } = {}) {
+  if (typeof target !== 'string' || !target.startsWith('/') || target.startsWith('//')) return;
+  let url;
+  try { url = new URL(target, location.origin); } catch { return; }
+  if (url.origin !== location.origin) return;
+  const next = `${url.pathname}${url.search}${url.hash}`;
+  if (replace) history.replaceState(null, '', next);
+  else history.pushState(null, '', next);
+  await handleRoute();
 }
 
 function updateNav(view) {
@@ -1192,7 +1259,14 @@ function updateNav(view) {
     link.classList.toggle('active', active);
     if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
   });
-  const meta = VIEW_META[view] || VIEW_META.overview;
+  const sessionTitleLink = $('#sideSessionsTitle');
+  if (sessionTitleLink) sessionTitleLink.classList.toggle('active', view === 'session' || view === 'sessions');
+  if (view === 'session') {
+    const section = $('#topbarSection');
+    if (section) section.textContent = state.activeSession?.instanceLabel || '会话';
+    return;
+  }
+  const meta = VIEW_META[view] || VIEW_META.sessions;
   const section = $('#topbarSection');
   const title = $('#topbarTitle');
   if (section) section.textContent = meta.title;
@@ -1200,18 +1274,119 @@ function updateNav(view) {
   document.title = `${meta.title} · DSH Relay`;
 }
 
-function handleRoute({ initial = false } = {}) {
-  if (!state.authenticated) return;
-  closeNav();
-  const view = parseViewHash();
-  const raw = location.hash.replace(/^#\/?/, '');
-  if (raw !== view) history.replaceState(null, '', `${location.pathname}${location.search}#${view}`);
-  if (!initial && view === state.currentView) return;
-  state.currentView = view;
+function applySessionChrome(active) {
+  const stylesheet = $('#sessionStylesheet');
+  if (stylesheet) stylesheet.media = active ? 'all' : 'not all';
+  document.body.classList.toggle('relay-body', active);
+  document.body.classList.toggle('session-active', active);
+  const viewRoot = $('#viewRoot');
+  const sessionView = $('#sessionView');
+  if (viewRoot) viewRoot.hidden = active;
+  if (sessionView) sessionView.hidden = !active;
+  const livePill = $('#livePill');
+  const statusPill = $('#statusPill');
+  const lastUpdated = $('#lastUpdated');
+  const topbarTitle = $('#topbarTitle');
+  const sessionTitle = $('#sessionTitle');
+  const kicker = $('#topbarKicker');
+  if (livePill) livePill.hidden = active;
+  if (statusPill) statusPill.hidden = !active;
+  if (lastUpdated) lastUpdated.hidden = active;
+  if (topbarTitle) topbarTitle.hidden = active;
+  if (sessionTitle) sessionTitle.hidden = !active;
+  if (kicker) kicker.textContent = 'DSH Relay';
+}
+
+function leaveSessionRoute() {
+  const wasSession = state.currentView === 'session' || Boolean(state.currentToken);
+  if (!wasSession) return;
+  if (state.sessionApi) state.sessionApi.unmountSession();
+  state.currentToken = '';
+  state.activeSession = null;
+  applySessionChrome(false);
+}
+
+async function enterSessionRoute(token, seq) {
+  if (state.currentView === 'session' && state.currentToken === token && state.sessionApi?.mountedSession?.()) return;
+  state.currentView = 'session';
+  state.currentToken = token;
+  state.activeSession = null;
   state.viewError = null;
   state.viewLoading = false;
-  updateNav(view);
-  loadView(view, { skeleton: true });
+  updateNav('session');
+  let moduleApi;
+  try {
+    moduleApi = await getSessionModule();
+  } catch (error) {
+    if (seq !== state.routeSeq) return;
+    showToast(error?.message || '无法加载会话页面，请刷新后重试。', 'error');
+    return;
+  }
+  if (seq !== state.routeSeq || state.currentToken !== token || state.currentView !== 'session') return;
+  state.sessionApi = moduleApi;
+  applySessionChrome(true);
+  moduleApi.mountSession(token);
+  renderSidebarDirectory();
+}
+
+async function handleRoute({ initial = false } = {}) {
+  if (!state.authenticated) return;
+  closeNav();
+  const seq = ++state.routeSeq;
+  const route = parseAppRoute();
+  if (route.name === 'session') {
+    await enterSessionRoute(route.token, seq);
+    return;
+  }
+  leaveSessionRoute();
+  if (route.unknown) {
+    history.replaceState(null, '', '/');
+    route.name = 'sessions';
+  }
+  if (!initial && route.name === state.currentView) {
+    updateNav(route.name);
+    return;
+  }
+  state.currentView = route.name;
+  state.currentToken = '';
+  state.viewError = null;
+  state.viewLoading = false;
+  updateNav(route.name);
+  renderSidebarDirectory();
+  if (route.name === 'sessions') {
+    await loadView('sessions', { skeleton: true });
+  } else {
+    await loadView(route.name, { skeleton: true });
+    if (seq === state.routeSeq && state.authenticated) void loadDirectory();
+  }
+}
+
+function handleSessionInfo(event) {
+  if (state.currentView !== 'session') return;
+  const detail = event.detail && typeof event.detail === 'object' ? event.detail : null;
+  if (!detail || detail.token !== state.currentToken) return;
+  const previous = state.activeSession || {};
+  state.activeSession = {
+    ...previous,
+    token: detail.token,
+    title: typeof detail.title === 'string' && detail.title ? detail.title : previous.title,
+    sessionId: typeof detail.sessionId === 'string' && detail.sessionId ? detail.sessionId : previous.sessionId,
+    instanceId: typeof detail.instanceId === 'string' && detail.instanceId ? detail.instanceId : previous.instanceId,
+    instanceLabel: typeof detail.instanceLabel === 'string' ? detail.instanceLabel : previous.instanceLabel,
+  };
+  const section = $('#topbarSection');
+  if (section) section.textContent = state.activeSession.instanceLabel || '会话';
+  renderSidebarDirectory();
+  if (state.activeSession.instanceId && state.activeSession.instanceId !== state.directory.instanceId) {
+    state.directory.instanceId = state.activeSession.instanceId;
+    state.directory.workspaceId = '';
+    state.directory.catalog = null;
+    state.directory.error = '';
+    renderDirectorySurfaces();
+    void loadDirectory();
+  } else if (state.activeSession.instanceId && !state.directory.catalog && !state.directory.loading) {
+    void loadDirectory();
+  }
 }
 
 /* --------------------------------------------------------------------------
@@ -1223,7 +1398,7 @@ function skeletonLine(width = '100%', height = 12) {
 }
 
 function renderSkeleton(view) {
-  const meta = VIEW_META[view] || VIEW_META.overview;
+  const meta = VIEW_META[view] || VIEW_META.sessions;
   if (view === 'overview') {
     return `
       <div class="skeleton-page" aria-busy="true" aria-label="正在加载概览">
@@ -1258,7 +1433,7 @@ function renderSkeleton(view) {
 }
 
 function renderViewError(view, error) {
-  const meta = VIEW_META[view] || VIEW_META.overview;
+  const meta = VIEW_META[view] || VIEW_META.sessions;
   return `
     <div class="view-head">
       <div class="view-head-copy">
@@ -1277,8 +1452,44 @@ function renderViewError(view, error) {
     </div>`;
 }
 
-function remoteInstances() {
+function directoryInstances() {
   return asArray(state.instances).length > 0 ? asArray(state.instances) : asArray(state.overview?.instances);
+}
+
+function activeDirectoryInstances() {
+  return directoryInstances().filter((item) => item && item.status !== 'revoked');
+}
+
+function directorySessionTitle(session) {
+  return String(session?.title || '').trim() || '未命名会话';
+}
+
+function directorySessionMeta(session) {
+  const bits = [];
+  if (session.running) bits.push('运行中');
+  else if (session.blank) bits.push('新会话');
+  if (session.updatedAt) bits.push(`更新于 ${fmtShort(session.updatedAt)}`);
+  return bits.join(' · ') || '已有会话';
+}
+
+function renderDirectoryInstanceCard(instance) {
+  const active = instance.id === state.directory.instanceId;
+  const versions = [
+    instance.plugin_version ? `插件 ${instance.plugin_version}` : '',
+    instance.dsh_version ? `DSH ${instance.dsh_version}` : '',
+  ].filter(Boolean).join(' · ') || '版本未上报';
+  const initial = Array.from(labelOfInstance(instance).trim())[0] || 'D';
+  return `<button type="button" class="instance-card ${active ? 'is-active' : ''}" data-action="select-directory-instance" data-id="${esc(instance.id)}" aria-pressed="${active ? 'true' : 'false'}">
+    <span class="instance-card-avatar" aria-hidden="true">${esc(initial.toUpperCase())}</span>
+    <span class="instance-card-copy">
+      <strong title="${esc(labelOfInstance(instance))}">${esc(labelOfInstance(instance))}</strong>
+      <span>${esc(versions)}</span>
+    </span>
+    <span class="instance-card-side">
+      <span class="status-pill tone-online">在线</span>
+      <span class="instance-card-go">${active ? '已进入' : '进入'}${icon('arrowRight', 12)}</span>
+    </span>
+  </button>`;
 }
 
 function renderRemoteWorkspaceButton(workspace, active) {
@@ -1293,150 +1504,369 @@ function renderRemoteWorkspaceButton(workspace, active) {
   </button>`;
 }
 
-function renderRemoteSessionButton(session) {
-  const title = String(session.title || '').trim() || '未命名会话';
-  const bits = [];
-  if (session.running) bits.push('运行中');
-  else if (session.blank) bits.push('空白会话');
-  if (session.updatedAt) bits.push(`更新于 ${fmtShort(session.updatedAt)}`);
-  return `<button type="button" class="remote-session" data-action="open-remote-session" data-session-id="${esc(session.sessionId)}" data-title="${esc(title)}">
+function renderRemoteSessionButton(session, instanceId = state.directory.instanceId) {
+  const title = directorySessionTitle(session);
+  return `<button type="button" class="remote-session" data-action="open-remote-session" data-instance-id="${esc(instanceId)}" data-session-id="${esc(session.sessionId)}" data-title="${esc(title)}">
     <span class="remote-session-dot ${session.running ? 'is-running' : ''}" aria-hidden="true"></span>
     <span class="remote-session-copy">
       <strong>${esc(title)}</strong>
-      <span>${esc(bits.join(' · ') || '已有会话')}</span>
+      <span>${esc(directorySessionMeta(session))}</span>
     </span>
     ${icon('chevronRight', 17)}
   </button>`;
 }
 
-function renderRemote() {
-  const meta = VIEW_META.remote;
-  const instances = remoteInstances().filter((item) => item.status !== 'revoked' || item.id === state.remote.instanceId);
-  const selectedInstance = instances.find((item) => item.id === state.remote.instanceId);
-  const catalog = state.remote.catalog;
+function renderDirectoryLoading(label = '') {
+  return `<div class="empty-state directory-state" aria-busy="true"><span class="spinner" aria-hidden="true"></span><h3>正在读取${label ? `「${esc(label)}」的` : ''}工作区…</h3><p>工作区与会话目录由在线的 DSH 实例实时提供。</p></div>`;
+}
+
+function renderDirectoryBody(selectedInstance) {
+  const dir = state.directory;
+  const catalog = dir.catalog;
   const workspaces = asArray(catalog?.workspaces);
   const otherSessions = asArray(catalog?.otherSessions);
-  let workspace = workspaces.find((item) => item.id === state.remote.workspaceId) || workspaces[0] || null;
-  if (workspace && workspace.id !== state.remote.workspaceId) state.remote.workspaceId = workspace.id;
-  const options = instances.map((item) => `<option value="${esc(item.id)}" ${item.id === state.remote.instanceId ? 'selected' : ''}>${esc(item.label || '未命名实例')}${item.online ? '' : ' · 离线'}</option>`).join('');
-  const workspaceButtons = workspaces.map((item) => renderRemoteWorkspaceButton(item, workspace?.id === item.id)).join('');
-  const sessionButtons = workspace ? asArray(workspace.sessions).map(renderRemoteSessionButton).join('') : '';
-  let body = '';
-  if (instances.length === 0) {
-    body = `<div class="empty-state"><span class="empty-icon">${icon('server', 24)}</span><h3>还没有已配对的 DSH 实例</h3><p>先在「连接密钥」中生成连接密钥，并在 DSH 的 Bark 通知设置里完成配对。</p></div>`;
-  } else if (!selectedInstance) {
-    body = `<div class="empty-state"><span class="empty-icon">${icon('server', 24)}</span><h3>请选择一个 DSH 实例</h3></div>`;
-  } else if (!selectedInstance.online) {
-    body = `<div class="empty-state"><span class="empty-icon">${icon('wifiOff', 24)}</span><h3>DSH 实例当前离线</h3><p>离线时无法读取实时的<strong>工作区与会话列表</strong>。已缓存的会话历史仍可从会话链接查看；实例重新连接后再刷新这里。</p></div>`;
-  } else if (state.remote.error) {
-    body = `<div class="empty-state"><span class="empty-icon orange">${icon('alert', 24)}</span><h3>无法读取工作区</h3><p>${esc(state.remote.error)}</p><button type="button" class="btn btn-primary btn-sm" data-action="refresh-remote">${icon('refresh', 15)}<span>重试</span></button></div>`;
-  } else if (catalog) {
-    body = `<div class="remote-layout">
-      <aside class="remote-workspaces" aria-label="工作区">
-        <div class="remote-section-head">
-          <div><p class="remote-kicker">WORKSPACES</p><h2>工作区</h2></div>
-          <span class="remote-count-pill">${workspaces.length}</span>
-        </div>
-        <div class="remote-workspace-list">
-          ${workspaceButtons || `<p class="remote-empty">这个实例还没有登记的工作区。<br>在 DSH 中添加并打开一个工作区后，再回到这里刷新。</p>`}
-        </div>
-      </aside>
-      <div class="remote-sessions-col">
-        ${workspace ? `<div class="remote-session-head">
-          <div class="remote-session-head-copy">
-            <p class="remote-kicker">SELECTED WORKSPACE</p>
-            <h2>${esc(workspace.title || '未命名工作区')}</h2>
-            <p class="remote-workspace-path" title="${esc(workspace.path || '')}">${esc(workspace.path || '')}</p>
-          </div>
-          <button type="button" class="btn btn-primary remote-create-btn" data-action="create-remote-session" data-workspace-id="${esc(workspace.id)}" data-workspace-title="${esc(workspace.title || '')}">${icon('messagePlus', 16)}<span>新建空白会话</span></button>
-        </div>
-        <div class="remote-session-list">
-          ${sessionButtons || `<div class="remote-session-empty"><strong>这个工作区还没有会话</strong><span>点击「新建空白会话」开启一个不带当前上下文的新对话。</span></div>`}
-        </div>` : `<div class="empty-state"><span class="empty-icon">${icon('folder', 24)}</span><h3>选择左侧工作区</h3><p>选中后可以查看该工作区里的会话，或新建一个空白会话。</p></div>`}
-        ${otherSessions.length ? `<div class="remote-other">
-          <div class="remote-section-head"><div><p class="remote-kicker">OTHER SESSIONS</p><h2>未归入工作区的会话</h2></div><span class="remote-count-pill">${otherSessions.length}</span></div>
-          <div class="remote-session-list">${otherSessions.map(renderRemoteSessionButton).join('')}</div>
-        </div>` : ''}
-      </div>
-    </div>`;
+  if (!selectedInstance.online) {
+    return `<div class="empty-state"><span class="empty-icon">${icon('wifiOff', 24)}</span><h3>${esc(labelOfInstance(selectedInstance))} 当前离线</h3><p>离线时无法读取实时的<strong>工作区与会话列表</strong>。已缓存的会话历史仍可从会话链接查看；实例重新上线后这里会自动恢复。</p><button type="button" class="btn btn-primary btn-sm" data-action="refresh-remote">${icon('refresh', 15)}<span>重新检查</span></button></div>`;
   }
-  return `
-    <div class="view-head">
+  if (dir.error && !catalog) {
+    return `<div class="empty-state"><span class="empty-icon orange">${icon('alert', 24)}</span><h3>无法读取工作区</h3><p>${esc(dir.error)}</p><button type="button" class="btn btn-primary btn-sm" data-action="refresh-remote">${icon('refresh', 15)}<span>重试</span></button></div>`;
+  }
+  if (!catalog) return renderDirectoryLoading(labelOfInstance(selectedInstance));
+  let workspace = workspaces.find((item) => item.id === dir.workspaceId) || workspaces[0] || null;
+  if (workspace && workspace.id !== dir.workspaceId) dir.workspaceId = workspace.id;
+  const workspaceButtons = workspaces.map((item) => renderRemoteWorkspaceButton(item, workspace?.id === item.id)).join('');
+  const sessionButtons = workspace ? asArray(workspace.sessions).map((item) => renderRemoteSessionButton(item)).join('') : '';
+  const creating = dir.creatingWorkspaceId && dir.creatingWorkspaceId === workspace?.id;
+  return `<div class="remote-layout">
+    <aside class="remote-workspaces" aria-label="工作区">
+      <div class="remote-section-head">
+        <div><p class="remote-kicker">工作区</p><h2>选择工作区</h2></div>
+        <span class="remote-count-pill">${workspaces.length}</span>
+      </div>
+      <div class="remote-workspace-list">
+        ${workspaceButtons || `<p class="remote-empty">这个实例还没有登记的工作区。<br>在 DSH 中添加并打开一个工作区后，再回到这里刷新。</p>`}
+      </div>
+    </aside>
+    <div class="remote-sessions-col">
+      ${workspace ? `<div class="remote-session-head">
+        <div class="remote-session-head-copy">
+          <p class="remote-kicker">当前工作区</p>
+          <h2>${esc(workspace.title || '未命名工作区')}</h2>
+          <p class="remote-workspace-path" title="${esc(workspace.path || '')}">${esc(workspace.path || '')}</p>
+        </div>
+        <button type="button" class="btn btn-primary remote-create-btn" data-action="create-remote-session" data-instance-id="${esc(selectedInstance.id)}" data-workspace-id="${esc(workspace.id)}" data-workspace-title="${esc(workspace.title || '')}" data-confirm="1" ${creating ? 'disabled' : ''}>${creating ? '<span class="spinner spinner-sm" aria-hidden="true"></span>' : icon('messagePlus', 16)}<span>${creating ? '正在创建…' : '新建会话'}</span></button>
+      </div>
+      <div class="remote-session-list">
+        ${sessionButtons || `<div class="remote-session-empty"><strong>这个工作区还没有会话</strong><span>点击「新建会话」创建一个不带当前上下文的新对话。</span></div>`}
+      </div>` : `<div class="empty-state"><span class="empty-icon">${icon('folder', 24)}</span><h3>选择左侧工作区</h3><p>选中后可以查看该工作区里的会话，或新建一个会话。</p></div>`}
+      ${otherSessions.length ? `<div class="remote-other">
+        <div class="remote-section-head"><div><p class="remote-kicker">未归入工作区</p><h2>其他会话</h2></div><span class="remote-count-pill">${otherSessions.length}</span></div>
+        <div class="remote-session-list">${otherSessions.map((item) => renderRemoteSessionButton(item)).join('')}</div>
+      </div>` : ''}
+    </div>
+  </div>`;
+}
+
+function renderSessions() {
+  const meta = VIEW_META.sessions;
+  const instances = activeDirectoryInstances();
+  const online = instances.filter((item) => item.online);
+  const offline = instances.filter((item) => !item.online);
+  const selected = instances.find((item) => item.id === state.directory.instanceId) || null;
+  const summaryText = instances.length === 0 ? '等待实例接入' : `${online.length} 台在线 · ${instances.length} 台已接入`;
+  const head = `
+    <div class="view-head sessions-head">
       <div class="view-head-copy">
         <p class="eyebrow">${esc(meta.kicker)}</p>
         <h1>${esc(meta.title)}</h1>
         <p>${esc(meta.desc)}</p>
       </div>
       <div class="view-actions">
-        <button type="button" class="btn btn-soft btn-sm" data-action="refresh-remote">${icon('refresh', 15)}<span>刷新目录</span></button>
+        <span class="sessions-summary ${online.length ? '' : 'is-empty'}"><i aria-hidden="true"></i>${esc(summaryText)}</span>
+        <button type="button" class="btn btn-soft btn-sm" data-action="refresh-directory">${icon('refresh', 15)}<span>刷新目录</span></button>
       </div>
+    </div>`;
+
+  if (instances.length === 0) {
+    return `<div class="sessions-home">${head}
+      <section class="panel sessions-empty">
+        <div class="empty-state">
+          <span class="empty-icon">${icon('server', 24)}</span>
+          <h3>还没有已接入的 DSH 实例</h3>
+          <p>生成一次连接密钥，在 DSH 的 Bark 通知设置里完成配对。实例上线后，这里会显示它的工作区和会话。</p>
+          <a class="btn btn-primary btn-sm" href="/keys">${icon('key', 15)}<span>生成连接密钥</span></a>
+        </div>
+      </section>
+    </div>`;
+  }
+
+  const picker = `<section class="instance-picker" aria-labelledby="instancePickerTitle">
+    <div class="section-line">
+      <div class="section-heading"><p class="section-kicker">在线实例</p><h2 id="instancePickerTitle">选择在线实例</h2></div>
+      <span class="section-note">只有在线实例可以读取工作区与新建会话</span>
     </div>
-    <section class="panel remote-panel" aria-labelledby="remotePickerTitle">
-      <div class="remote-toolbar">
-        <label class="field-label" for="remoteInstance">DSH 实例</label>
-        <select class="input remote-instance-select" id="remoteInstance" ${instances.length === 0 ? 'disabled' : ''}>
-          ${options || '<option value="">没有可选的实例</option>'}
-        </select>
-        ${selectedInstance ? `<span class="remote-presence ${selectedInstance.online ? 'is-online' : ''}"><i aria-hidden="true"></i>${selectedInstance.online ? '在线 · 实时目录' : '离线'}</span>` : ''}
-      </div>
-      ${body}
+    ${online.length
+      ? `<div class="instance-cards">${online.map(renderDirectoryInstanceCard).join('')}</div>`
+      : `<div class="panel sessions-empty"><div class="empty-state"><span class="empty-icon">${icon('wifiOff', 24)}</span><h3>当前没有在线的 DSH 实例</h3><p>实例重新连接后，这里会自动出现它的工作区和会话。已缓存的会话仍可从会话链接查看。</p><button type="button" class="btn btn-primary btn-sm" data-action="refresh-directory">${icon('refresh', 15)}<span>重新检查</span></button></div></div>`}
+    ${offline.length ? `<div class="instance-card-offline"><span class="instance-card-offline-label">离线实例</span>${offline.map((item) => `<span class="instance-offline-chip"><i aria-hidden="true"></i>${esc(labelOfInstance(item))}</span>`).join('')}</div>` : ''}
+  </section>`;
+
+  let directory = '';
+  if (selected?.online) {
+    directory = `<section class="directory-panel" aria-labelledby="directoryPanelTitle">
+      <header class="directory-panel-head">
+        <div class="directory-panel-copy">
+          <p class="section-kicker">工作区与会话</p>
+          <h2 id="directoryPanelTitle">${esc(labelOfInstance(selected))}</h2>
+          <p>选择工作区，继续已有会话或新建会话。</p>
+        </div>
+        <div class="directory-panel-meta"><span class="remote-presence is-online"><i aria-hidden="true"></i>在线 · 实时目录</span></div>
+      </header>
+      ${renderDirectoryBody(selected)}
     </section>`;
+  } else if (selected && !selected.online) {
+    directory = `<section class="directory-panel" aria-labelledby="directoryPanelTitle">
+      <header class="directory-panel-head">
+        <div class="directory-panel-copy">
+          <p class="section-kicker">工作区与会话</p>
+          <h2 id="directoryPanelTitle">${esc(labelOfInstance(selected))}</h2>
+        </div>
+        <div class="directory-panel-meta"><span class="remote-presence"><i aria-hidden="true"></i>离线</span></div>
+      </header>
+      ${renderDirectoryBody(selected)}
+    </section>`;
+  }
+  return `<div class="sessions-home">${head}${picker}${directory}</div>`;
 }
 
-async function selectRemoteInstanceFlow(value) {
-  if (!value) return;
-  state.remote.instanceId = value;
-  state.remote.workspaceId = '';
-  state.remote.catalog = null;
-  state.remote.error = '';
-  await loadView('remote', { skeleton: true });
+let directorySeq = 0;
+let directoryLiveTimer = 0;
+
+async function loadDirectory({ render = true } = {}) {
+  if (!state.authenticated) return false;
+  const seq = ++directorySeq;
+  state.directory.loading = true;
+  state.directory.error = '';
+  if (render) renderDirectorySurfaces();
+  try {
+    const overview = await api('/admin/api/overview');
+    if (seq !== directorySeq) return false;
+    applyOverviewMeta(overview);
+    if (Array.isArray(overview.instances)) state.instances = overview.instances;
+    if (Array.isArray(overview.links)) state.links = overview.links;
+    const instances = activeDirectoryInstances();
+    let chosen = instances.find((item) => item.id === state.directory.instanceId);
+    if (!chosen) {
+      let preferred = '';
+      if (state.currentView === 'sessions') {
+        try { preferred = new URLSearchParams(location.search).get('instance') || ''; } catch { /* ignore */ }
+      }
+      chosen = instances.find((item) => item.id === preferred)
+        || instances.find((item) => item.online)
+        || instances[0]
+        || null;
+      state.directory.instanceId = chosen?.id || '';
+      state.directory.workspaceId = '';
+      state.directory.catalog = null;
+    }
+    if (!chosen || !chosen.online) {
+      state.directory.catalog = null;
+      if (chosen) state.directory.error = '这个实例当前离线，暂时无法读取工作区与会话。重新上线后这里会自动恢复。';
+    } else {
+      try {
+        const catalog = await api(`/admin/api/remote/catalog?instanceId=${encodeURIComponent(chosen.id)}`);
+        if (seq !== directorySeq) return false;
+        if (state.directory.instanceId !== chosen.id) return false;
+        state.directory.catalog = catalog;
+        const workspaces = asArray(catalog.workspaces);
+        if (!workspaces.some((item) => item.id === state.directory.workspaceId)) {
+          state.directory.workspaceId = workspaces[0]?.id || '';
+        }
+      } catch (error) {
+        if (seq !== directorySeq) return false;
+        if (error?.isAuth) return false;
+        state.directory.error = error?.message || '无法读取工作区与会话，请稍后重试。';
+      }
+    }
+  } catch (error) {
+    if (seq !== directorySeq) return false;
+    if (error?.isAuth) return false;
+    state.directory.error = error?.message || '无法读取会话目录，请稍后重试。';
+  }
+  if (seq !== directorySeq) return false;
+  state.directory.loading = false;
+  state.directory.loadedOnce = true;
+  renderDirectorySurfaces();
+  return true;
+}
+
+function renderDirectorySurfaces() {
+  renderSidebarDirectory();
+  if (state.currentView === 'sessions' && state.authenticated) renderCurrentView();
+}
+
+function scheduleDirectoryRefresh(delay = 360) {
+  if (!state.authenticated) return;
+  if (directoryLiveTimer) window.clearTimeout(directoryLiveTimer);
+  directoryLiveTimer = window.setTimeout(() => {
+    directoryLiveTimer = 0;
+    if (state.authenticated) void loadDirectory();
+  }, delay);
+}
+
+async function selectDirectoryInstance(value) {
+  if (!value || state.directory.instanceId === value && state.directory.catalog && !state.directory.loading) return;
+  const instance = activeDirectoryInstances().find((item) => item.id === value);
+  if (!instance) return;
+  state.directory.instanceId = value;
+  state.directory.workspaceId = '';
+  state.directory.catalog = null;
+  state.directory.error = '';
+  if (state.currentView === 'sessions' && location.pathname === '/') {
+    history.replaceState(null, '', `/?instance=${encodeURIComponent(value)}`);
+  }
+  await loadDirectory();
 }
 
 async function selectRemoteWorkspaceFlow(value) {
   if (!value) return;
-  state.remote.workspaceId = value;
+  state.directory.workspaceId = value;
   renderCurrentView();
 }
 
 async function openRemoteSessionFlow(btn) {
   const sessionId = btn.dataset.sessionId || '';
-  const instanceId = state.remote.instanceId;
+  const instanceId = btn.dataset.instanceId || state.directory.instanceId;
   if (!sessionId || !instanceId) return;
-  setBusy(btn, true, '正在打开…');
+  if (state.directory.busySessionId) return;
+  state.directory.busySessionId = `${instanceId}:${sessionId}`;
+  if (btn.classList.contains('side-session')) {
+    btn.disabled = true;
+    renderSidebarDirectory();
+  } else {
+    setBusy(btn, true, '正在进入…');
+  }
   try {
     const data = await api('/admin/api/remote/open', {
       method: 'POST', csrf: true, body: { instanceId, sessionId, title: btn.dataset.title || '' },
     });
-    window.location.assign(data.url);
+    state.directory.busySessionId = '';
+    if (!data?.token) throw new Error('没有取得会话链接。');
+    await navigate(`/relay/${encodeURIComponent(data.token)}`);
   } catch (error) {
-    if (btn?.isConnected) setBusy(btn, false);
-    if (!error?.isAuth) showToast(error?.message || '无法打开会话，请稍后重试。', 'error');
+    state.directory.busySessionId = '';
+    if (!error?.isAuth) showToast(error?.message || '无法进入会话，请稍后重试。', 'error');
+    renderDirectorySurfaces();
   }
 }
 
 async function createRemoteSessionFlow(btn) {
   const workspaceId = btn.dataset.workspaceId || '';
   const title = btn.dataset.workspaceTitle || '';
-  const instanceId = state.remote.instanceId;
-  if (!workspaceId || !instanceId) return;
-  const confirmed = await confirmDialog({
-    title: '创建全新的 DSH 会话？',
-    eyebrow: '远程创建会话',
-    message: `将在工作区「<strong>${esc(title || '未命名工作区')}</strong>」中创建一个空白会话，并打开它的中继页面。`,
-    confirmText: '创建并打开',
-    warning: '新会话不会携带当前任何上下文，也不会修改现有会话。',
-  });
-  if (!confirmed) return;
-  setBusy(btn, true, '正在创建…');
+  const instanceId = btn.dataset.instanceId || state.directory.instanceId;
+  if (!workspaceId || !instanceId || state.directory.creatingWorkspaceId) return;
+  if (btn.dataset.confirm === '1') {
+    const confirmed = await confirmDialog({
+      title: '新建会话？',
+      eyebrow: '新会话',
+      message: `将在工作区「<strong>${esc(title || '未命名工作区')}</strong>」中创建一个新会话。`,
+      confirmText: '创建并进入',
+      warning: '新会话不携带当前上下文，也不会修改现有会话。',
+    });
+    if (!confirmed) return;
+  }
+  state.directory.creatingWorkspaceId = workspaceId;
+  renderDirectorySurfaces();
   try {
     const data = await api('/admin/api/remote/create', {
       method: 'POST', csrf: true, body: { instanceId, workspaceId },
     });
-    window.location.assign(data.url);
+    state.directory.creatingWorkspaceId = '';
+    if (!data?.token) throw new Error('没有取得新会话的链接。');
+    await navigate(`/relay/${encodeURIComponent(data.token)}`);
   } catch (error) {
-    if (btn?.isConnected) setBusy(btn, false);
+    state.directory.creatingWorkspaceId = '';
     if (!error?.isAuth) showToast(error?.message || '无法创建会话，请稍后重试。', 'error');
+    renderDirectorySurfaces();
   }
+}
+
+function renderSidebarDirectory() {
+  const host = $('#sideSessions');
+  const select = $('#sideInstanceSelect');
+  const onlineCount = $('#sideOnlineCount');
+  const instances = activeDirectoryInstances();
+  const online = instances.filter((item) => item.online).length;
+  if (onlineCount) onlineCount.textContent = instances.length ? `${online} 在线` : '';
+  const refreshing = $('[data-action="refresh-directory"]');
+  if (refreshing) refreshing.classList.toggle('is-spinning', Boolean(state.directory.loading));
+  if (select) {
+    const previous = select.value;
+    const options = instances.map((item) => `<option value="${esc(item.id)}" ${item.id === state.directory.instanceId ? 'selected' : ''}>${esc(labelOfInstance(item))}${item.online ? '' : ' · 离线'}</option>`).join('');
+    select.innerHTML = options || '<option value="">没有可用的实例</option>';
+    select.disabled = instances.length === 0;
+    const wanted = state.directory.instanceId || previous;
+    if (instances.some((item) => item.id === wanted)) select.value = wanted;
+  }
+  if (!host) return;
+  const titleEl = $('#sideSessionsTitle');
+  if (titleEl) titleEl.classList.toggle('active', state.currentView === 'sessions' || state.currentView === 'session');
+  if (!state.instances) {
+    host.innerHTML = `<div class="side-state"><span class="spinner spinner-xs" aria-hidden="true"></span><span>正在读取会话目录…</span></div>`;
+    return;
+  }
+  if (instances.length === 0) {
+    host.innerHTML = `<div class="side-state"><strong>还没有已接入的 DSH 实例</strong><p>生成连接密钥，在 DSH 中完成配对后，这里会出现它的工作区和会话。</p><a class="side-state-action" href="/keys">生成连接密钥</a></div>`;
+    return;
+  }
+  const selected = instances.find((item) => item.id === state.directory.instanceId) || null;
+  if (!selected) {
+    host.innerHTML = `<div class="side-state"><span>请选择一个 DSH 实例。</span></div>`;
+    return;
+  }
+  if (!selected.online) {
+    host.innerHTML = `<div class="side-state"><strong>${esc(labelOfInstance(selected))} 当前离线</strong><p>实例重新上线后，工作区与会话会自动出现在这里。</p><button type="button" class="side-state-action" data-action="refresh-directory">重新检查</button></div>`;
+    return;
+  }
+  if (!state.directory.catalog) {
+    host.innerHTML = state.directory.error
+      ? `<div class="side-state is-error"><strong>读取会话失败</strong><p>${esc(state.directory.error)}</p><button type="button" class="side-state-action" data-action="refresh-directory">重试</button></div>`
+      : `<div class="side-state"><span class="spinner spinner-xs" aria-hidden="true"></span><span>正在读取工作区与会话…</span></div>`;
+    return;
+  }
+  const catalog = state.directory.catalog;
+  const current = state.activeSession;
+  const renderSidebarSession = (session) => {
+    const title = directorySessionTitle(session);
+    const isCurrent = Boolean(current && current.instanceId === selected.id && current.sessionId === session.sessionId);
+    const busy = state.directory.busySessionId === `${selected.id}:${session.sessionId}`;
+    return `<button type="button" class="side-session ${isCurrent ? 'is-current' : ''}" data-action="side-open-session" data-instance-id="${esc(selected.id)}" data-session-id="${esc(session.sessionId)}" data-title="${esc(title)}" ${isCurrent ? 'aria-current="true"' : ''} ${busy ? 'disabled' : ''}>
+      <span class="side-session-dot ${session.running ? 'is-running' : ''}" aria-hidden="true"></span>
+      <span class="side-session-copy">
+        <strong>${esc(title)}</strong>
+        <span>${esc(busy ? '正在进入…' : directorySessionMeta(session))}</span>
+      </span>
+      ${isCurrent ? '<em class="side-session-current">当前</em>' : icon('chevronRight', 13)}
+    </button>`;
+  };
+  const workspaces = asArray(catalog.workspaces);
+  const otherSessions = asArray(catalog.otherSessions);
+  const parts = [];
+  for (const workspace of workspaces) {
+    const sessions = asArray(workspace.sessions);
+    const creating = state.directory.creatingWorkspaceId === workspace.id;
+    parts.push(`<div class="side-workspace">
+      <div class="side-workspace-head">
+        <span class="side-workspace-name" title="${esc(workspace.path || workspace.title || '工作区')}">${icon('folder', 13)}<span>${esc(workspace.title || '未命名工作区')}</span></span>
+        <button type="button" class="side-workspace-add" data-action="create-remote-session" data-instance-id="${esc(selected.id)}" data-workspace-id="${esc(workspace.id)}" data-workspace-title="${esc(workspace.title || '')}" data-confirm="0" aria-label="在「${esc(workspace.title || '未命名工作区')}」新建会话" title="新建会话" ${creating ? 'disabled' : ''}>${creating ? '<span class="spinner spinner-xs" aria-hidden="true"></span>' : icon('plus', 13)}</button>
+      </div>
+      <div class="side-session-list">${sessions.length ? sessions.map(renderSidebarSession).join('') : '<div class="side-state"><span>这个工作区还没有会话。</span></div>'}</div>
+    </div>`);
+  }
+  if (otherSessions.length) {
+    parts.push(`<div class="side-other-head">其他会话</div><div class="side-session-list">${otherSessions.map(renderSidebarSession).join('')}</div>`);
+  }
+  host.innerHTML = parts.join('') || `<div class="side-state"><strong>还没有可显示的会话</strong><p>在「全部会话」里选择工作区并新建一个会话。</p><a class="side-state-action" href="/">打开全部会话</a></div>`;
 }
 
 function renderStorage() {
@@ -1576,6 +2006,7 @@ async function clearAllCacheFlow(btn) {
 function renderCurrentView() {
   const root = $('#viewRoot');
   if (!root || !state.authenticated) return;
+  if (state.currentView === 'session') return;
   if (state.viewLoading) {
     root.innerHTML = renderSkeleton(state.currentView);
     return;
@@ -1585,15 +2016,14 @@ function renderCurrentView() {
     return;
   }
   switch (state.currentView) {
-    case 'overview': root.innerHTML = renderOverview(); break;
-    case 'remote': root.innerHTML = renderRemote(); break;
+    case 'sessions': root.innerHTML = renderSessions(); break;
     case 'instances': root.innerHTML = renderInstances(); break;
     case 'keys': root.innerHTML = renderKeys(); break;
     case 'links': root.innerHTML = renderLinks(); break;
     case 'storage': root.innerHTML = renderStorage(); break;
     case 'audit': root.innerHTML = renderAudit(); break;
     case 'settings': root.innerHTML = renderSettings(); break;
-    default: root.innerHTML = renderViewError('overview', '未知页面'); break;
+    default: root.innerHTML = renderViewError('sessions', '未知页面'); break;
   }
 }
 
@@ -1605,16 +2035,17 @@ async function loadView(view = state.currentView, { skeleton = true, quiet = fal
     state.viewError = null;
     renderCurrentView();
   }
+  if (view === 'sessions') {
+    const ok = await loadDirectory({ render: false });
+    if (seq !== state.navSeq || state.currentView !== view) return true;
+    if (!state.authenticated) return false;
+    state.viewLoading = false;
+    state.viewError = null;
+    renderCurrentView();
+    return ok;
+  }
   try {
-    if (view === 'overview') {
-      const [overview, audit] = await Promise.all([api('/admin/api/overview'), api('/admin/api/audit?limit=8')]);
-      if (seq !== state.navSeq || state.currentView !== view) return true;
-      applyOverviewMeta(overview);
-      if (Array.isArray(overview.instances)) state.instances = overview.instances;
-      if (Array.isArray(overview.links)) state.links = overview.links;
-      state.recentAudit = Array.isArray(audit.events) ? audit.events : [];
-      state.auditTotal = num(audit.total);
-    } else if (view === 'instances') {
+    if (view === 'instances') {
       const [data, overview] = await Promise.all([api('/admin/api/instances'), api('/admin/api/overview')]);
       if (seq !== state.navSeq || state.currentView !== view) return true;
       state.instances = Array.isArray(data.instances) ? data.instances : [];
@@ -1630,32 +2061,6 @@ async function loadView(view = state.currentView, { skeleton = true, quiet = fal
       state.links = Array.isArray(data.links) ? data.links : [];
       applyOverviewMeta(overview);
       if (Array.isArray(overview.instances)) state.instances = overview.instances;
-    } else if (view === 'remote') {
-      const overview = await api('/admin/api/overview');
-      if (seq !== state.navSeq || state.currentView !== view) return true;
-      applyOverviewMeta(overview);
-      if (Array.isArray(overview.instances)) state.instances = overview.instances;
-      const instances = asArray(state.instances);
-      if (!instances.some((item) => item.id === state.remote.instanceId)) {
-        state.remote.instanceId = (instances.find((item) => item.online) || instances[0] || {}).id || '';
-        state.remote.workspaceId = '';
-      }
-      state.remote.catalog = null;
-      state.remote.error = '';
-      const chosen = instances.find((item) => item.id === state.remote.instanceId);
-      if (chosen && chosen.online) {
-        try {
-          const catalog = await api(`/admin/api/remote/catalog?instanceId=${encodeURIComponent(chosen.id)}`);
-          if (seq !== state.navSeq || state.currentView !== view) return true;
-          state.remote.catalog = catalog;
-        } catch (error) {
-          if (error?.isAuth) return false;
-          if (seq !== state.navSeq || state.currentView !== view) return true;
-          state.remote.error = error?.message || '无法读取工作区与会话。';
-        }
-      } else if (chosen) {
-        state.remote.error = '这个 DSH 实例当前离线，无法读取工作区和会话。请等待它重新连接后刷新。';
-      }
     } else if (view === 'storage') {
       const [storage, overview] = await Promise.all([api('/admin/api/storage'), api('/admin/api/overview')]);
       if (seq !== state.navSeq || state.currentView !== view) return true;
@@ -1716,6 +2121,12 @@ async function refreshAll({ manual = true } = {}) {
     if (!state.live.ws || state.live.ws.readyState === WebSocket.CLOSED || state.live.ws.readyState === WebSocket.CLOSING) {
       connectLive();
     }
+    if (state.currentView === 'session') {
+      state.sessionApi?.resyncSession?.();
+      void loadDirectory();
+      if (manual) showToast('正在重新同步会话', 'info', { duration: 1800 });
+      return;
+    }
     const ok = await loadView(state.currentView, { skeleton: false, quiet: !manual });
     if (ok && manual) showToast('数据已刷新', 'success', { duration: 2200 });
   } finally {
@@ -1740,7 +2151,7 @@ function renderRecentAuditItem(event) {
   const context = auditContext(event);
   const metaLine = [actorLabel(event.actor), context].filter(Boolean).join(' · ');
   return `
-    <a class="recent-item" href="#audit" title="查看审计日志">
+    <a class="recent-item" href="/audit" title="查看审计日志">
       <span class="audit-mark ${cat}">${icon(auditIconName(meta), 15)}</span>
       <span class="recent-main">
         <span class="recent-title">${esc(meta.label)}</span>
@@ -1813,7 +2224,7 @@ function renderOverview() {
       <span class="empty-icon">${icon('server', 25)}</span>
       <h3>还没有 DSH 实例接入</h3>
       <p>生成一枚连接密钥，在 DSH 插件中完成接入。实例上线后，这里会实时显示它的状态。</p>
-      <a href="#keys" class="btn btn-primary btn-sm">${icon('plus', 15)}<span>生成连接密钥</span></a>
+      <a href="/keys" class="btn btn-primary btn-sm">${icon('plus', 15)}<span>生成连接密钥</span></a>
     </div>`;
 
   const recentHtml = recent.length ? `<div class="recent-stream">${recent.map(renderRecentAuditItem).join('')}</div>` : `
@@ -1830,8 +2241,8 @@ function renderOverview() {
         <h1 class="hero-title" id="overviewHeroTitle">让每一条会话，<br><em>都有回响。</em></h1>
         <p class="hero-lead">中继服务运行中。当前有 ${online} 个 DSH 实例在线，${browserPages} 个浏览器页面正在接收实时更新。</p>
         <div class="hero-actions">
-          <a class="btn btn-on-dark" href="#keys">${icon('plus', 16)}<span>生成连接密钥</span></a>
-          <a class="btn btn-ghost-on-dark" href="#links"><span>管理会话链接</span>${icon('arrowRight', 15)}</a>
+          <a class="btn btn-on-dark" href="/keys">${icon('plus', 16)}<span>生成连接密钥</span></a>
+          <a class="btn btn-ghost-on-dark" href="/links"><span>管理会话链接</span>${icon('arrowRight', 15)}</a>
         </div>
         <div class="hero-meta">
           <span>${icon('globe', 12)} ${esc(publicHost || '公开地址未设置')}</span>
@@ -1881,7 +2292,7 @@ function renderOverview() {
         <div class="stat-content">
           <span class="stat-label">临时上传</span>
           <span class="stat-value">${num(counts.uploadsActive)}<small>个进行中</small></span>
-          <span class="stat-note">管理员会话 ${num(counts.adminSessions)} 个</span>
+          <span class="stat-note">登录会话 ${num(counts.adminSessions)} 个</span>
         </div>
       </article>
     </section>
@@ -1895,7 +2306,7 @@ function renderOverview() {
               <h2 class="panel-title" id="overviewInstancesTitle">DSH 实例</h2>
               <p class="panel-sub">${online} 个在线，共 ${totalInstances} 个实例${revokedCount ? ` · ${revokedCount} 个已失效` : ''}</p>
             </div>
-            <a class="link-arrow" href="#instances"><span>查看全部</span>${icon('arrowRight', 14)}</a>
+            <a class="link-arrow" href="/instances"><span>查看全部</span>${icon('arrowRight', 14)}</a>
           </div>
           <div class="panel-body" style="padding:14px 0 0">${instancesTable}</div>
         </section>
@@ -1907,7 +2318,7 @@ function renderOverview() {
               <h2 class="panel-title" id="overviewAuditTitle">最近动态</h2>
               <p class="panel-sub">来自中继服务的最新审计事件</p>
             </div>
-            <a class="link-arrow" href="#audit"><span>全部日志</span>${icon('arrowRight', 14)}</a>
+            <a class="link-arrow" href="/audit"><span>全部日志</span>${icon('arrowRight', 14)}</a>
           </div>
           <div class="panel-body" style="padding:14px 0 6px">${recentHtml}</div>
         </section>
@@ -1954,8 +2365,8 @@ function renderOverview() {
             <div class="quick-step"><b>3</b><span>收到 Bark 通知后打开会话链接，实时审批与回复。</span></div>
           </div>
           <div class="quick-actions">
-            <a href="#keys" class="btn btn-primary btn-sm">生成连接密钥 ${icon('arrowRight', 14)}</a>
-            <a href="#settings" class="btn btn-ghost btn-sm">检查服务设置</a>
+            <a href="/keys" class="btn btn-primary btn-sm">生成连接密钥 ${icon('arrowRight', 14)}</a>
+            <a href="/settings" class="btn btn-ghost btn-sm">检查服务设置</a>
           </div>
         </section>
       </div>
@@ -1987,7 +2398,7 @@ function renderInstances() {
         <p>${esc(meta.desc)}</p>
       </div>
       <div class="view-actions">
-        <a class="btn btn-primary" href="#keys">${icon('plus', 16)}<span>生成连接密钥</span></a>
+        <a class="btn btn-primary" href="/keys">${icon('plus', 16)}<span>生成连接密钥</span></a>
       </div>
     </div>`;
   if (!instances.length) {
@@ -2003,7 +2414,7 @@ function renderInstances() {
           <span class="empty-icon">${icon('server', 26)}</span>
           <h3>还没有 DSH 实例接入</h3>
           <p>生成一枚一次性连接密钥，在 DSH Relay 插件中完成配置。实例接入后，可以在这里查看版本、重命名或删除实例。</p>
-          <a class="btn btn-primary btn-sm" href="#keys">${icon('key', 15)}<span>生成第一枚连接密钥</span></a>
+          <a class="btn btn-primary btn-sm" href="/keys">${icon('key', 15)}<span>生成第一枚连接密钥</span></a>
         </div>
       </div>`;
   }
@@ -2058,7 +2469,7 @@ function renderInstances() {
         </td>
         <td data-label="操作" class="cell-actions">
           <div class="row-actions">
-            <a class="btn btn-soft btn-sm" href="#links" data-action="view-instance-links" data-id="${esc(id)}">${icon('link', 14)}<span>会话链接</span></a>
+            <a class="btn btn-soft btn-sm" href="/links" data-action="view-instance-links" data-id="${esc(id)}">${icon('link', 14)}<span>会话链接</span></a>
             <button type="button" class="btn btn-outline-danger btn-sm" data-action="delete-instance" data-id="${esc(id)}" data-label="${esc(name)}">${icon('trash', 14)}<span>删除实例</span></button>
           </div>
         </td>
@@ -2076,7 +2487,7 @@ function renderInstances() {
         <div class="panel-heading">
           <span class="panel-kicker">ENROLLED INSTANCES</span>
           <h2 class="panel-title" id="instancesTableTitle">已接入的实例</h2>
-          <p class="panel-sub">点击名称即可就地重命名；按 Enter 保存，Esc 取消。名称仅用于控制台展示。</p>
+          <p class="panel-sub">点击名称即可就地重命名；按 Enter 保存，Esc 取消。名称仅用于这里展示。</p>
         </div>
       </div>
       <div class="panel-body" style="padding:14px 0 0">
@@ -2445,7 +2856,7 @@ function renderLinksTable(links) {
         <span class="empty-icon">${icon('link', 25)}</span>
         <h3>还没有会话链接</h3>
         <p>当在线的 DSH 会话触发 Bark 通知时，中继会为它创建会话链接。先确认已有 DSH 实例成功接入。</p>
-        <a class="btn btn-primary btn-sm" href="#instances">${icon('server', 15)}<span>查看 DSH 实例</span></a>
+        <a class="btn btn-primary btn-sm" href="/instances">${icon('server', 15)}<span>查看 DSH 实例</span></a>
       </div>`;
     }
     return `<div class="empty-state">
@@ -2556,7 +2967,7 @@ function renderLinks() {
         <p>${esc(meta.desc)}</p>
       </div>
       <div class="view-actions">
-        <a class="btn btn-primary" href="#keys">${icon('plus', 16)}<span>生成连接密钥</span></a>
+        <a class="btn btn-primary" href="/keys">${icon('plus', 16)}<span>生成连接密钥</span></a>
       </div>
     </div>
     <div class="summary-strip" aria-label="会话链接概况">
@@ -2843,7 +3254,7 @@ function renderAuditResults() {
       out += `<div class="empty-state">
         <span class="empty-icon">${icon('activity', 24)}</span>
         <h3>还没有审计事件</h3>
-        <p>管理员登录、创建连接密钥、接入实例以及重置会话链接等操作都会记录在这里。</p>
+        <p>登录、创建连接密钥、接入实例以及重置会话链接等操作都会记录在这里。</p>
       </div>`;
     }
     return out;
@@ -2949,7 +3360,7 @@ function renderSettings() {
       <div class="session-item ${current ? 'is-current' : ''}">
         <div class="session-main">
           <div class="session-title-row">
-            <strong>${current ? '当前会话' : '管理员会话'} · ${esc(shortId(id, 12))}</strong>
+            <strong>${current ? '当前会话' : '登录会话'} · ${esc(shortId(id, 12))}</strong>
             ${current ? '<span class="status-pill tone-online">当前使用</span>' : ''}
           </div>
           <div class="session-meta">
@@ -3066,18 +3477,18 @@ function renderSettings() {
         <div class="panel-head">
           <div class="panel-heading">
             <span class="panel-kicker">PASSKEY CREDENTIALS</span>
-            <h2 class="panel-title" id="passkeysTitle">管理员通行密钥</h2>
-            <p class="panel-sub">登录控制台时使用浏览器或密码管理器中的通行密钥；密码和一次性动态验证码已不再使用。</p>
+            <h2 class="panel-title" id="passkeysTitle">通行密钥</h2>
+            <p class="panel-sub">登录 DSH Relay 时使用浏览器或密码管理器中的通行密钥；密码和一次性动态验证码已不再使用。</p>
           </div>
           <button type="button" class="btn btn-primary btn-sm" data-action="add-passkey">${icon('plus', 15)}<span>添加通行密钥</span></button>
         </div>
         <div class="panel-body">
           <div class="passkey-list">
-            ${passkeyRows || `<div class="empty-state"><span class="empty-icon">${icon('shield', 24)}</span><h3>尚未登记通行密钥</h3><p>请在服务器终端执行 <code>npm run cli -- reset-admin</code> 后重新初始化管理员。</p></div>`}
+            ${passkeyRows || `<div class="empty-state"><span class="empty-icon">${icon('shield', 24)}</span><h3>尚未登记通行密钥</h3><p>请在服务器终端执行 <code>npm run cli -- reset-admin</code> 后重新初始化账号。</p></div>`}
           </div>
           <div class="auth-hint-box" style="margin-top:14px">
             ${icon('shield', 16)}
-            <p>至少保留一个管理员通行密钥。全部丢失时，在服务器上执行 <code>npm run cli -- reset-admin</code> 重新开始。</p>
+            <p>至少保留一个通行密钥。全部丢失时，在服务器上执行 <code>npm run cli -- reset-admin</code> 重新开始。</p>
           </div>
         </div>
       </section>
@@ -3087,13 +3498,13 @@ function renderSettings() {
       <div class="panel-head">
         <div class="panel-heading">
           <span class="panel-kicker">ADMIN SESSIONS</span>
-          <h2 class="panel-title" id="adminSessionsTitle">已登录的管理员会话</h2>
-          <p class="panel-sub">每个会话代表一次管理员登录。撤销后，对应浏览器会立即退出登录。</p>
+          <h2 class="panel-title" id="adminSessionsTitle">已登录的浏览器会话</h2>
+          <p class="panel-sub">每个会话代表一次登录。撤销后，对应浏览器会立即退出登录。</p>
         </div>
         <button type="button" class="btn btn-ghost btn-sm" data-action="revoke-other-sessions" ${otherCount === 0 ? 'disabled' : ''}>${icon('logout', 15)}<span>撤销其他会话${otherCount ? `（${otherCount}）` : ''}</span></button>
       </div>
       <div class="panel-body">
-        ${sessionRows || `<div class="empty-state"><span class="empty-icon">${icon('shield', 24)}</span><h3>没有活动的管理员会话</h3><p>重新登录后会在这里显示新的会话。</p></div>`}
+        ${sessionRows || `<div class="empty-state"><span class="empty-icon">${icon('shield', 24)}</span><h3>没有活动的登录会话</h3><p>重新登录后会在这里显示新的会话。</p></div>`}
       </div>
     </section>`;
 }
@@ -3113,7 +3524,7 @@ async function addPasskeyFlow(btn) {
     await api('/admin/api/passkeys', {
       method: 'POST', csrf: true, body: { flowId: options.flowId, response: registrationCredentialJSON(credential) },
     });
-    showToast('已添加新的管理员通行密钥。', 'success');
+    showToast('已添加新的通行密钥。', 'success');
     await loadView('settings', { skeleton: false, quiet: true });
   } catch (error) {
     if (btn?.isConnected) setBusy(btn, false);
@@ -3136,7 +3547,7 @@ function openRenamePasskeyModal(btn) {
         <div class="field">
           <label class="field-label" for="passkeyRenameInput">通行密钥名称</label>
           <input class="input" id="passkeyRenameInput" name="name" type="text" value="${esc(original)}" maxlength="80" autocomplete="off" spellcheck="false" required data-autofocus>
-          <p class="field-hint">只修改控制台中显示的名称，不会改变通行密钥本身，也不影响使用它登录。</p>
+          <p class="field-hint">只修改这里显示的名称，不会改变通行密钥本身，也不影响使用它登录。</p>
         </div>
       </form>`,
     footer: `<button type="button" class="btn btn-ghost" data-action="close-modal">取消</button><button type="submit" class="btn btn-primary" form="renamePasskeyForm" data-passkey-rename-submit disabled>${icon('check', 16)}<span>保存名称</span></button>`,
@@ -3197,17 +3608,17 @@ async function deletePasskeyFlow(btn) {
   const name = btn.dataset.name || '此通行密钥';
   if (!id) return;
   const confirmed = await confirmDialog({
-    title: '删除管理员通行密钥？',
+    title: '删除通行密钥？',
     eyebrow: '删除通行密钥',
-    message: `将删除通行密钥「<strong>${esc(name)}</strong>」。删除后，对应密码管理器或设备不能再用它登录控制台。`,
+    message: `将删除通行密钥「<strong>${esc(name)}</strong>」。删除后，对应密码管理器或设备不能再用它登录 DSH Relay。`,
     confirmText: '删除通行密钥',
-    warning: '请确认仍有另一个可用的管理员通行密钥，避免把自己锁在控制台之外。',
+    warning: '请确认仍有另一个可用的通行密钥，避免把自己锁在 DSH Relay 之外。',
   });
   if (!confirmed) return;
   setBusy(btn, true, '正在删除…');
   try {
     await api('/admin/api/passkeys/delete', { method: 'POST', csrf: true, body: { id } });
-    showToast('管理员通行密钥已删除。', 'success');
+    showToast('通行密钥已删除。', 'success');
     await loadView('settings', { skeleton: false, quiet: true });
   } catch (error) {
     if (btn?.isConnected) setBusy(btn, false);
@@ -3264,27 +3675,27 @@ async function revokeSessionFlow(btn) {
   const isCurrent = btn.dataset.current === 'true';
   const session = asArray(state.settingsData?.sessions).find((item) => String(item.id) === id);
   const confirmed = await confirmDialog(isCurrent ? {
-    title: '退出当前管理员会话？',
+    title: '退出当前登录会话？',
     eyebrow: '退出当前会话',
     message: '退出后，当前浏览器会立即返回登录页面，需要使用通行密钥重新登录。',
     confirmText: '退出当前会话',
     warning: '本页面上尚未保存的输入将会丢失。',
   } : {
-    title: '撤销这个管理员会话？',
+    title: '撤销这个登录会话？',
     eyebrow: '撤销会话',
-    message: `将撤销管理员会话 <span class="mono">${esc(shortId(id, 12))}</span>${session?.ip ? `（IP ${esc(session.ip)}）` : ''}。`,
+    message: `将撤销登录会话 <span class="mono">${esc(shortId(id, 12))}</span>${session?.ip ? `（IP ${esc(session.ip)}）` : ''}。`,
     confirmText: '确认撤销',
-    warning: '对应浏览器会立即退出登录，需要使用通行密钥重新登录后才能进入控制台。',
+    warning: '对应浏览器会立即退出登录，需要使用通行密钥重新登录后才能进入 DSH Relay。',
   });
   if (!confirmed) return;
   setBusy(btn, true, isCurrent ? '正在退出…' : '撤销中…');
   try {
     const data = await api('/admin/api/sessions/revoke', { method: 'POST', csrf: true, body: { id } });
     if (isCurrent || data?.removedSelf === true) {
-      expireSession('当前管理员会话已退出，请重新登录。');
+      expireSession('当前登录已退出，请重新登录。');
       return;
     }
-    showToast('管理员会话已撤销', 'success');
+    showToast('登录会话已撤销', 'success');
     await loadView('settings', { skeleton: false, quiet: true });
   } catch (error) {
     if (btn?.isConnected) setBusy(btn, false);
@@ -3297,17 +3708,17 @@ async function revokeOtherSessionsFlow(btn) {
   const others = sessions.filter((item) => !item.current).length;
   if (!others) return;
   const confirmed = await confirmDialog({
-    title: '撤销其他管理员会话？',
+    title: '撤销其他登录会话？',
     eyebrow: '批量撤销',
-    message: `将撤销除当前会话外的 <strong>${others}</strong> 个管理员登录会话。`,
+    message: `将撤销除当前会话外的 <strong>${others}</strong> 个登录会话。`,
     confirmText: '全部撤销',
-    warning: '其他浏览器会立即退出控制台，需要重新登录。当前会话会保留。',
+    warning: '其他浏览器会立即退出登录，需要重新登录。当前会话会保留。',
   });
   if (!confirmed) return;
   setBusy(btn, true, '正在撤销…');
   try {
     await api('/admin/api/sessions/revoke', { method: 'POST', csrf: true, body: { others: true } });
-    showToast('其他管理员会话已撤销', 'success');
+    showToast('其他登录会话已撤销', 'success');
     await loadView('settings', { skeleton: false, quiet: true });
   } catch (error) {
     if (btn?.isConnected) setBusy(btn, false);
@@ -3333,6 +3744,7 @@ async function logoutFlow() {
   state.expiring = true;
   state.csrf = '';
   disconnectLive();
+  state.sessionApi?.unmountSession?.();
   window.location.replace('/');
 }
 
@@ -3361,10 +3773,9 @@ function viewInstanceLinks(btn, event) {
   state.filters.linksFilter = 'all';
   state.filters.linksQuery = '';
   if (state.currentView === 'links') {
-    updateNav('links');
     loadView('links', { skeleton: false });
   } else {
-    location.hash = '#links';
+    void navigate('/links');
   }
 }
 
@@ -3490,8 +3901,23 @@ async function onDelegatedClick(event) {
     case 'delete-passkey':
       await deletePasskeyFlow(actionEl);
       break;
+    case 'refresh-directory':
+      await loadDirectory();
+      break;
+    case 'select-directory-instance':
+      await selectDirectoryInstance(actionEl.dataset.id || '');
+      break;
     case 'refresh-remote':
-      await loadView('remote', { skeleton: false, quiet: false });
+      await loadDirectory();
+      break;
+    case 'side-open-session':
+      if (state.currentView === 'session' && state.activeSession
+        && actionEl.dataset.instanceId === state.activeSession.instanceId
+        && actionEl.dataset.sessionId === state.activeSession.sessionId) {
+        closeNav();
+        break;
+      }
+      await openRemoteSessionFlow(actionEl);
       break;
     case 'select-remote-workspace':
       await selectRemoteWorkspaceFlow(actionEl.dataset.id || '');
@@ -3576,8 +4002,8 @@ function onDelegatedChange(event) {
     state.audit.expanded.clear();
     if (auditDebounce) { window.clearTimeout(auditDebounce); auditDebounce = null; }
     fetchAuditOnly({ quiet: true, clearExpanded: true });
-  } else if (target.id === 'remoteInstance' && target instanceof HTMLSelectElement) {
-    void selectRemoteInstanceFlow(target.value);
+  } else if (target.id === 'sideInstanceSelect' && target instanceof HTMLSelectElement) {
+    void selectDirectoryInstance(target.value);
   }
 }
 
@@ -3594,6 +4020,23 @@ function onDelegatedKeydown(event) {
   }
 }
 
+function onAppLinkClick(event) {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null;
+  if (!anchor || anchor.target === '_blank' || anchor.hasAttribute('download') || anchor.closest('[data-action]')) return;
+  const rawHref = anchor.getAttribute('href') || '';
+  if (rawHref.startsWith('#')) return; // in-page focus/scroll links keep native behavior
+  let url;
+  try { url = new URL(anchor.href, location.href); } catch { return; }
+  if (url.origin !== location.origin) return;
+  const path = url.pathname.replace(/\/+$/, '') || '/';
+  const appPath = path === '/' || path === '/admin' || (path.startsWith('/admin/') && !path.startsWith('/admin/assets/'))
+    || Boolean(PATH_VIEWS[path]) || /^\/relay\/[A-Za-z0-9_-]+$/.test(path);
+  if (!appPath) return;
+  event.preventDefault();
+  void navigate(`${url.pathname}${url.search}${url.hash}`);
+}
+
 function wireStaticChrome() {
   $('#menuBtn')?.addEventListener('click', openNav);
   $('#sidebarClose')?.addEventListener('click', closeNav);
@@ -3605,11 +4048,13 @@ function wireStaticChrome() {
   // Header/backdrop events are wired per modal in wireModalRoot().
   document.addEventListener('keydown', onGlobalKeydown);
   document.addEventListener('click', onDelegatedClick);
+  document.addEventListener('click', onAppLinkClick);
   document.addEventListener('submit', onDelegatedSubmit);
   document.addEventListener('input', onDelegatedInput);
   document.addEventListener('change', onDelegatedChange);
   document.addEventListener('keydown', onDelegatedKeydown);
-  window.addEventListener('hashchange', () => handleRoute());
+  window.addEventListener('popstate', () => { if (state.authenticated) void handleRoute(); });
+  window.addEventListener('relay:session-info', handleSessionInfo);
   window.addEventListener('online', () => {
     if (!state.authenticated) return;
     if (!state.live.ws || state.live.ws.readyState === WebSocket.CLOSED || state.live.ws.readyState === WebSocket.CLOSING) connectLive();
