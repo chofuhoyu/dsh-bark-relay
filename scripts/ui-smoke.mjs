@@ -1,10 +1,12 @@
 /**
  * Optional browser smoke test for the relay session page.
  *
- * Serves the real static assets, replaces WebSocket with a deterministic view
- * fixture, and drives an installed Chrome/Edge through the DevTools protocol.
- * It verifies incremental DOM reuse, injected-context disclosure, TODO and
- * queue docks, explicit-send Enter handling, and desktop/mobile geometry.
+ * Serves the real unified app shell and static assets, stubs the small
+ * authenticated management API surface, replaces WebSockets with deterministic
+ * fixtures, and drives Chrome/Edge through the DevTools protocol. It verifies
+ * session rendering inside the persistent workspace shell: incremental DOM
+ * reuse, injected-context disclosure, TODO and queue docks, explicit-send
+ * Enter handling, and desktop/mobile geometry.
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -18,7 +20,8 @@ import { WebSocket } from 'ws'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const ASSETS = join(ROOT, 'public', 'relay', 'assets')
-const HTML = join(ROOT, 'public', 'relay', 'index.html')
+const ADMIN_ASSETS = join(ROOT, 'public', 'admin', 'assets')
+const HTML = join(ROOT, 'public', 'admin', 'index.html')
 const OUT = process.env.RELAY_UI_OUT || join(tmpdir(), 'dsh-relay-ui-smoke')
 const TOKEN = 'A'.repeat(32)
 const MIME = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' }
@@ -81,17 +84,21 @@ const fakeSocket = `(() => {
   const clone = (value) => JSON.parse(JSON.stringify(value));
   class FakeWebSocket {
     constructor(url) {
-      this.url = url; this.readyState = 0; sockets.push(this);
+      this.url = url; this.readyState = 0;
+      this.isAdmin = String(url).includes('/admin/api/live');
+      if (!this.isAdmin) sockets.push(this);
       window.setTimeout(() => {
         if (this.readyState !== 0) return;
         this.readyState = 1; this.onopen?.({});
-        this.emit({ type: 'welcome', protocol: 1, sessionId: fixture.sessionId, title: fixture.title, online: true, generation: 1, displayMode: window.__displayMode || 'compact' });
+        if (this.isAdmin) return;
+        this.emit({ type: 'welcome', protocol: 1, sessionId: fixture.sessionId, title: fixture.title, online: true, generation: 1, displayMode: window.__displayMode || 'compact', instanceId: 'inst-ui', instanceLabel: 'UI 实例' });
         this.emit({ type: 'view', view: clone(fixture) });
         this.emit({ type: 'streaming', streaming: null });
       }, 15);
     }
     emit(value) { if (this.readyState === 1) this.onmessage?.({ data: JSON.stringify(value) }); }
     send(raw) {
+      if (this.isAdmin) return;
       const message = JSON.parse(raw);
       (window.__sent ||= []).push(message);
       if (message.type === 'send' && window.__dropSendResult) {
@@ -118,6 +125,20 @@ const fakeSocket = `(() => {
   const realFetch = window.fetch.bind(window);
   window.fetch = async (url, options = {}) => {
     const target = String(url);
+    const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (target.includes('/admin/api/bootstrap-state')) return json({ version: '0.4.10', setupRequired: false, authenticated: true, publicUrl: 'http://127.0.0.1', username: 'chofu' });
+    if (target.includes('/admin/api/me')) return json({ authenticated: true, csrf: 'smoke-csrf', passkeyCount: 1, username: 'chofu', role: 'admin' });
+    if (target.includes('/admin/api/overview')) return json({
+      version: '0.4.10', publicUrl: 'http://127.0.0.1',
+      counts: { instances: 1, instancesOnline: 1, links: 1, linksActive: 1, adminSessions: 1 },
+      instances: [{ id: 'inst-ui', label: 'UI 实例', online: true, status: 'active', plugin_version: '0.7.0', dsh_version: 'test', browserClients: 1, activeSessions: 1 }],
+      links: [{ token: '${TOKEN}', title: fixture.title, instance_id: 'inst-ui', disabled_at: null, instanceOnline: true }],
+    });
+    if (target.includes('/admin/api/remote/catalog')) return json({
+      ok: true,
+      workspaces: [{ id: 'ws-ui', title: 'UI 工作区', path: '/work/ui', sessions: [{ sessionId: fixture.sessionId, title: fixture.title, updatedAt: Date.now(), running: true, blank: false, agentAvailable: true }] }],
+      otherSessions: [],
+    });
     const calls = (window.__uploads ||= []);
     if (target.includes('/uploads/init')) {
       calls.push('init');
@@ -167,6 +188,13 @@ const server = createServer(async (req, res) => {
       const name = pathname.slice('/relay/assets/'.length)
       const file = join(ASSETS, name)
       if (!file.startsWith(ASSETS) || !MIME[extname(file)]) throw new Error('not found')
+      res.writeHead(200, { 'content-type': MIME[extname(file)], 'cache-control': 'no-store' })
+      res.end(await readFile(file)); return
+    }
+    if (pathname.startsWith('/admin/assets/')) {
+      const name = pathname.slice('/admin/assets/'.length)
+      const file = join(ADMIN_ASSETS, name)
+      if (!file.startsWith(ADMIN_ASSETS) || !MIME[extname(file)]) throw new Error('not found')
       res.writeHead(200, { 'content-type': MIME[extname(file)], 'cache-control': 'no-store' })
       res.end(await readFile(file)); return
     }
@@ -1019,17 +1047,20 @@ try {
     const thread = document.querySelector('.thread-inner').getBoundingClientRect();
     const composer = document.querySelector('#composerCard').getBoundingClientRect();
     const dock = document.querySelector('.bottom-dock').getBoundingClientRect();
+    const sidebar = document.querySelector('#sidebar').getBoundingClientRect();
+    const topbar = document.querySelector('.topbar').getBoundingClientRect();
     return { appLeft: app.left, appRight: app.right, viewport: innerWidth, appHeight: app.height, innerHeight,
+      sidebarRight: sidebar.right, topbarBottom: topbar.bottom,
       threadLeft: thread.left, threadWidth: thread.width, composerLeft: composer.left, composerWidth: composer.width,
       composerRight: composer.right, dockLeft: dock.left, dockRight: dock.right };
   })()`)
-  assert.equal(desktop.appLeft, 0)
+  assert.ok(Math.abs(desktop.appLeft - desktop.sidebarRight) <= 1, 'session view starts after the persistent sidebar')
   assert.equal(desktop.appRight, desktop.viewport)
-  assert.equal(desktop.appHeight, desktop.innerHeight)
+  assert.ok(Math.abs(desktop.appHeight - (desktop.innerHeight - desktop.topbarBottom)) <= 1, 'session view fills the area below the shared topbar')
   assert.ok(desktop.threadWidth <= 960 && desktop.threadWidth >= 900)
   assert.ok(Math.abs(desktop.composerWidth - 960) <= 2)
-  assert.ok(Math.abs((desktop.composerLeft + desktop.composerRight) / 2 - desktop.viewport / 2) <= 2)
-  assert.equal(desktop.dockLeft, 0)
+  assert.ok(Math.abs((desktop.composerLeft + desktop.composerRight) / 2 - (desktop.sidebarRight + desktop.viewport) / 2) <= 2)
+  assert.ok(Math.abs(desktop.dockLeft - desktop.sidebarRight) <= 1)
   assert.equal(desktop.dockRight, desktop.viewport)
   await screenshot('desktop.png')
 

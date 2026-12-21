@@ -79,6 +79,23 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(res.status, 200)
   assert.equal(res.headers.get('cache-control'), 'no-cache')
   assert.match(await res.text(), /delete-instance/)
+  res = await api('/admin/assets/app.css')
+  assert.equal(res.status, 200)
+  assert.match(await res.text(), /session-active/)
+
+  // One shell serves login, management, and session routes; every protected
+  // route is refused on the server without the passkey-backed account session.
+  res = await api('/')
+  assert.equal(res.status, 200)
+  const loginShell = await res.text()
+  assert.match(loginShell, /id="appShell"/)
+  assert.match(loginShell, /id="sessionView"/)
+  assert.doesNotMatch(loginShell, /aggregateLayer/)
+  for (const guarded of ['/instances', '/keys', '/links', '/storage', '/audit', '/settings']) {
+    res = await api(guarded, { redirect: 'manual' })
+    assert.equal(res.status, 302, `${guarded} must require an account session`)
+    assert.equal(res.headers.get('location'), `/?next=${encodeURIComponent(guarded)}`)
+  }
 
   res = await api('/admin/api/bootstrap-state')
   const initialBoot = await res.json()
@@ -386,7 +403,16 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   })
   response = await sessionApi(`/relay/${token}`)
   assert.equal(response.status, 200)
-  assert.match(await response.text(), /id="sessionApp"/)
+  const sessionShell = await response.text()
+  assert.match(sessionShell, /id="sessionApp"/)
+  assert.match(sessionShell, /id="sideSessions"/)
+  assert.match(sessionShell, /id="sessionView"/)
+  assert.doesNotMatch(sessionShell, /aggregateLayer/)
+  response = await sessionApi('/instances')
+  assert.equal(response.status, 200, 'management routes share the authenticated shell')
+  assert.match(await response.text(), /id="sessionView"/)
+  response = await api('/instances', { headers: { cookie: adminCookie } })
+  assert.equal(response.status, 200)
   const normalized = await adminGet('/admin/api/links')
 
   // The passkey-protected remote controls list workspaces and sessions and can create a blank session.
@@ -573,6 +599,12 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(disabled.ok, true)
   response = await sessionApi(`/relay/${reset.link.token}/meta`)
   assert.equal(response.status, 410)
+  response = await sessionApi(`/relay/${reset.link.token}`)
+  assert.equal(response.status, 410, 'disabled links keep the HTTP status but render inside the unified shell')
+  const disabledShell = await response.text()
+  assert.match(disabledShell, /id="sessionApp"/)
+  assert.match(disabledShell, /id="lockOverlay"/)
+  assert.match(disabledShell, /id="sideSessions"/)
 
   await adminPost('/admin/api/instances/rename', { id: enrolled.instanceId, label: 'Renamed workstation' })
   const instances = await adminGet('/admin/api/instances')

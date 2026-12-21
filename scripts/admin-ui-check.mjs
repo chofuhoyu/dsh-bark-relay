@@ -1,13 +1,16 @@
 /**
- * Optional browser smoke for the admin console: registers the first admin
- * passkey through the real UI (Chrome virtual authenticator), signs out,
- * signs back in, opens the remote workspace view, creates a blank session,
- * and renders the storage panel.
+ * Optional browser smoke for the unified app: registers the first passkey
+ * through the real UI (Chrome virtual authenticator), lands on the session
+ * directory, navigates in place between sessions and management views,
+ * switches sessions from the persistent sidebar, creates a new session,
+ * proves protected deep links round-trip through passkey login, and checks
+ * the storage and instance pages. Screenshots are written under RELAY_UI_SHOTS
+ * or the OS temp directory.
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -87,7 +90,8 @@ plugin.on('message', async (raw) => {
           otherSessions: [],
         }
       } else if (message.method === 'session.attach') {
-        result = { view: viewFixture }
+        const sessionId = String(message.params?.sessionId || 'ui-session')
+        result = { view: { ...viewFixture, sessionId, title: sessionId === 'ui-created' ? '新会话' : 'UI 会话' } }
       } else if (message.method === 'session.create') {
         result = { sessionId: 'ui-created', title: '新会话' }
       } else if (message.method === 'session.history') {
@@ -134,7 +138,8 @@ plugin2.on('message', async (raw) => {
         }
       } else if (message.method === 'session.attach') {
         result = { view: {
-          sessionId: 'ui-remote-session', title: '第二实例会话', revision: 1, running: false,
+          sessionId: String(message.params?.sessionId || 'ui-remote-session'),
+          title: String(message.params?.sessionId || 'ui-remote-session') === 'ui-remote-created' ? '远端新会话' : '第二实例会话', revision: 1, running: false,
           streamingText: '', streamingReasoningText: '', messages: [], queue: [], todos: [], stats: {},
           pending: [], hasMore: false, oldestSeq: null,
         } }
@@ -198,8 +203,15 @@ try {
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text)
     return result.result?.value
   }
+  const shotsDir = process.env.RELAY_UI_SHOTS || join(tmpdir(), 'dsh-relay-ui-shots')
+  await mkdir(shotsDir, { recursive: true })
+  const screenshot = async (name) => {
+    const { data } = await send('Page.captureScreenshot', { format: 'png' })
+    await writeFile(join(shotsDir, name), Buffer.from(data, 'base64'))
+  }
   await send('Page.enable')
   await send('Runtime.enable')
+  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false })
   await send('WebAuthn.enable')
   const virtualAuthenticator = await send('WebAuthn.addVirtualAuthenticator', {
     options: {
@@ -231,14 +243,29 @@ try {
   }
   assert.equal(await evaluate('document.querySelector("#authView").hidden'), true)
   assert.equal(app.store.countAdminPasskeys(), 1)
+  assert.equal(await evaluate('location.pathname'), '/', 'sign-in lands on the session directory')
+  await until(evaluate, "document.querySelector('.instance-card') && document.querySelector('.directory-panel .remote-workspace')", 'session-first home')
+  if (await evaluate(`!document.querySelector('.instance-card.is-active[data-id="${enrolled.instanceId}"]')`)) {
+    await evaluate(`document.querySelector('[data-action="select-directory-instance"][data-id="${enrolled.instanceId}"]').click()`)
+  }
+  await until(evaluate, "document.querySelector('.instance-card.is-active')?.dataset.id === " + JSON.stringify(enrolled.instanceId) + " && document.querySelector('.directory-panel')?.innerText.includes('UI 工作区')", 'first instance directory selected')
+  assert.match(await evaluate("document.querySelector('.instance-card.is-active').innerText"), /UI 测试实例/)
+  assert.match(await evaluate("document.querySelector('.directory-panel').innerText"), /UI 工作区/)
+  assert.match(await evaluate("document.querySelector('.directory-panel').innerText"), /UI 会话/)
+  assert.match(await evaluate("document.querySelector('#sideSessions').innerText"), /UI 工作区/)
+  assert.equal(await evaluate("document.querySelector('#viewRoot').hidden"), false)
+  assert.equal(await evaluate("document.querySelector('#sessionView').hidden"), true)
+  await screenshot('desktop-home.png')
 
   // Admin passkeys can be renamed through the settings UI; the existing
   // rename API validates the name and the row updates in place.
   const primaryPasskey = app.store.listAdminPasskeys()[0]
   assert.ok(primaryPasskey)
-  await evaluate("location.hash = '#settings'")
-  await until(evaluate, "document.querySelector('.passkey-row')", 'admin passkey settings list')
-  assert.match(await evaluate("document.querySelector('.passkey-row').innerText"), /管理员通行密钥/)
+  await evaluate("window.__spaMarker = 'stay'; document.querySelector('a.nav-link[data-view=\"settings\"]').click()")
+  await until(evaluate, "location.pathname === '/settings' && document.querySelector('.passkey-row')", 'passkey settings list')
+  assert.equal(await evaluate('window.__spaMarker'), 'stay', 'navigation must not reload the document')
+  assert.match(await evaluate("document.querySelector('.passkey-row').innerText"), /通行密钥/)
+  await screenshot('desktop-settings.png')
   const renamePasskeySelector = `[data-action="rename-passkey"][data-id="${primaryPasskey.id}"]`
   assert.equal(await evaluate(`Boolean(document.querySelector(${JSON.stringify(renamePasskeySelector)}))`), true)
   await evaluate(`document.querySelector(${JSON.stringify(renamePasskeySelector)}).click()`)
@@ -258,8 +285,9 @@ try {
   // Unused invitations can be removed from the key list through the
   // confirmation dialog; used keys follow their instance and cannot be deleted here.
   const disposableKey = app.store.createEnrollmentKey({ label: 'UI 待删除密钥', ttlMs: 60_000 })
-  await evaluate("location.hash = '#keys'")
+  await evaluate("document.querySelector('a.nav-link[data-view=\"keys\"]').click()")
   await until(evaluate, "document.querySelector('.key-label-cell')?.innerText.includes('UI 待删除密钥')", 'enrollment key ledger')
+  assert.equal(await evaluate('window.__spaMarker'), 'stay', 'keys view stays in the app')
   assert.equal(await evaluate("Boolean(document.querySelector('[data-action=\"revoke-key\"]'))"), false)
   assert.equal(await evaluate(`Boolean(document.querySelector('[data-action="delete-key"][data-id="${disposableKey.id}"]'))`), true)
   assert.equal(await evaluate(`Boolean(document.querySelector('[data-action="delete-key"][data-id="${enrollment.id}"]'))`), false)
@@ -271,37 +299,91 @@ try {
   assert.equal(app.store.listEnrollmentKeys().some(key => key.id === disposableKey.id), false)
   assert.equal(await evaluate("document.querySelectorAll('[data-action=\"delete-key\"]').length"), 0)
 
-  await evaluate("location.hash = '#remote'")
-  await until(evaluate, "document.querySelector('.remote-workspace')", 'remote workspace list')
-  await evaluate(`(() => { const select = document.querySelector('#remoteInstance'); select.value = ${JSON.stringify(enrolled.instanceId)}; select.dispatchEvent(new Event('change', { bubbles: true })); })()`)
-  await until(evaluate, "document.querySelector('.remote-workspace')?.innerText.includes('UI 工作区')", 'first instance workspace selected')
+  await evaluate("window.__spaMarker = 'stay'; document.querySelector('a.side-sessions-title').click()")
+  await until(evaluate, "location.pathname === '/' && document.querySelector('.instance-card.is-active')", 'session home after keys')
+  assert.equal(await evaluate('window.__spaMarker'), 'stay')
+  assert.match(await evaluate("document.querySelector('.directory-panel').innerText"), /UI 工作区/)
   assert.match(await evaluate("document.querySelector('.remote-session').innerText"), /UI 会话/)
-  await evaluate("document.querySelector('[data-action=\"create-remote-session\"]').click()")
+  // Switching the online instance updates both the home directory and the
+  // persistent sidebar without leaving the document.
+  await evaluate(`document.querySelector('[data-action="select-directory-instance"][data-id="${enrolled2.instanceId}"]').click()`)
+  await until(evaluate, "document.querySelector('.directory-panel')?.innerText.includes('远端工作区')", 'second instance workspace in home')
+  assert.match(await evaluate("document.querySelector('#sideSessions').innerText"), /远端工作区/)
+  await evaluate(`document.querySelector('[data-action="select-directory-instance"][data-id="${enrolled.instanceId}"]').click()`)
+  await until(evaluate, "document.querySelector('.directory-panel')?.innerText.includes('UI 工作区')", 'first instance workspace in home')
+  assert.equal(await evaluate('window.__spaMarker'), 'stay', 'switching instances stays in the app')
+
+  await evaluate("document.querySelector('.directory-panel [data-action=\"create-remote-session\"]').click()")
   await until(evaluate, "document.querySelector('[data-confirm-ok]')", 'create-session confirmation')
+  assert.match(await evaluate("document.querySelector('#modalRoot').innerText"), /新建会话/)
   await evaluate("document.querySelector('[data-confirm-ok]').click()")
-  await until(evaluate, "location.pathname.startsWith('/relay/')", 'new session relay page', 15_000)
+  await until(evaluate, "location.pathname.startsWith('/relay/')", 'new session route', 15_000)
   assert.equal(app.store.getLinkByPair(enrolled.instanceId, 'ui-created') !== undefined, true)
-  await until(evaluate, "document.querySelector('#sessionApp')?.dataset.presence === 'online'", 'new session page online state')
+  await until(evaluate, "document.querySelector('#sessionApp')?.dataset.presence === 'online'", 'new session online state')
+  assert.equal(await evaluate('window.__spaMarker'), 'stay', 'creating and entering a session must not reload')
+  assert.equal(await evaluate("document.querySelector('#viewRoot').hidden"), true)
+  assert.equal(await evaluate("document.querySelector('#sessionView').hidden"), false)
+  assert.equal(await evaluate("document.querySelector('#sessionStylesheet').media"), 'all')
+  assert.match(await evaluate("document.querySelector('#sideSessions').innerText"), /UI 工作区/)
+  assert.match(await evaluate("document.querySelector('#topbarSection').textContent"), /UI 测试实例/)
+  assert.equal(await evaluate("document.querySelector('#statusPill').hidden"), false)
+  assert.equal(await evaluate("document.querySelector('#livePill').hidden"), true)
+  const createdPath = await evaluate('location.pathname')
+  await screenshot('desktop-session.png')
+
+  // The persistent sidebar directory switches instances and enters another
+  // session in place; the chat socket is remounted by the app router.
+  await evaluate(`(() => { const select = document.querySelector('#sideInstanceSelect'); select.value = ${JSON.stringify(enrolled2.instanceId)}; select.dispatchEvent(new Event('change', { bubbles: true })); })()`)
+  await until(evaluate, "document.querySelector('#sideSessions').innerText.includes('远端工作区')", 'second instance in sidebar')
+  assert.equal(await evaluate("document.querySelector('#topbarSection').textContent"), 'UI 测试实例')
+  await evaluate(`(() => { const select = document.querySelector('#sideInstanceSelect'); select.value = ${JSON.stringify(enrolled.instanceId)}; select.dispatchEvent(new Event('change', { bubbles: true })); })()`)
+  await until(evaluate, "document.querySelector('#sideSessions').innerText.includes('UI 工作区')", 'first instance back in sidebar')
+  await evaluate("document.querySelector('[data-action=\"side-open-session\"][data-session-id=\"ui-session\"]').click()")
+  try {
+    await until(evaluate, `location.pathname !== ${JSON.stringify(createdPath)} && document.querySelector('.side-session.is-current')?.innerText.includes('UI 会话')`, 'switched to the existing session from the sidebar')
+  } catch (error) {
+    console.log('sidebar switch debug:', await evaluate(`(() => {
+      const btn = document.querySelector('[data-action="side-open-session"][data-session-id="ui-session"]');
+      return { path: location.pathname, button: btn?.outerHTML, disabled: btn?.disabled, busy: window.__dbg, side: document.querySelector('#sideSessions')?.innerText, modalHidden: document.querySelector('#modalRoot')?.hidden };
+    })()`))
+    console.log('page errors:', pageErrors)
+    throw error
+  }
+  await until(evaluate, "document.querySelector('#sessionTitle').textContent === 'UI 会话'", 'session header updates after client navigation')
+  assert.equal(await evaluate('window.__spaMarker'), 'stay', 'switching sessions must not reload')
   const sessionPath = await evaluate('location.pathname')
+  assert.match(await evaluate("document.querySelector('#sideSessions').innerText"), /UI 会话/)
+  assert.equal(await evaluate("Boolean(document.querySelector('#aggregateLayer'))"), false, 'legacy aggregate layer must be gone')
 
-  // The session page itself opens the aggregate drawer: other sessions in this
-  // instance, another paired instance, and links into the admin console.
-  await evaluate("document.querySelector('#aggregateToggle').click()", { userGesture: true })
-  await until(evaluate, "document.querySelector('.aggregate-workspace')", 'aggregate workspace list')
-  assert.match(await evaluate("document.querySelector('#aggregateBody').innerText"), /UI 工作区/)
-  assert.match(await evaluate("document.querySelector('#aggregateBody').innerText"), /UI 会话/)
-  assert.match(await evaluate("document.querySelector('#aggregateUsername').textContent"), /chofu/)
-  assert.match(await evaluate("document.querySelector('.aggregate-foot').innerText"), /管理后台/)
-  await evaluate(`(() => { const select = document.querySelector('#aggregateInstance'); select.value = ${JSON.stringify(enrolled2.instanceId)}; select.dispatchEvent(new Event('change', { bubbles: true })); })()`)
-  await until(evaluate, "document.querySelector('#aggregateBody').innerText.includes('远端工作区')", 'second instance workspace')
-  await evaluate(`(() => { const select = document.querySelector('#aggregateInstance'); select.value = ${JSON.stringify(enrolled.instanceId)}; select.dispatchEvent(new Event('change', { bubbles: true })); })()`)
-  await until(evaluate, "document.querySelector('#aggregateBody').innerText.includes('UI 工作区')", 'first instance workspace after switch')
-  await evaluate("document.querySelector('[data-action=\"close-aggregate\"]').click()")
-  await until(evaluate, "document.querySelector('#aggregateLayer').hidden", 'aggregate drawer closed')
+  // A cold reload on a session deep link must boot the same authenticated shell
+  // and let the persistent directory discover the session's instance again.
+  await send('Page.navigate', { url: `${base}${sessionPath}` })
+  await until(evaluate, `location.pathname === ${JSON.stringify(sessionPath)} && document.querySelector('#sessionApp')?.dataset.presence === 'online' && document.querySelector('#sideSessions')?.innerText.includes('UI 工作区')`, 'direct session deep-link reload')
+  assert.equal(await evaluate("document.querySelector('#sessionStylesheet').media"), 'all')
+  assert.equal(await evaluate("document.querySelector('#statusPill').hidden"), false)
 
-  await send('Page.navigate', { url: `${base}/admin/#storage` })
-  await until(evaluate, "document.querySelector('.storage-instance')", 'storage panel')
+  // Session -> storage is a normal in-app route change; the document survives
+  // and the session stylesheet is disabled again for management views.
+  await evaluate("window.__spaMarker = 'stay'; document.querySelector('a.nav-link[data-view=\"storage\"]').click()")
+  await until(evaluate, "location.pathname === '/storage' && document.querySelector('.storage-instance')", 'storage panel')
+  assert.equal(await evaluate('window.__spaMarker'), 'stay', 'leaving a session must not reload')
+  assert.equal(await evaluate("document.querySelector('body').classList.contains('session-active')"), false)
+  assert.equal(await evaluate("document.querySelector('#sessionView').hidden"), true)
+  assert.equal(await evaluate("document.querySelector('#sessionStylesheet').media"), 'not all')
   assert.match(await evaluate("document.querySelector('.storage-instance').innerText"), /UI 测试实例/)
+
+  // Browser history re-enters the session view and remounts its socket without
+  // a document reload, then returns to storage the same way.
+  await evaluate('history.back()')
+  await until(evaluate, `location.pathname === ${JSON.stringify(sessionPath)} && document.querySelector('#sessionApp')?.dataset.presence === 'online' && document.body.classList.contains('session-active')`, 'history back remounts the session')
+  assert.equal(await evaluate('window.__spaMarker'), 'stay')
+  await evaluate('history.forward()')
+  await until(evaluate, "location.pathname === '/storage' && document.querySelector('.storage-instance')", 'history forward returns to storage')
+  assert.equal(await evaluate('window.__spaMarker'), 'stay')
+
+  // Old `/admin/#view` bookmarks still resolve to the unified path routes.
+  await send('Page.navigate', { url: `${base}/admin/#storage` })
+  await until(evaluate, "location.pathname === '/storage' && document.querySelector('.storage-instance')", 'legacy hash bookmark migrated to /storage')
 
   // A signed-out browser is sent to the shared login, then returns to the
   // exact session link after authenticating with the same chofu account.
@@ -326,13 +408,29 @@ try {
   await evaluate("document.querySelector('#loginForm button[type=submit]').click()", { userGesture: true })
   await until(evaluate, `location.pathname === ${JSON.stringify(sessionPath)}`, 'return to session after login')
   await until(evaluate, "document.querySelector('#sessionApp')?.dataset.presence === 'online'", 'session page online after login return')
-  await evaluate("document.querySelector('#aggregateToggle').click()", { userGesture: true })
-  await until(evaluate, "document.querySelector('.aggregate-workspace')", 'aggregate panel after login return')
-  await evaluate("document.querySelector('[data-action=\"close-aggregate\"]').click()")
+  assert.match(await evaluate("document.querySelector('#sideSessions').innerText"), /UI 工作区/)
+  assert.match(await evaluate("document.querySelector('.side-session.is-current').innerText"), /UI 会话/)
+
+  // Phone geometry: session remains full-screen while the same sidebar becomes
+  // a drawer carrying the session directory and management links.
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true })
+  await sleep(280)
+  await screenshot('mobile-session.png')
+  await evaluate("document.querySelector('#menuBtn').click()", { userGesture: true })
+  await until(evaluate, "document.body.classList.contains('nav-open') && document.querySelector('#sidebar').getBoundingClientRect().left >= 0", 'mobile navigation drawer open')
+  await sleep(260)
+  await screenshot('mobile-drawer.png')
+  await evaluate("document.querySelector('a.side-all-link').click()")
+  await until(evaluate, "location.pathname === '/' && document.querySelector('.instance-card') && !document.body.classList.contains('nav-open')", 'mobile session home')
+  await sleep(250)
+  await screenshot('mobile-home.png')
+  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false })
+  await sleep(200)
 
   // Deleting an instance from the instances page also removes its used key.
-  await send('Page.navigate', { url: `${base}/admin/#instances` })
+  await evaluate("window.__spaMarker = 'stay'; document.querySelector('a.nav-link[data-view=\"instances\"]').click()")
   await until(evaluate, `document.querySelector('[data-action="delete-instance"][data-id="${enrolled2.instanceId}"]')`, 'instance delete button')
+  assert.equal(await evaluate('window.__spaMarker'), 'stay')
   assert.equal(await evaluate("Boolean(document.querySelector('[data-action=\"revoke-instance\"]'))"), false)
   assert.equal(await evaluate("Boolean(document.querySelector('[data-action=\"restore-instance\"]'))"), false)
   await evaluate(`document.querySelector('[data-action="delete-instance"][data-id="${enrolled2.instanceId}"]').click()`)
@@ -355,8 +453,9 @@ try {
   try { cdp?.ws?.close() } catch {}
   try { plugin.close() } catch {}
   try { plugin2.close() } catch {}
-  try { browser.kill('SIGKILL') } catch {}
+  try { browser.kill() } catch {}
+  if (browser.exitCode === null) await Promise.race([new Promise(resolve => browser.once('exit', resolve)), sleep(2500)])
   await app.close()
-  await rm(dataDir, { recursive: true, force: true })
-  await rm(profileDir, { recursive: true, force: true })
+  await rm(dataDir, { recursive: true, force: true }).catch(() => {})
+  await rm(profileDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 }).catch(() => {})
 }
