@@ -3,7 +3,7 @@
   "version": "0.4.10",
   "private": true,
   "type": "module",
-  "description": "Interactive session relay and admin console for dsh-bark",
+  "description": "Interactive session relay workspace for dsh-bark",
   "license": "MIT",
   "engines": {
     "node": ">=24.0.0"
