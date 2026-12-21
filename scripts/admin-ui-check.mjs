@@ -68,6 +68,59 @@ let viewFixture = {
   streamingText: '', streamingReasoningText: '', messages: [], queue: [], todos: [], stats: {},
   pending: [], hasMore: false, oldestSeq: null,
 }
+const now = Date.now()
+const uiCatalog = {
+  workspaces: [
+    {
+      id: 'ws-ui', title: 'UI 工作区', path: '/work/ui',
+      sessions: [
+        { sessionId: 'ui-session', title: 'UI 会话', updatedAt: now - 2000, running: false, blank: false, agentAvailable: true },
+        { sessionId: 'ui-older', title: '较早会话', updatedAt: now - 4000, running: false, blank: false, agentAvailable: true },
+      ],
+    },
+    {
+      id: 'ws-second', title: '第二工作区', path: '/work/second',
+      sessions: [
+        { sessionId: 'ui-newest', title: '最新会话', updatedAt: now - 1000, running: false, blank: false, agentAvailable: true },
+      ],
+    },
+  ],
+  otherSessions: [
+    { sessionId: 'ui-loose', title: '未归入会话', updatedAt: now - 3000, running: false, blank: false, agentAvailable: true },
+  ],
+  createOptions: {
+    permission: {
+      options: [
+        { value: 'read-only', name: 'read-only' },
+        { value: 'workspace-write', name: 'workspace-write' },
+        { value: 'danger-full-access', name: 'danger-full-access' },
+        { value: 'auto', name: 'auto' },
+      ],
+      defaultPreset: 'workspace-write',
+    },
+    models: {
+      default: { provider: 'deepseek-account', model: 'deepseek-chat', reasoningEffort: 'high' },
+      groups: [
+        {
+          id: 'deepseek-account', name: 'DeepSeek Account',
+          models: [{
+            id: 'deepseek-chat', name: 'DeepSeek Chat', description: '通用模型',
+            reasoning: { defaultEffort: 'high', efforts: [{ id: 'low', name: '低' }, { id: 'high', name: '高' }] },
+          }],
+        },
+        {
+          id: 'custom-provider', name: 'Custom Provider',
+          models: [{
+            id: 'custom-model', name: 'Custom Model', description: '自定义模型',
+            reasoning: { defaultEffort: 'medium', efforts: [{ id: 'medium', name: '中' }, { id: 'max', name: '最大' }] },
+          }],
+        },
+      ],
+      failures: [],
+    },
+  },
+}
+const sessionCreateCalls = []
 const plugin = new NodeWebSocket(`${base.replace(/^http/, 'ws')}/relay/_plugin/ws`)
 plugin.on('message', async (raw) => {
   const message = JSON.parse(raw.toString())
@@ -82,17 +135,12 @@ plugin.on('message', async (raw) => {
     let error = null
     try {
       if (message.method === 'catalog.list') {
-        result = {
-          workspaces: [{
-            id: 'ws-ui', title: 'UI 工作区', path: '/work/ui',
-            sessions: [{ sessionId: 'ui-session', title: 'UI 会话', updatedAt: Date.now(), running: false, blank: false, agentAvailable: true }],
-          }],
-          otherSessions: [],
-        }
+        result = uiCatalog
       } else if (message.method === 'session.attach') {
         const sessionId = String(message.params?.sessionId || 'ui-session')
         result = { view: { ...viewFixture, sessionId, title: sessionId === 'ui-created' ? '新会话' : 'UI 会话' } }
       } else if (message.method === 'session.create') {
+        sessionCreateCalls.push(message.params)
         result = { sessionId: 'ui-created', title: '新会话' }
       } else if (message.method === 'session.history') {
         result = { messages: [], hasMore: false }
@@ -135,6 +183,20 @@ plugin2.on('message', async (raw) => {
             { sessionId: 'ui-remote-session', title: '第二实例会话', updatedAt: Date.now(), running: false, blank: false, agentAvailable: true },
           ] }],
           otherSessions: [],
+          createOptions: {
+            permission: {
+              options: [
+                { value: 'read-only', name: 'read-only' },
+                { value: 'workspace-write', name: 'workspace-write' },
+              ],
+              defaultPreset: 'read-only',
+            },
+            models: {
+              default: { provider: 'deepseek-account', model: 'deepseek-chat' },
+              groups: [{ id: 'deepseek-account', name: 'DeepSeek Account', models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }] }],
+              failures: [],
+            },
+          },
         }
       } else if (message.method === 'session.attach') {
         result = { view: {
@@ -253,6 +315,30 @@ try {
   assert.match(await evaluate("document.querySelector('.directory-panel').innerText"), /UI 工作区/)
   assert.match(await evaluate("document.querySelector('.directory-panel').innerText"), /UI 会话/)
   assert.match(await evaluate("document.querySelector('#sideSessions').innerText"), /UI 工作区/)
+  // The sidebar is a flat, newest-first session list across every workspace.
+  assert.equal(await evaluate("document.querySelectorAll('#sideSessions .side-workspace').length"), 0)
+  assert.deepEqual(
+    await evaluate("[...document.querySelectorAll('#sideSessions .side-session')].map((item) => item.dataset.sessionId)"),
+    ['ui-newest', 'ui-session', 'ui-loose', 'ui-older'],
+  )
+  assert.match(await evaluate("document.querySelector('#sideSessions').innerText"), /所有会话[\s\S]*最新在前/)
+  // Workspace search filters by name or path without rebuilding the whole view.
+  await evaluate(`(() => {
+    const input = document.querySelector('#workspaceSearch');
+    input.value = '第二工作区';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`)
+  await until(evaluate, "document.querySelectorAll('#remoteWorkspaceList .remote-workspace').length === 1 && document.querySelector('#remoteWorkspaceList')?.innerText.includes('第二工作区')", 'workspace search filters the home list')
+  assert.match(await evaluate("document.querySelector('#remoteSessionsCol').innerText"), /最新会话/)
+  await screenshot('desktop-workspace-search.png')
+  await evaluate(`(() => {
+    const input = document.querySelector('#workspaceSearch');
+    input.value = 'no-such-workspace';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`)
+  await until(evaluate, "document.querySelector('#remoteWorkspaceList')?.innerText.includes('没有匹配的工作区')", 'workspace search empty state')
+  await evaluate("document.querySelector('#remoteWorkspaceList [data-action=\"clear-workspace-search\"]').click()")
+  await until(evaluate, "document.querySelectorAll('#remoteWorkspaceList .remote-workspace').length === 2 && document.querySelector('#remoteWorkspaceList')?.innerText.includes('UI 工作区')", 'workspace search cleared')
   assert.equal(await evaluate("document.querySelector('#viewRoot').hidden"), false)
   assert.equal(await evaluate("document.querySelector('#sessionView').hidden"), true)
   await screenshot('desktop-home.png')
@@ -309,16 +395,61 @@ try {
   await evaluate(`document.querySelector('[data-action="select-directory-instance"][data-id="${enrolled2.instanceId}"]').click()`)
   await until(evaluate, "document.querySelector('.directory-panel')?.innerText.includes('远端工作区')", 'second instance workspace in home')
   assert.match(await evaluate("document.querySelector('#sideSessions').innerText"), /远端工作区/)
+  // An instance whose DSH permission catalog lacks auto review still renders
+  // all four choices, but the unavailable Auto review entry stays disabled.
+  await evaluate("document.querySelector('.directory-panel [data-action=\"new-remote-session\"]').click()")
+  await until(evaluate, "location.pathname === '/new' && document.querySelector('#createSessionForm') && document.querySelector('#createInstanceSelect').value === " + JSON.stringify(enrolled2.instanceId), 'creation page follows the selected instance')
+  assert.equal(await evaluate("document.querySelector('input[name=\"workspaceId\"][value=\"ws-remote\"]').checked"), true)
+  assert.equal(await evaluate("document.querySelectorAll('input[name=\"permissionPreset\"]:not(:disabled)').length"), 2)
+  assert.equal(await evaluate("Boolean(document.querySelector('input[name=\"permissionPreset\"][value=\"auto\"]:disabled'))"), true)
+  assert.match(await evaluate("document.querySelector('#createSessionForm').innerText"), /自动审查[\s\S]*未启用自动审查插件/)
+  await evaluate("document.querySelector('a.side-sessions-title').click()")
+  await until(evaluate, "location.pathname === '/' && document.querySelector('.directory-panel')", 'session home from creation page')
   await evaluate(`document.querySelector('[data-action="select-directory-instance"][data-id="${enrolled.instanceId}"]').click()`)
   await until(evaluate, "document.querySelector('.directory-panel')?.innerText.includes('UI 工作区')", 'first instance workspace in home')
   assert.equal(await evaluate('window.__spaMarker'), 'stay', 'switching instances stays in the app')
 
-  await evaluate("document.querySelector('.directory-panel [data-action=\"create-remote-session\"]').click()")
-  await until(evaluate, "document.querySelector('[data-confirm-ok]')", 'create-session confirmation')
-  assert.match(await evaluate("document.querySelector('#modalRoot').innerText"), /新建会话/)
-  await evaluate("document.querySelector('[data-confirm-ok]').click()")
+  await evaluate("document.querySelector('.directory-panel [data-action=\"new-remote-session\"]').click()")
+  await until(evaluate, "location.pathname === '/new' && document.querySelector('#createSessionForm')", 'session creation page')
+  assert.equal(sessionCreateCalls.length, 0, 'opening the creation page must not create a session')
+  assert.equal(await evaluate("document.querySelector('#createInstanceSelect').value"), enrolled.instanceId)
+  assert.match(await evaluate("document.querySelector('#createSessionForm').innerText"), /只读[\s\S]*可写[\s\S]*完全访问[\s\S]*自动审查/)
+  assert.equal(await evaluate("document.querySelectorAll('input[name=\"modelKey\"]').length"), 2)
+  assert.equal(await evaluate("document.querySelector('input[name=\"workspaceId\"][value=\"ws-ui\"]').checked"), true)
+  assert.equal(await evaluate("document.querySelector('input[name=\"permissionPreset\"][value=\"workspace-write\"]').checked"), true)
+  await screenshot('desktop-new-session.png')
+  await evaluate(`(() => {
+    const input = document.querySelector('#createWorkspaceSearch');
+    input.value = 'second';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`)
+  await until(evaluate, "document.querySelectorAll('#createWorkspaceList input[name=\"workspaceId\"]').length === 1 && document.querySelector('#createWorkspaceList').innerText.includes('第二工作区')", 'creation workspace search')
+  await evaluate("document.querySelector('input[name=\"workspaceId\"][value=\"ws-second\"]').closest('label').click()")
+  await until(evaluate, "document.querySelector('input[name=\"workspaceId\"][value=\"ws-second\"]').checked", 'workspace changed on creation page')
+  await evaluate(`(() => {
+    const input = document.querySelector('#createModelSearch');
+    input.value = 'custom';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`)
+  await until(evaluate, "document.querySelectorAll('#createModelList input[name=\"modelKey\"]').length === 1 && document.querySelector('#createModelList').innerText.includes('Custom Model')", 'model search filters the selector')
+  await evaluate("document.querySelector('input[name=\"modelKey\"][data-provider=\"custom-provider\"]').closest('label').click()")
+  await until(evaluate, "document.querySelector('#createEffortSelect')?.value === 'medium'", 'model default reasoning effort selected')
+  await evaluate(`(() => {
+    const select = document.querySelector('#createEffortSelect');
+    select.value = 'max';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`)
+  await evaluate("document.querySelector('input[name=\"permissionPreset\"][value=\"auto\"]').closest('label').click()")
+  await until(evaluate, "document.querySelector('input[name=\"permissionPreset\"][value=\"auto\"]').checked && !document.querySelector('#createPermissionWarning').hidden", 'auto review selected with warning')
+  assert.match(await evaluate("document.querySelector('#createPermissionWarning').innerText"), /误放行|Token/)
+  await evaluate("document.querySelector('#createSessionForm button[type=submit]').click()")
   await until(evaluate, "location.pathname.startsWith('/relay/')", 'new session route', 15_000)
   assert.equal(app.store.getLinkByPair(enrolled.instanceId, 'ui-created') !== undefined, true)
+  assert.deepEqual(sessionCreateCalls.at(-1), {
+    workspaceId: 'ws-second',
+    permissionPreset: 'auto',
+    model: { provider: 'custom-provider', model: 'custom-model', reasoningEffort: 'max' },
+  })
   await until(evaluate, "document.querySelector('#sessionApp')?.dataset.presence === 'online'", 'new session online state')
   assert.equal(await evaluate('window.__spaMarker'), 'stay', 'creating and entering a session must not reload')
   assert.equal(await evaluate("document.querySelector('#viewRoot').hidden"), true)

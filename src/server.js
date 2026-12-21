@@ -23,7 +23,7 @@ const JSON_LIMIT = 1024 * 1024
 const PASSKEY_FLOW_TTL_MS = 5 * 60_000
 const PASSKEY_FLOW_LIMIT = 200
 const MAX_ADMIN_PASSKEYS = 20
-const APP_VIEW_PATHS = new Set(['/instances', '/keys', '/links', '/storage', '/audit', '/settings'])
+const APP_VIEW_PATHS = new Set(['/new', '/instances', '/keys', '/links', '/storage', '/audit', '/settings'])
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -126,7 +126,7 @@ function bodyErrorStatus(error) {
   switch (error?.code) {
     case 'bad_request': case 'bad_answer': case 'invalid_size': case 'empty': case 'too_long': return 400
     case 'not_found': return 404
-    case 'pending': case 'invalid_state': case 'offset_mismatch': return 409
+    case 'pending': case 'invalid_state': case 'offset_mismatch': case 'apply_failed': return 409
     case 'plugin_outdated': return 409
     case 'revoked': case 'link_disabled': return 410
     case 'too_large': case 'chunk_too_large': return 413
@@ -824,7 +824,10 @@ export function createRelayServer(options) {
       const session = requireAdmin(req, res, { csrf: true }); if (!session) return
       const body = await readJson(req)
       try {
-        const result = await hub.createRemoteSession(String(body.instanceId ?? ''), String(body.workspaceId ?? ''))
+        const result = await hub.createRemoteSession(String(body.instanceId ?? ''), String(body.workspaceId ?? ''), {
+          permissionPreset: body.permissionPreset,
+          model: body.model,
+        })
         return json(res, 200, { ok: true, ...result })
       } catch (error) {
         return json(res, bodyErrorStatus(error), errorPayload(error))

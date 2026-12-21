@@ -306,6 +306,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
     pending: [{ id: 'q1', kind: 'question', questions: [{ id: 'approach', question: '选择方法', options: [{ label: 'A' }, { label: 'B' }] }] }],
   }
   const pluginCalls = []
+  const sessionCreateParams = []
   let pluginTooOld = false
   let plugin
   const pluginWss = new WebSocket(`ws://127.0.0.1:${port}/relay/_plugin/ws`)
@@ -335,11 +336,36 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
           case 'upload.chunk': result = { received: message.params.data.length }; break
           case 'upload.finish': result = { receiptId: 'receipt-1', attachment: { attachmentId: 'sha256:demo', name: 'note.txt', bytes: 5 }, kind: 'file', name: 'note.txt', mediaType: 'text/plain' }; break
           case 'session.history': result = { messages: [], hasMore: false }; break
-          case 'catalog.list': if (pluginTooOld) throw Object.assign(new Error('未知方法：catalog.list'), { code: 'unknown_method' }); result = { workspaces: [{ id: 'ws-main', title: '主工作区', path: '/work/main', sessions: [
-            { sessionId: 'session-demo', title: '测试会话', updatedAt: 2000, running: true, blank: false, agentAvailable: true },
-            { sessionId: 'session-other', title: '', updatedAt: 1000, running: false, blank: false, agentAvailable: false },
-          ] }, { id: 'ws-empty', title: '空工作区', path: '/work/empty', sessions: [] }], otherSessions: [] }; break
-          case 'session.create': if (pluginTooOld) throw Object.assign(new Error('未知方法：session.create'), { code: 'unknown_method' }); result = { sessionId: 'session-created', title: '新建会话' }; break
+          case 'catalog.list': if (pluginTooOld) throw Object.assign(new Error('未知方法：catalog.list'), { code: 'unknown_method' }); result = {
+            workspaces: [{ id: 'ws-main', title: '主工作区', path: '/work/main', sessions: [
+              { sessionId: 'session-demo', title: '测试会话', updatedAt: 2000, running: true, blank: false, agentAvailable: true },
+              { sessionId: 'session-other', title: '', updatedAt: 1000, running: false, blank: false, agentAvailable: false },
+            ] }, { id: 'ws-empty', title: '空工作区', path: '/work/empty', sessions: [] }],
+            otherSessions: [],
+            createOptions: {
+              permission: {
+                options: [
+                  { value: 'read-only', name: 'read-only' },
+                  { value: 'workspace-write', name: 'workspace-write' },
+                  { value: 'danger-full-access', name: 'danger-full-access' },
+                  { value: 'auto', name: 'auto' },
+                ],
+                defaultPreset: 'workspace-write',
+              },
+              models: {
+                default: { provider: 'deepseek-account', model: 'deepseek-chat', reasoningEffort: 'high' },
+                groups: [{
+                  id: 'deepseek-account', name: 'DeepSeek Account',
+                  models: [{
+                    id: 'deepseek-chat', name: 'DeepSeek Chat', badge: { text: '推荐', tone: 'info' },
+                    reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'high' },
+                  }],
+                }],
+                failures: [],
+              },
+            },
+          }; break
+          case 'session.create': if (pluginTooOld) throw Object.assign(new Error('未知方法：session.create'), { code: 'unknown_method' }); sessionCreateParams.push(message.params); result = { sessionId: 'session-created', title: '新建会话' }; break
           case 'attachment.open': result = { streamId: 'stream-1', totalBytes: 5, kind: 'file', mediaType: 'application/octet-stream', name: 'note.txt', chunkSize: 4 }; break
           case 'attachment.read': {
             const offset = Number(message.params.offset) || 0
@@ -426,6 +452,26 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(remoteCatalog.workspaces[0].sessions[0].title, '测试会话')
   assert.equal(remoteCatalog.workspaces[0].sessions[0].running, true)
   assert.equal(remoteCatalog.workspaces[1].sessions.length, 0)
+  assert.deepEqual(remoteCatalog.createOptions.permission, {
+    options: [
+      { value: 'read-only', name: 'read-only' },
+      { value: 'workspace-write', name: 'workspace-write' },
+      { value: 'danger-full-access', name: 'danger-full-access' },
+      { value: 'auto', name: 'auto' },
+    ],
+    defaultPreset: 'workspace-write',
+  })
+  assert.deepEqual(remoteCatalog.createOptions.models, {
+    default: { provider: 'deepseek-account', model: 'deepseek-chat', reasoningEffort: 'high' },
+    groups: [{
+      id: 'deepseek-account', name: 'DeepSeek Account',
+      models: [{
+        id: 'deepseek-chat', name: 'DeepSeek Chat', badge: { text: '推荐', tone: 'info' },
+        reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'high' },
+      }],
+    }],
+    failures: [],
+  })
   const opened = await adminPost('/admin/api/remote/open', { instanceId: enrolled.instanceId, sessionId: 'session-demo', title: '测试会话' })
   assert.equal(opened.url, link.url)
   assert.equal(opened.token, token)
@@ -435,7 +481,61 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.notEqual(createdRemote.token, token)
   assert.ok(app.store.getLinkByPair(enrolled.instanceId, 'session-created'))
   assert.ok(pluginCalls.some(call => call.method === 'session.create' && call.params.workspaceId === 'ws-main'))
+  assert.deepEqual(sessionCreateParams[0], { workspaceId: 'ws-main' })
   assert.ok(app.store.listAudit({ type: 'session.created', limit: 10 }).some(event => event.sessionId === 'session-created'))
+
+  // Session creation can carry a permission preset and a complete model
+  // selection; the relay normalizes the request and forwards it to dsh-bark.
+  const createdConfigured = await adminPost('/admin/api/remote/create', {
+    instanceId: enrolled.instanceId,
+    workspaceId: 'ws-empty',
+    permissionPreset: 'auto',
+    model: { provider: 'deepseek-account', model: 'deepseek-chat', reasoningEffort: 'high' },
+  })
+  assert.equal(createdConfigured.sessionId, 'session-created')
+  assert.deepEqual(sessionCreateParams.at(-1), {
+    workspaceId: 'ws-empty',
+    permissionPreset: 'auto',
+    model: { provider: 'deepseek-account', model: 'deepseek-chat', reasoningEffort: 'high' },
+  })
+  assert.deepEqual(
+    app.store.listAudit({ type: 'session.created', limit: 10 }).find(event => event.sessionId === 'session-created' && event.detail?.workspaceId === 'ws-empty')?.detail,
+    {
+      workspaceId: 'ws-empty',
+      permissionPreset: 'auto',
+      model: { provider: 'deepseek-account', model: 'deepseek-chat', reasoningEffort: 'high' },
+    },
+  )
+  const createCountBeforeInvalid = sessionCreateParams.length
+  response = await jsonPost('/admin/api/remote/create', {
+    instanceId: enrolled.instanceId,
+    workspaceId: 'ws-empty',
+    model: { provider: 'deepseek-account', model: '' },
+  }, adminHeaders)
+  assert.equal(response.status, 400)
+  assert.equal((await response.json()).code, 'bad_request')
+  assert.equal(sessionCreateParams.length, createCountBeforeInvalid)
+  response = await jsonPost('/admin/api/remote/create', {
+    instanceId: enrolled.instanceId,
+    workspaceId: 'ws-empty',
+    model: { provider: 'deepseek-account', model: 'deepseek-chat', reasoningEffort: 7 },
+  }, adminHeaders)
+  assert.equal(response.status, 400)
+  assert.equal(sessionCreateParams.length, createCountBeforeInvalid)
+
+  // The authenticated app shell also serves the session-creation page; signed
+  // out visitors return to it through the shared passkey login flow.
+  response = await api('/new?instance=test&workspace=ws-empty', { redirect: 'manual' })
+  assert.equal(response.status, 302)
+  assert.match(response.headers.get('location') ?? '', /^\/\?next=%2Fnew%3F/)
+  response = await api('/new?instance=test&workspace=ws-empty', { headers: { cookie: adminCookie } })
+  assert.equal(response.status, 200)
+  assert.match(await response.text(), /id="sideSessions"/)
+
+  // A dsh-bark instance that predates the create options is still accepted:
+  // legacy catalog responses simply expose no advanced creation controls.
+  const legacyCatalog = { workspaces: [], otherSessions: [] }
+  assert.equal((await import('../src/hub.js')).normalizeRemoteCatalog(legacyCatalog).createOptions, null)
   // Older plugins without the catalog methods produce clear upgrade guidance instead of a raw unknown-method error.
   pluginTooOld = true
   response = await api(`/admin/api/remote/catalog?instanceId=${enrolled.instanceId}`, { headers: { cookie: adminCookie } })

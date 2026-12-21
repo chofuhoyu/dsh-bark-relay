@@ -45,6 +45,103 @@ function normalizeRemoteSession(value) {
   }
 }
 
+function normalizeCreateOptions(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const result = {}
+  if (value.permission && typeof value.permission === 'object') {
+    const options = []
+    const seen = new Set()
+    for (const raw of Array.isArray(value.permission.options) ? value.permission.options : []) {
+      if (options.length >= 20) break
+      const optionValue = textField(raw?.value ?? raw?.id, 80).trim()
+      if (!optionValue || optionValue === 'custom' || seen.has(optionValue)) continue
+      seen.add(optionValue)
+      const name = textField(raw?.name, 120).trim() || optionValue
+      const description = textField(raw?.description, 500).trim()
+      options.push({ value: optionValue, name, ...(description ? { description } : {}) })
+    }
+    const rawDefault = textField(value.permission.defaultPreset, 80).trim()
+    result.permission = {
+      options,
+      defaultPreset: options.some(item => item.value === rawDefault) ? rawDefault : (options[0]?.value ?? ''),
+    }
+  }
+  if (value.models && typeof value.models === 'object') {
+    const groups = []
+    let modelCount = 0
+    for (const rawGroup of Array.isArray(value.models.groups) ? value.models.groups : []) {
+      if (groups.length >= 30 || modelCount >= 500) break
+      const id = textField(rawGroup?.id, 160).trim()
+      if (!id) continue
+      const models = []
+      for (const rawModel of Array.isArray(rawGroup.models) ? rawGroup.models : []) {
+        if (models.length >= 200 || modelCount >= 500) break
+        const modelId = textField(rawModel?.id, 200).trim()
+        if (!modelId || models.some(item => item.id === modelId)) continue
+        const model = { id: modelId, name: textField(rawModel?.name, 200).trim() || modelId }
+        const description = textField(rawModel?.description, 500).trim()
+        if (description) model.description = description
+        if (rawModel?.badge && typeof rawModel.badge === 'object') {
+          const badgeText = textField(rawModel.badge.text, 80).trim()
+          if (badgeText) {
+            model.badge = {
+              text: badgeText,
+              tone: ['neutral', 'info', 'success', 'warning'].includes(rawModel.badge.tone) ? rawModel.badge.tone : 'neutral',
+            }
+          }
+        }
+        if (rawModel?.reasoning && typeof rawModel.reasoning === 'object' && Array.isArray(rawModel.reasoning.efforts)) {
+          const efforts = []
+          const effortSeen = new Set()
+          for (const rawEffort of rawModel.reasoning.efforts) {
+            if (efforts.length >= 20) break
+            const effortId = textField(rawEffort?.id, 80).trim()
+            if (!effortId || effortSeen.has(effortId)) continue
+            effortSeen.add(effortId)
+            const effort = { id: effortId, name: textField(rawEffort?.name, 120).trim() || effortId }
+            const effortDescription = textField(rawEffort?.description, 300).trim()
+            if (effortDescription) effort.description = effortDescription
+            efforts.push(effort)
+          }
+          if (efforts.length > 0) {
+            const defaultEffort = textField(rawModel.reasoning.defaultEffort, 80).trim()
+            model.reasoning = {
+              efforts,
+              ...(efforts.some(item => item.id === defaultEffort) ? { defaultEffort } : {}),
+            }
+          }
+        }
+        models.push(model)
+        modelCount += 1
+      }
+      if (models.length > 0) groups.push({ id, name: textField(rawGroup.name, 160).trim() || id, models })
+    }
+    const failures = []
+    for (const rawFailure of Array.isArray(value.models.failures) ? value.models.failures : []) {
+      if (failures.length >= 20) break
+      const id = textField(rawFailure?.id, 160).trim()
+      if (!id) continue
+      failures.push({
+        id,
+        name: textField(rawFailure?.name, 160).trim() || id,
+        message: textField(rawFailure?.message, 500).trim(),
+      })
+    }
+    const rawDefault = value.models.default
+    let defaultSelection = null
+    if (rawDefault && typeof rawDefault === 'object') {
+      const provider = textField(rawDefault.provider, 160).trim()
+      const model = textField(rawDefault.model, 200).trim()
+      const reasoningEffort = textField(rawDefault.reasoningEffort, 80).trim()
+      if (provider && model) {
+        defaultSelection = { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) }
+      }
+    }
+    result.models = { ...(defaultSelection ? { default: defaultSelection } : {}), groups, failures }
+  }
+  return Object.keys(result).length > 0 ? result : {}
+}
+
 export function normalizeRemoteCatalog(value) {
   const workspaces = []
   for (const workspace of Array.isArray(value?.workspaces) ? value.workspaces : []) {
@@ -71,7 +168,26 @@ export function normalizeRemoteCatalog(value) {
     const normalized = normalizeRemoteSession(session)
     if (normalized) otherSessions.push(normalized)
   }
-  return { workspaces, otherSessions }
+  return {
+    workspaces,
+    otherSessions,
+    createOptions: normalizeCreateOptions(value?.createOptions),
+  }
+}
+
+function normalizeRemoteModelSelection(value) {
+  if (value === undefined || value === null || value === '') return null
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw Object.assign(new Error('模型选择格式不正确'), { code: 'bad_request' })
+  }
+  const provider = textField(value.provider, 160).trim()
+  const model = textField(value.model, 200).trim()
+  if (!provider || !model) throw Object.assign(new Error('请选择完整的模型'), { code: 'bad_request' })
+  if (value.reasoningEffort !== undefined && value.reasoningEffort !== null && typeof value.reasoningEffort !== 'string') {
+    throw Object.assign(new Error('推理强度格式不正确'), { code: 'bad_request' })
+  }
+  const reasoningEffort = textField(value.reasoningEffort, 80).trim()
+  return { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) }
 }
 
 /**
@@ -242,14 +358,22 @@ export class RelayHub {
     return payload
   }
 
-  async createRemoteSession(instanceId, workspaceId) {
+  async createRemoteSession(instanceId, workspaceId, options = {}) {
     const instance = this.store.getInstance(instanceId)
     if (!instance) throw Object.assign(new Error('实例不存在'), { code: 'not_found' })
     if (!workspaceId) throw Object.assign(new Error('请选择工作区'), { code: 'bad_request' })
     if (!this.instanceOnline(instanceId)) throw Object.assign(new Error('DSH 实例当前离线'), { code: 'offline' })
+    const createOptions = options && typeof options === 'object' && !Array.isArray(options) ? options : {}
+    const permissionPreset = textField(createOptions.permissionPreset, 80).trim()
+    const model = normalizeRemoteModelSelection(createOptions.model)
+    const request = {
+      workspaceId,
+      ...(permissionPreset ? { permissionPreset } : {}),
+      ...(model ? { model } : {}),
+    }
     let created
     try {
-      created = await this.sendRequest(instanceId, 'session.create', { workspaceId }, { timeoutMs: 60_000 })
+      created = await this.sendRequest(instanceId, 'session.create', request, { timeoutMs: 60_000 })
     } catch (error) {
       if (error?.code === 'unknown_method') throw this.outdatedPluginError(instance)
       throw error
@@ -257,7 +381,12 @@ export class RelayHub {
     const sessionId = String(created?.sessionId ?? '')
     if (!sessionId) throw Object.assign(new Error('DSH 没有返回新会话的 ID'), { code: 'bad_response' })
     this.store.audit('session.created', {
-      actor: 'admin', instanceId, sessionId, detail: { workspaceId },
+      actor: 'admin', instanceId, sessionId,
+      detail: {
+        workspaceId,
+        ...(permissionPreset ? { permissionPreset } : {}),
+        ...(model ? { model } : {}),
+      },
     })
     const link = await this.remoteSessionLink(instanceId, sessionId, created?.title ?? '')
     return { sessionId, title: created?.title ?? '', ...link }

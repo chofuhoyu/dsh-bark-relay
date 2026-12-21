@@ -5,6 +5,7 @@
 
 const VIEW_META = {
   sessions: { title: '会话', kicker: 'SESSIONS', desc: '选择一台在线的 DSH 实例，进入工作区继续已有会话，或新建一个会话。' },
+  newSession: { title: '新建会话', kicker: 'NEW SESSION', desc: '选择工作区、审查模式和模型，创建一个不携带当前上下文的新会话。' },
   instances: { title: '实例', kicker: 'INSTANCES', desc: '查看每台已接入的 DSH 实例、插件版本和连接状态。重命名只影响这里显示的名称。' },
   keys: { title: '连接密钥', kicker: 'ENROLLMENT KEYS', desc: '生成一次性连接密钥，让新的 DSH 实例安全接入中继。密钥明文只在创建时显示一次。' },
   links: { title: '会话链接', kicker: 'SESSION LINKS', desc: '管理发送到 Bark 通知中的会话链接。链接默认脱敏显示，可随时重置或停用。' },
@@ -14,11 +15,30 @@ const VIEW_META = {
 };
 
 const VIEW_PATHS = {
-  sessions: '/', instances: '/instances', keys: '/keys', links: '/links',
+  sessions: '/', newSession: '/new', instances: '/instances', keys: '/keys', links: '/links',
   storage: '/storage', audit: '/audit', settings: '/settings',
 };
 const PATH_VIEWS = Object.fromEntries(Object.entries(VIEW_PATHS).map(([view, path]) => [path, view]));
-const LEGACY_VIEWS = { overview: 'sessions', remote: 'sessions', ...Object.fromEntries(Object.keys(VIEW_META).map(view => [view, view])) };
+const LEGACY_VIEWS = { overview: 'sessions', remote: 'sessions', new: 'newSession', ...Object.fromEntries(Object.keys(VIEW_META).map(view => [view, view])) };
+
+const PERMISSION_META = {
+  'read-only': {
+    name: '只读',
+    description: '只能读取文件与分析内容，不能修改工作区，也不能执行写入操作。',
+  },
+  'workspace-write': {
+    name: '可写',
+    description: '可以在当前工作区内修改文件；越界操作和更高权限申请仍需要审批。',
+  },
+  'danger-full-access': {
+    name: '完全访问',
+    description: '拥有完整的文件与命令权限，不再逐次询问。请仅在信任任务时选择。',
+  },
+  auto: {
+    name: '自动审查',
+    description: '每次工具调用前由模型逐项审查；仍可能误放行、误拒绝，并会额外消耗 Token。',
+  },
+};
 
 const AUDIT_META = {
   'admin.created': { label: '完成首次初始化', category: 'auth' },
@@ -108,7 +128,11 @@ const state = {
   passkeys: null,
   username: '',
   role: '',
-  directory: { instanceId: '', workspaceId: '', catalog: null, loading: false, error: '', busySessionId: '', creatingWorkspaceId: '', loadedOnce: false },
+  directory: { instanceId: '', workspaceId: '', workspaceQuery: '', catalog: null, loading: false, error: '', busySessionId: '', loadedOnce: false },
+  creation: {
+    instanceId: '', workspaceQuery: '', permissionPreset: '', modelKey: '', modelQuery: '',
+    reasoningEffort: '', submitting: false, error: '',
+  },
   storage: null,
   currentView: 'sessions',
   currentToken: '',
@@ -1195,7 +1219,7 @@ function handleLiveMessage(message) {
     const view = state.currentView;
     if ((view === 'instances' || view === 'links') && canLiveRerender()) {
       renderCurrentView();
-    } else if (view === 'sessions' && changed && canLiveRerender()) {
+    } else if ((view === 'sessions' || view === 'newSession') && changed && canLiveRerender()) {
       renderCurrentView();
     } else if (view === 'audit' && changed) {
       scheduleAuditLiveRefresh();
@@ -1260,7 +1284,7 @@ function updateNav(view) {
     if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
   });
   const sessionTitleLink = $('#sideSessionsTitle');
-  if (sessionTitleLink) sessionTitleLink.classList.toggle('active', view === 'session' || view === 'sessions');
+  if (sessionTitleLink) sessionTitleLink.classList.toggle('active', view === 'session' || view === 'sessions' || view === 'newSession');
   if (view === 'session') {
     const section = $('#topbarSection');
     if (section) section.textContent = state.activeSession?.instanceLabel || '会话';
@@ -1343,18 +1367,41 @@ async function handleRoute({ initial = false } = {}) {
     history.replaceState(null, '', '/');
     route.name = 'sessions';
   }
+  if (route.name === 'newSession') {
+    let params;
+    try { params = new URLSearchParams(location.search); } catch { params = new URLSearchParams(); }
+    const wantedInstance = String(params.get('instance') || '');
+    const wantedWorkspace = String(params.get('workspace') || '');
+    if (wantedInstance && wantedInstance !== state.directory.instanceId) {
+      state.directory.instanceId = wantedInstance;
+      state.directory.workspaceId = '';
+      state.directory.workspaceQuery = '';
+      state.directory.catalog = null;
+      state.directory.error = '';
+      state.creation.instanceId = '';
+    }
+    if (wantedWorkspace) {
+      state.directory.workspaceId = wantedWorkspace;
+      state.directory.workspaceQuery = '';
+    }
+  }
   if (!initial && route.name === state.currentView) {
     updateNav(route.name);
+    if (route.name === 'newSession') {
+      state.creation.error = '';
+      await loadView('newSession', { skeleton: false });
+    }
     return;
   }
   state.currentView = route.name;
   state.currentToken = '';
   state.viewError = null;
   state.viewLoading = false;
+  if (route.name === 'newSession') state.creation.error = '';
   updateNav(route.name);
   renderSidebarDirectory();
-  if (route.name === 'sessions') {
-    await loadView('sessions', { skeleton: true });
+  if (route.name === 'sessions' || route.name === 'newSession') {
+    await loadView(route.name, { skeleton: true });
   } else {
     await loadView(route.name, { skeleton: true });
     if (seq === state.routeSeq && state.authenticated) void loadDirectory();
@@ -1380,6 +1427,7 @@ function handleSessionInfo(event) {
   if (state.activeSession.instanceId && state.activeSession.instanceId !== state.directory.instanceId) {
     state.directory.instanceId = state.activeSession.instanceId;
     state.directory.workspaceId = '';
+    state.directory.workspaceQuery = '';
     state.directory.catalog = null;
     state.directory.error = '';
     renderDirectorySurfaces();
@@ -1472,6 +1520,62 @@ function directorySessionMeta(session) {
   return bits.join(' · ') || '已有会话';
 }
 
+function searchTokens(query) {
+  return String(query ?? '').normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+function matchesSearchText(text, tokens) {
+  if (tokens.length === 0) return true;
+  const haystack = String(text ?? '').normalize('NFKC').toLowerCase();
+  return tokens.every((token) => haystack.includes(token));
+}
+
+function directoryWorkspaceTitle(workspace) {
+  return String(workspace?.title || '').trim() || String(workspace?.path || '').trim() || '未命名工作区';
+}
+
+function workspaceMatchesQuery(workspace, query) {
+  return matchesSearchText(`${workspace?.title || ''}\n${workspace?.path || ''}\n${workspace?.id || ''}`, searchTokens(query));
+}
+
+function flattenDirectorySessions(catalog) {
+  const sessions = [];
+  const seen = new Set();
+  for (const workspace of asArray(catalog?.workspaces)) {
+    for (const session of asArray(workspace.sessions)) {
+      const sessionId = String(session?.sessionId || '');
+      if (!sessionId || seen.has(sessionId)) continue;
+      seen.add(sessionId);
+      sessions.push({
+        ...session,
+        workspaceId: String(workspace?.id || ''),
+        workspaceTitle: directoryWorkspaceTitle(workspace),
+      });
+    }
+  }
+  for (const session of asArray(catalog?.otherSessions)) {
+    const sessionId = String(session?.sessionId || '');
+    if (!sessionId || seen.has(sessionId)) continue;
+    seen.add(sessionId);
+    sessions.push({ ...session, workspaceId: '', workspaceTitle: '' });
+  }
+  sessions.sort((left, right) => {
+    const delta = (Number(right.updatedAt) || 0) - (Number(left.updatedAt) || 0);
+    if (delta !== 0) return delta;
+    return String(left.sessionId || '').localeCompare(String(right.sessionId || ''));
+  });
+  return sessions;
+}
+
+function renderWorkspaceSearchField({ id, value, placeholder, clearAction }) {
+  return `<div class="search-box workspace-search">
+    ${icon('search', 15)}
+    <label class="sr-only" for="${esc(id)}">搜索工作区</label>
+    <input class="input" id="${esc(id)}" type="search" value="${esc(value || '')}" placeholder="${esc(placeholder)}" autocomplete="off" spellcheck="false">
+    <button type="button" class="search-clear" id="${esc(id)}Clear" data-action="${esc(clearAction)}" aria-label="清除工作区搜索" title="清除搜索" ${String(value || '').trim() ? '' : 'hidden'}>${icon('x', 14)}</button>
+  </div>`;
+}
+
 function renderDirectoryInstanceCard(instance) {
   const active = instance.id === state.directory.instanceId;
   const versions = [
@@ -1497,7 +1601,7 @@ function renderRemoteWorkspaceButton(workspace, active) {
   return `<button type="button" class="remote-workspace ${active ? 'is-active' : ''}" data-action="select-remote-workspace" data-id="${esc(workspace.id)}" aria-pressed="${active ? 'true' : 'false'}">
     <span class="remote-workspace-icon">${icon('folder', 17)}</span>
     <span class="remote-workspace-copy">
-      <strong>${esc(workspace.title || '未命名工作区')}</strong>
+      <strong>${esc(directoryWorkspaceTitle(workspace))}</strong>
       <span class="remote-workspace-path" title="${esc(workspace.path || '')}">${esc(workspace.path || '')}</span>
       <span class="remote-workspace-count">${count} 个会话</span>
     </span>
@@ -1520,6 +1624,29 @@ function renderDirectoryLoading(label = '') {
   return `<div class="empty-state directory-state" aria-busy="true"><span class="spinner" aria-hidden="true"></span><h3>正在读取${label ? `「${esc(label)}」的` : ''}工作区…</h3><p>工作区与会话目录由在线的 DSH 实例实时提供。</p></div>`;
 }
 
+function renderRemoteSessionsColumn(workspace, otherSessions, selectedInstance, query = '') {
+  const sessionButtons = workspace ? asArray(workspace.sessions).map((item) => renderRemoteSessionButton(item)).join('') : '';
+  if (!workspace) {
+    const searching = searchTokens(query).length > 0;
+    return `<div class="empty-state"><span class="empty-icon">${icon(searching ? 'search' : 'folder', 24)}</span><h3>${searching ? '没有匹配的工作区' : '选择左侧工作区'}</h3><p>${searching ? '试试工作区名称或路径的其他关键词，或清除搜索查看全部工作区。' : '选中后可以查看该工作区里的会话，或新建一个会话。'}</p>${searching ? '<button type="button" class="btn btn-soft btn-sm" data-action="clear-workspace-search">清除搜索</button>' : ''}</div>`;
+  }
+  return `<div class="remote-session-head">
+      <div class="remote-session-head-copy">
+        <p class="remote-kicker">当前工作区</p>
+        <h2>${esc(directoryWorkspaceTitle(workspace))}</h2>
+        <p class="remote-workspace-path" title="${esc(workspace.path || '')}">${esc(workspace.path || '')}</p>
+      </div>
+      <button type="button" class="btn btn-primary remote-create-btn" data-action="new-remote-session" data-instance-id="${esc(selectedInstance.id)}" data-workspace-id="${esc(workspace.id)}">${icon('messagePlus', 16)}<span>新建会话</span></button>
+    </div>
+    <div class="remote-session-list">
+      ${sessionButtons || `<div class="remote-session-empty"><strong>这个工作区还没有会话</strong><span>点击「新建会话」选择审查模式与模型，创建一个不带当前上下文的新对话。</span></div>`}
+    </div>
+    ${otherSessions.length ? `<div class="remote-other">
+      <div class="remote-section-head"><div><p class="remote-kicker">未归入工作区</p><h2>其他会话</h2></div><span class="remote-count-pill">${otherSessions.length}</span></div>
+      <div class="remote-session-list">${otherSessions.map((item) => renderRemoteSessionButton(item)).join('')}</div>
+    </div>` : ''}`;
+}
+
 function renderDirectoryBody(selectedInstance) {
   const dir = state.directory;
   const catalog = dir.catalog;
@@ -1532,39 +1659,553 @@ function renderDirectoryBody(selectedInstance) {
     return `<div class="empty-state"><span class="empty-icon orange">${icon('alert', 24)}</span><h3>无法读取工作区</h3><p>${esc(dir.error)}</p><button type="button" class="btn btn-primary btn-sm" data-action="refresh-remote">${icon('refresh', 15)}<span>重试</span></button></div>`;
   }
   if (!catalog) return renderDirectoryLoading(labelOfInstance(selectedInstance));
-  let workspace = workspaces.find((item) => item.id === dir.workspaceId) || workspaces[0] || null;
-  if (workspace && workspace.id !== dir.workspaceId) dir.workspaceId = workspace.id;
-  const workspaceButtons = workspaces.map((item) => renderRemoteWorkspaceButton(item, workspace?.id === item.id)).join('');
-  const sessionButtons = workspace ? asArray(workspace.sessions).map((item) => renderRemoteSessionButton(item)).join('') : '';
-  const creating = dir.creatingWorkspaceId && dir.creatingWorkspaceId === workspace?.id;
+  const query = String(dir.workspaceQuery || '');
+  const searching = searchTokens(query).length > 0;
+  const filteredWorkspaces = workspaces.filter((item) => workspaceMatchesQuery(item, query));
+  const workspace = filteredWorkspaces.find((item) => item.id === dir.workspaceId) || filteredWorkspaces[0] || null;
+  const workspaceButtons = filteredWorkspaces.map((item) => renderRemoteWorkspaceButton(item, workspace?.id === item.id)).join('');
+  const workspaceEmpty = searching
+    ? `<div class="remote-empty remote-workspace-empty"><strong>没有匹配的工作区</strong><span>试试名称或路径的其他关键词。</span><button type="button" class="link-btn" data-action="clear-workspace-search">清除搜索</button></div>`
+    : `<p class="remote-empty">这个实例还没有登记的工作区。<br>在 DSH 中添加并打开一个工作区后，再回到这里刷新。</p>`;
   return `<div class="remote-layout">
     <aside class="remote-workspaces" aria-label="工作区">
       <div class="remote-section-head">
         <div><p class="remote-kicker">工作区</p><h2>选择工作区</h2></div>
-        <span class="remote-count-pill">${workspaces.length}</span>
+        <span class="remote-count-pill" id="remoteWorkspaceCount">${searching ? `${filteredWorkspaces.length}/${workspaces.length}` : workspaces.length}</span>
       </div>
-      <div class="remote-workspace-list">
-        ${workspaceButtons || `<p class="remote-empty">这个实例还没有登记的工作区。<br>在 DSH 中添加并打开一个工作区后，再回到这里刷新。</p>`}
+      ${workspaces.length ? renderWorkspaceSearchField({
+        id: 'workspaceSearch', value: query, placeholder: '搜索工作区名称或路径', clearAction: 'clear-workspace-search',
+      }) : ''}
+      <div class="remote-workspace-list" id="remoteWorkspaceList">
+        ${workspaceButtons || workspaceEmpty}
       </div>
     </aside>
-    <div class="remote-sessions-col">
-      ${workspace ? `<div class="remote-session-head">
-        <div class="remote-session-head-copy">
-          <p class="remote-kicker">当前工作区</p>
-          <h2>${esc(workspace.title || '未命名工作区')}</h2>
-          <p class="remote-workspace-path" title="${esc(workspace.path || '')}">${esc(workspace.path || '')}</p>
-        </div>
-        <button type="button" class="btn btn-primary remote-create-btn" data-action="create-remote-session" data-instance-id="${esc(selectedInstance.id)}" data-workspace-id="${esc(workspace.id)}" data-workspace-title="${esc(workspace.title || '')}" data-confirm="1" ${creating ? 'disabled' : ''}>${creating ? '<span class="spinner spinner-sm" aria-hidden="true"></span>' : icon('messagePlus', 16)}<span>${creating ? '正在创建…' : '新建会话'}</span></button>
-      </div>
-      <div class="remote-session-list">
-        ${sessionButtons || `<div class="remote-session-empty"><strong>这个工作区还没有会话</strong><span>点击「新建会话」创建一个不带当前上下文的新对话。</span></div>`}
-      </div>` : `<div class="empty-state"><span class="empty-icon">${icon('folder', 24)}</span><h3>选择左侧工作区</h3><p>选中后可以查看该工作区里的会话，或新建一个会话。</p></div>`}
-      ${otherSessions.length ? `<div class="remote-other">
-        <div class="remote-section-head"><div><p class="remote-kicker">未归入工作区</p><h2>其他会话</h2></div><span class="remote-count-pill">${otherSessions.length}</span></div>
-        <div class="remote-session-list">${otherSessions.map((item) => renderRemoteSessionButton(item)).join('')}</div>
-      </div>` : ''}
+    <div class="remote-sessions-col" id="remoteSessionsCol">
+      ${renderRemoteSessionsColumn(workspace, otherSessions, selectedInstance, query)}
     </div>
   </div>`;
+}
+
+function updateRemoteWorkspaceBrowser() {
+  const dir = state.directory;
+  const selectedInstance = activeDirectoryInstances().find((item) => item.id === dir.instanceId);
+  const list = $('#remoteWorkspaceList');
+  if (!selectedInstance || !dir.catalog || !list) return;
+  const workspaces = asArray(dir.catalog.workspaces);
+  const query = String(dir.workspaceQuery || '');
+  const searching = searchTokens(query).length > 0;
+  const filteredWorkspaces = workspaces.filter((item) => workspaceMatchesQuery(item, query));
+  const workspace = filteredWorkspaces.find((item) => item.id === dir.workspaceId) || filteredWorkspaces[0] || null;
+  list.innerHTML = filteredWorkspaces.length
+    ? filteredWorkspaces.map((item) => renderRemoteWorkspaceButton(item, workspace?.id === item.id)).join('')
+    : (searching
+      ? `<div class="remote-empty remote-workspace-empty"><strong>没有匹配的工作区</strong><span>试试名称或路径的其他关键词。</span><button type="button" class="link-btn" data-action="clear-workspace-search">清除搜索</button></div>`
+      : `<p class="remote-empty">这个实例还没有登记的工作区。<br>在 DSH 中添加并打开一个工作区后，再回到这里刷新。</p>`);
+  const count = $('#remoteWorkspaceCount');
+  if (count) count.textContent = String(searching ? `${filteredWorkspaces.length}/${workspaces.length}` : workspaces.length);
+  const clear = $('#workspaceSearchClear');
+  if (clear) clear.hidden = !searching;
+  const column = $('#remoteSessionsCol');
+  if (column) column.innerHTML = renderRemoteSessionsColumn(workspace, asArray(dir.catalog.otherSessions), selectedInstance, query);
+}
+
+function createPermissionChoices(catalog) {
+  const permission = catalog?.createOptions?.permission;
+  const options = [];
+  for (const raw of asArray(permission?.options)) {
+    const value = String(raw?.value || '').trim();
+    if (!value || value === 'custom' || options.some((item) => item.value === value)) continue;
+    const known = PERMISSION_META[value];
+    options.push({
+      value,
+      name: known?.name || String(raw?.name || value),
+      description: known?.description || String(raw?.description || ''),
+    });
+  }
+  let defaultPreset = String(permission?.defaultPreset || '');
+  if (!options.some((item) => item.value === defaultPreset)) defaultPreset = options[0]?.value || '';
+  return {
+    available: options.length > 0,
+    options,
+    defaultPreset,
+    autoAvailable: options.some((item) => item.value === 'auto'),
+  };
+}
+
+function modelChoiceKey(provider, model) {
+  return `${encodeURIComponent(String(provider))}/${encodeURIComponent(String(model))}`;
+}
+
+function createModelChoices(catalog) {
+  const source = catalog?.createOptions?.models;
+  const groups = [];
+  const choices = [];
+  const byKey = new Map();
+  for (const rawGroup of asArray(source?.groups)) {
+    const groupId = String(rawGroup?.id || '');
+    if (!groupId) continue;
+    const groupName = String(rawGroup?.name || groupId);
+    const models = [];
+    for (const rawModel of asArray(rawGroup?.models)) {
+      const modelId = String(rawModel?.id || '');
+      if (!modelId) continue;
+      const key = modelChoiceKey(groupId, modelId);
+      if (byKey.has(key)) continue;
+      const efforts = asArray(rawModel?.reasoning?.efforts)
+        .map((effort) => ({ id: String(effort?.id || ''), name: String(effort?.name || effort?.id || '') }))
+        .filter((effort) => effort.id);
+      const defaultEffort = String(rawModel?.reasoning?.defaultEffort || '');
+      const badge = isObj(rawModel?.badge) && rawModel.badge.text
+        ? { text: String(rawModel.badge.text), tone: ['neutral', 'info', 'success', 'warning'].includes(rawModel.badge.tone) ? rawModel.badge.tone : 'neutral' }
+        : null;
+      const choice = {
+        key,
+        provider: groupId,
+        providerName: groupName,
+        model: modelId,
+        name: String(rawModel?.name || modelId),
+        description: String(rawModel?.description || ''),
+        badge,
+        efforts,
+        defaultEffort: efforts.some((effort) => effort.id === defaultEffort) ? defaultEffort : '',
+      };
+      choices.push(choice);
+      models.push(choice);
+      byKey.set(key, choice);
+    }
+    if (models.length) groups.push({ id: groupId, name: groupName, models });
+  }
+  let defaultSelection = null;
+  const rawDefault = source?.default;
+  if (isObj(rawDefault)) {
+    const key = modelChoiceKey(String(rawDefault.provider || ''), String(rawDefault.model || ''));
+    const choice = byKey.get(key);
+    if (choice) {
+      const effort = String(rawDefault.reasoningEffort || '');
+      defaultSelection = {
+        key,
+        reasoningEffort: choice.efforts.some((item) => item.id === effort) ? effort : (choice.defaultEffort || ''),
+      };
+    }
+  }
+  if (!defaultSelection && choices.length) {
+    defaultSelection = { key: choices[0].key, reasoningEffort: choices[0].defaultEffort || '' };
+  }
+  return {
+    available: Boolean(source),
+    groups,
+    choices,
+    byKey,
+    defaultSelection,
+    failures: asArray(source?.failures)
+      .map((failure) => ({ id: String(failure?.id || ''), name: String(failure?.name || failure?.id || ''), message: String(failure?.message || '') }))
+      .filter((failure) => failure.id),
+  };
+}
+
+function ensureCreationState() {
+  const dir = state.directory;
+  const catalog = dir.catalog;
+  const creation = state.creation;
+  if (!catalog) return creation;
+  if (creation.instanceId !== dir.instanceId) {
+    creation.instanceId = dir.instanceId;
+    creation.workspaceQuery = '';
+    creation.permissionPreset = '';
+    creation.modelKey = '';
+    creation.modelQuery = '';
+    creation.reasoningEffort = '';
+    creation.submitting = false;
+    creation.error = '';
+  }
+  const permission = createPermissionChoices(catalog);
+  if (!permission.available) creation.permissionPreset = '';
+  else if (!permission.options.some((item) => item.value === creation.permissionPreset)) {
+    creation.permissionPreset = permission.defaultPreset;
+  }
+  const models = createModelChoices(catalog);
+  if (!models.choices.length) {
+    creation.modelKey = '';
+    creation.reasoningEffort = '';
+  } else if (!models.byKey.has(creation.modelKey)) {
+    creation.modelKey = models.defaultSelection?.key || models.choices[0].key;
+    const choice = models.byKey.get(creation.modelKey);
+    creation.reasoningEffort = models.defaultSelection?.reasoningEffort || choice?.defaultEffort || '';
+    if (creation.reasoningEffort && !choice?.efforts.some((effort) => effort.id === creation.reasoningEffort)) {
+      creation.reasoningEffort = choice?.defaultEffort || '';
+    }
+  } else {
+    const choice = models.byKey.get(creation.modelKey);
+    if (creation.reasoningEffort && !choice.efforts.some((effort) => effort.id === creation.reasoningEffort)) {
+      creation.reasoningEffort = choice.defaultEffort || '';
+    }
+    if (typeof creation.reasoningEffort !== 'string') creation.reasoningEffort = '';
+  }
+  if (!asArray(catalog.workspaces).some((workspace) => workspace.id === dir.workspaceId)) {
+    dir.workspaceId = asArray(catalog.workspaces)[0]?.id || '';
+  }
+  return creation;
+}
+
+function creationPermissionWarning(value) {
+  if (value === 'danger-full-access') return '完全访问会跳过逐次审批，允许模型读写任意文件并执行命令。请只在信任当前任务时使用。';
+  if (value === 'auto') return '自动审查仍可能误放行或误拒绝，并会为每次工具调用额外消耗 Token。';
+  return '';
+}
+
+function renderCreateWorkspaceSelected(catalog, selectedId) {
+  const workspace = asArray(catalog?.workspaces).find((item) => item.id === selectedId);
+  if (!workspace) return '<span class="create-selected-label">已选工作区</span><strong>尚未选择</strong>';
+  return `<span class="create-selected-label">已选工作区</span><strong>${esc(directoryWorkspaceTitle(workspace))}</strong><span class="remote-workspace-path" title="${esc(workspace.path || '')}">${esc(workspace.path || '')}</span>`;
+}
+
+function renderCreateWorkspaceList(catalog, query, selectedId, submitting) {
+  const workspaces = asArray(catalog?.workspaces);
+  if (!workspaces.length) {
+    return '<div class="create-empty"><strong>这个实例还没有登记的工作区</strong><span>在 DSH 中添加并打开一个工作区后，再回到这里刷新。</span></div>';
+  }
+  const filtered = workspaces.filter((workspace) => workspaceMatchesQuery(workspace, query));
+  if (!filtered.length) {
+    return '<div class="create-empty"><strong>没有匹配的工作区</strong><span>试试名称或路径的其他关键词。</span><button type="button" class="link-btn" data-action="clear-create-workspace-search">清除搜索</button></div>';
+  }
+  return filtered.map((workspace) => {
+    const selected = workspace.id === selectedId;
+    const count = asArray(workspace.sessions).length;
+    return `<label class="create-choice create-workspace-choice ${selected ? 'is-selected' : ''}">
+      <input type="radio" name="workspaceId" value="${esc(workspace.id)}" ${selected ? 'checked' : ''} ${submitting ? 'disabled' : ''}>
+      <span class="create-choice-indicator" aria-hidden="true"></span>
+      <span class="create-workspace-icon">${icon('folder', 16)}</span>
+      <span class="create-choice-copy">
+        <strong>${esc(directoryWorkspaceTitle(workspace))}</strong>
+        <span class="remote-workspace-path" title="${esc(workspace.path || '')}">${esc(workspace.path || '')}</span>
+        <span class="create-choice-meta">${count} 个会话</span>
+      </span>
+    </label>`;
+  }).join('');
+}
+
+function renderCreateModelList(models, query, selectedKey, submitting) {
+  if (!models.available) {
+    return '<div class="create-empty"><strong>暂不可选择模型</strong><span>当前实例没有提供模型目录；创建后将沿用 DSH 的默认模型。</span></div>';
+  }
+  if (!models.choices.length) {
+    return '<div class="create-empty"><strong>当前实例没有可用模型</strong><span>请先在 DSH 配置模型或登录账号，然后刷新目录。</span></div>';
+  }
+  const tokens = searchTokens(query);
+  const matchingGroups = models.groups
+    .map((group) => ({
+      ...group,
+      models: group.models.filter((choice) => matchesSearchText(`${choice.provider}\n${choice.providerName}\n${choice.model}\n${choice.name}\n${choice.description}`, tokens)),
+    }))
+    .filter((group) => group.models.length);
+  if (!matchingGroups.length) {
+    return '<div class="create-empty"><strong>没有匹配的模型</strong><span>试试模型名或提供方名称。</span><button type="button" class="link-btn" data-action="clear-create-model-search">清除搜索</button></div>';
+  }
+  return matchingGroups.map((group) => `<div class="create-model-group">
+    <div class="create-model-provider">${esc(group.name)}</div>
+    <div class="create-model-grid">${group.models.map((choice) => {
+      const selected = choice.key === selectedKey;
+      return `<label class="create-choice create-model-choice ${selected ? 'is-selected' : ''}">
+        <input type="radio" name="modelKey" value="${esc(choice.key)}" data-provider="${esc(choice.provider)}" data-model="${esc(choice.model)}" ${selected ? 'checked' : ''} ${submitting ? 'disabled' : ''}>
+        <span class="create-choice-indicator" aria-hidden="true"></span>
+        <span class="create-choice-copy">
+          <strong>${esc(choice.name)}${choice.badge ? `<em class="create-model-badge tone-${esc(choice.badge.tone)}">${esc(choice.badge.text)}</em>` : ''}</strong>
+          ${choice.description ? `<span>${esc(choice.description)}</span>` : ''}
+        </span>
+      </label>`;
+    }).join('')}</div>
+  </div>`).join('');
+}
+
+function renderCreateModelExtras(models, creation) {
+  const selected = models.byKey.get(creation.modelKey);
+  if (!selected) return '';
+  if (!selected.efforts.length) return '<p class="field-hint create-effort-empty">此模型没有可选的推理强度。</p>';
+  const options = [];
+  if (!selected.defaultEffort) options.push('<option value="">使用模型默认强度</option>');
+  for (const effort of selected.efforts) {
+    options.push(`<option value="${esc(effort.id)}" ${effort.id === creation.reasoningEffort ? 'selected' : ''}>${esc(effort.name)}</option>`);
+  }
+  return `<div class="field create-effort-field">
+    <label class="field-label" for="createEffortSelect">推理强度</label>
+    <select class="input" id="createEffortSelect" name="reasoningEffort" ${creation.submitting ? 'disabled' : ''}>${options.join('')}</select>
+    <p class="field-hint">用于这个新会话的后续请求；DSH 也会把它保存为之后新会话的默认模型。</p>
+  </div>`;
+}
+
+function renderNewSession() {
+  const meta = VIEW_META.newSession;
+  const dir = state.directory;
+  const instances = activeDirectoryInstances();
+  const online = instances.filter((item) => item.online);
+  const selectedInstance = instances.find((item) => item.id === dir.instanceId) || null;
+  const back = `<a class="btn btn-ghost btn-sm" href="/">${icon('arrowRight', 15, 'flip-x')}<span>返回会话</span></a>`;
+  const head = `<div class="view-head new-session-head">
+    <div class="view-head-copy">
+      <p class="eyebrow">${esc(meta.kicker)}</p>
+      <h1>${esc(meta.title)}</h1>
+      <p>${esc(meta.desc)}</p>
+    </div>
+    <div class="view-actions">${back}</div>
+  </div>`;
+  if (!state.instances) {
+    return `<div class="new-session-page">${head}<div class="panel"><div class="empty-state"><span class="spinner" aria-hidden="true"></span><h3>正在读取实例…</h3></div></div></div>`;
+  }
+  if (instances.length === 0) {
+    return `<div class="new-session-page">${head}<section class="panel sessions-empty"><div class="empty-state"><span class="empty-icon">${icon('server', 24)}</span><h3>还没有已接入的 DSH 实例</h3><p>先在 DSH 的 Bark 通知设置里连接中继并完成配对，再回来新建会话。</p><a class="btn btn-primary btn-sm" href="/keys">${icon('key', 15)}<span>生成连接密钥</span></a></div></section></div>`;
+  }
+  const instanceSelect = `<div class="field create-instance-field">
+    <label class="field-label" for="createInstanceSelect">DSH 实例</label>
+    <select class="input" id="createInstanceSelect" name="instanceId">
+      ${instances.map((item) => `<option value="${esc(item.id)}" ${item.id === dir.instanceId ? 'selected' : ''} ${item.online ? '' : 'disabled'}>${esc(labelOfInstance(item))}${item.online ? '' : ' · 离线'}</option>`).join('')}
+    </select>
+    <p class="field-hint">工作区、审查模式和模型都由所选实例实时提供。</p>
+  </div>`;
+  if (!selectedInstance) {
+    return `<div class="new-session-page">${head}<section class="panel"><div class="create-page-pad">${instanceSelect}</div><div class="empty-state"><h3>请选择一个 DSH 实例</h3></div></section></div>`;
+  }
+  if (!selectedInstance.online) {
+    return `<div class="new-session-page">${head}<section class="panel"><div class="create-page-pad">${instanceSelect}</div><div class="empty-state"><span class="empty-icon">${icon('wifiOff', 24)}</span><h3>${esc(labelOfInstance(selectedInstance))} 当前离线</h3><p>只有在线实例可以创建会话。请切换在线实例，或等待它重新连接。</p><button type="button" class="btn btn-primary btn-sm" data-action="refresh-directory">${icon('refresh', 15)}<span>重新检查</span></button></div></section></div>`;
+  }
+  if (dir.error && !dir.catalog) {
+    return `<div class="new-session-page">${head}<section class="panel"><div class="create-page-pad">${instanceSelect}</div><div class="empty-state"><span class="empty-icon orange">${icon('alert', 24)}</span><h3>无法读取创建选项</h3><p>${esc(dir.error)}</p><button type="button" class="btn btn-primary btn-sm" data-action="refresh-directory">${icon('refresh', 15)}<span>重试</span></button></div></section></div>`;
+  }
+  if (!dir.catalog) {
+    return `<div class="new-session-page">${head}<section class="panel"><div class="create-page-pad">${instanceSelect}</div><div class="empty-state directory-state" aria-busy="true"><span class="spinner" aria-hidden="true"></span><h3>正在读取工作区、审查模式和模型…</h3><p>这些选项由在线的 DSH 实例实时提供。</p></div></section></div>`;
+  }
+  ensureCreationState();
+  const catalog = dir.catalog;
+  const creation = state.creation;
+  const workspaces = asArray(catalog.workspaces);
+  const selectedWorkspace = workspaces.find((item) => item.id === dir.workspaceId) || null;
+  const permission = createPermissionChoices(catalog);
+  const models = createModelChoices(catalog);
+  const legacyPlugin = !isObj(catalog.createOptions);
+  const warning = creationPermissionWarning(creation.permissionPreset);
+  const permissionCards = permission.options.map((option) => {
+    const selected = option.value === creation.permissionPreset;
+    return `<label class="create-choice create-permission-choice ${selected ? 'is-selected' : ''}">
+      <input type="radio" name="permissionPreset" value="${esc(option.value)}" ${selected ? 'checked' : ''} ${creation.submitting ? 'disabled' : ''}>
+      <span class="create-choice-indicator" aria-hidden="true"></span>
+      <span class="create-choice-copy"><strong>${esc(option.name)}</strong>${option.description ? `<span>${esc(option.description)}</span>` : ''}</span>
+    </label>`;
+  }).join('');
+  const autoPlaceholder = permission.available && !permission.autoAvailable
+    ? `<label class="create-choice create-permission-choice is-disabled">
+        <input type="radio" name="permissionPreset" value="auto" disabled>
+        <span class="create-choice-indicator" aria-hidden="true"></span>
+        <span class="create-choice-copy"><strong>自动审查</strong><span>当前实例未启用自动审查插件；在 DSH 中加载后刷新即可选择。</span></span>
+      </label>`
+    : '';
+  const permissionContent = permission.available
+    ? `<div class="create-choice-grid create-permission-grid" role="radiogroup" aria-labelledby="createPermissionHeading">${permissionCards}${autoPlaceholder}</div>
+       <div class="create-risk-note" id="createPermissionWarning" ${warning ? '' : 'hidden'}>${warning ? `${icon('alert', 16)}<span>${esc(warning)}</span>` : ''}</div>`
+    : `<div class="form-alert warning">${icon('info', 16)}<span>${legacyPlugin ? '当前实例的 dsh-bark 插件版本较旧，暂时无法在创建时选择审查模式。' : '当前 DSH 实例没有提供可用的审查模式目录，创建后将沿用 DSH 默认设置。'}</span></div>`;
+  const modelContent = !models.available
+    ? `<div class="form-alert warning">${icon('info', 16)}<span>${legacyPlugin ? '当前实例的 dsh-bark 插件版本较旧，暂时无法在创建时选择模型。' : '当前 DSH 实例没有提供模型目录，创建后将沿用 DSH 默认模型。'}</span></div>`
+    : `<div class="create-model-tools">
+         <div class="search-box create-search">
+           ${icon('search', 15)}
+           <label class="sr-only" for="createModelSearch">搜索模型</label>
+           <input class="input" id="createModelSearch" type="search" value="${esc(creation.modelQuery || '')}" placeholder="搜索模型或提供方" autocomplete="off" spellcheck="false" ${creation.submitting ? 'disabled' : ''}>
+           <button type="button" class="search-clear" id="createModelSearchClear" data-action="clear-create-model-search" aria-label="清除模型搜索" title="清除搜索" ${String(creation.modelQuery || '').trim() ? '' : 'hidden'}>${icon('x', 14)}</button>
+         </div>
+         <span class="create-choice-meta">${models.choices.length} 个可选模型</span>
+       </div>
+       <div class="create-model-list" id="createModelList">${renderCreateModelList(models, creation.modelQuery, creation.modelKey, creation.submitting)}</div>
+       ${models.failures.length ? `<p class="field-hint create-model-failures">部分提供方暂不可用：${esc(models.failures.map((item) => item.name || item.id).join('、'))}</p>` : ''}
+       <div id="createModelExtras">${renderCreateModelExtras(models, creation)}</div>`;
+  const formDisabled = creation.submitting;
+  return `<div class="new-session-page">
+    ${head}
+    <form id="createSessionForm" class="create-form" data-form="create-session" novalidate>
+      ${legacyPlugin ? `<div class="form-alert warning create-upgrade-note">${icon('info', 16)}<span>当前实例的 dsh-bark 插件不支持创建选项。仍可先选择工作区并创建；把实例插件升级到 0.6.5 或更高版本后刷新，即可选择审查模式与模型。</span></div>` : ''}
+      <div class="create-layout">
+        <div class="create-column">
+          <section class="panel create-card">
+            <header class="create-card-head">
+              <div><p class="section-kicker">WORKSPACE</p><h2>工作区</h2></div>
+              ${instanceSelect}
+            </header>
+            <div class="create-selected-workspace" id="createWorkspaceSelected">${renderCreateWorkspaceSelected(catalog, dir.workspaceId)}</div>
+            ${renderWorkspaceSearchField({
+              id: 'createWorkspaceSearch', value: creation.workspaceQuery, placeholder: '搜索工作区名称或路径', clearAction: 'clear-create-workspace-search',
+            })}
+            <div class="create-workspace-list" id="createWorkspaceList" role="radiogroup" aria-label="工作区">
+              ${renderCreateWorkspaceList(catalog, creation.workspaceQuery, dir.workspaceId, creation.submitting)}
+            </div>
+          </section>
+        </div>
+        <div class="create-column">
+          <section class="panel create-card">
+            <header class="create-card-head">
+              <div><p class="section-kicker">PERMISSION</p><h2 id="createPermissionHeading">审查模式</h2></div>
+            </header>
+            <p class="create-card-desc">由 DSH 的权限预设提供的沙盒与审批组合；创建后仍可在 DSH 中切换。</p>
+            ${permissionContent}
+          </section>
+          <section class="panel create-card">
+            <header class="create-card-head">
+              <div><p class="section-kicker">MODEL</p><h2>模型选择器</h2></div>
+            </header>
+            <p class="create-card-desc">选择这个新会话使用的提供方与模型，并可设置该模型支持的推理强度。</p>
+            ${modelContent}
+          </section>
+        </div>
+      </div>
+      <div id="createFormAlert" class="form-alert create-form-alert" role="alert" ${creation.error ? '' : 'hidden'}>${creation.error ? `${icon('alert', 16)}<span>${esc(creation.error)}</span>` : ''}</div>
+      <footer class="create-actions">
+        <div class="create-actions-copy">${icon('info', 16)}<span>新会话不携带当前上下文，也不会修改现有会话。${selectedWorkspace ? `创建于「${esc(directoryWorkspaceTitle(selectedWorkspace))}」。` : ''}</span></div>
+        <div class="create-actions-buttons">
+          <a class="btn btn-ghost" href="/">取消</a>
+          <button type="submit" class="btn btn-primary" id="createSubmitBtn" ${formDisabled || !selectedWorkspace ? 'disabled' : ''}>
+            ${formDisabled ? '<span class="spinner spinner-sm" aria-hidden="true"></span><span>正在创建…</span>' : `${icon('messagePlus', 16)}<span>创建并进入会话</span>`}
+          </button>
+        </div>
+      </footer>
+    </form>
+  </div>`;
+}
+
+function updateCreateWorkspacePanel() {
+  const catalog = state.directory.catalog;
+  const creation = state.creation;
+  if (!catalog) return;
+  const list = $('#createWorkspaceList');
+  if (list) list.innerHTML = renderCreateWorkspaceList(catalog, creation.workspaceQuery, state.directory.workspaceId, creation.submitting);
+  const selected = $('#createWorkspaceSelected');
+  if (selected) selected.innerHTML = renderCreateWorkspaceSelected(catalog, state.directory.workspaceId);
+  const clear = $('#createWorkspaceSearchClear');
+  if (clear) clear.hidden = !searchTokens(creation.workspaceQuery).length;
+  const form = $('#createSessionForm');
+  if (form) {
+    $all('input[name="workspaceId"]', form).forEach((input) => {
+      const label = input.closest('.create-choice');
+      if (label) label.classList.toggle('is-selected', input.checked);
+    });
+  }
+}
+
+function updateCreateModelList() {
+  const catalog = state.directory.catalog;
+  const creation = state.creation;
+  const list = $('#createModelList');
+  if (!catalog || !list) return;
+  const models = createModelChoices(catalog);
+  list.innerHTML = renderCreateModelList(models, creation.modelQuery, creation.modelKey, creation.submitting);
+  const clear = $('#createModelSearchClear');
+  if (clear) clear.hidden = !searchTokens(creation.modelQuery).length;
+}
+
+function updateCreateModelSelection() {
+  const catalog = state.directory.catalog;
+  const creation = state.creation;
+  if (!catalog) return;
+  const models = createModelChoices(catalog);
+  const form = $('#createSessionForm');
+  if (form) {
+    $all('input[name="modelKey"]', form).forEach((input) => {
+      const label = input.closest('.create-choice');
+      if (label) label.classList.toggle('is-selected', input.checked);
+    });
+  }
+  const extras = $('#createModelExtras');
+  if (extras) extras.innerHTML = renderCreateModelExtras(models, creation);
+}
+
+function updateCreatePermissionUi() {
+  const creation = state.creation;
+  const form = $('#createSessionForm');
+  if (form) {
+    $all('input[name="permissionPreset"]', form).forEach((input) => {
+      const label = input.closest('.create-choice');
+      if (label) label.classList.toggle('is-selected', input.checked);
+    });
+  }
+  const warning = creationPermissionWarning(creation.permissionPreset);
+  const node = $('#createPermissionWarning');
+  if (!node) return;
+  node.hidden = !warning;
+  node.innerHTML = warning ? `${icon('alert', 16)}<span>${esc(warning)}</span>` : '';
+}
+
+async function submitCreateSession(form) {
+  const dir = state.directory;
+  const catalog = dir.catalog;
+  const creation = state.creation;
+  if (creation.submitting) return;
+  const showError = (message) => {
+    creation.error = message;
+    renderCurrentView();
+    const alertBox = $('#createFormAlert');
+    if (alertBox) {
+      try { alertBox.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch { /* no-op */ }
+    }
+  };
+  if (!catalog) {
+    showError('会话目录尚未准备好，请稍后重试。');
+    return;
+  }
+  const workspaceId = String(dir.workspaceId || '');
+  if (!workspaceId || !asArray(catalog.workspaces).some((workspace) => workspace.id === workspaceId)) {
+    showError('请选择一个有效的工作区。');
+    return;
+  }
+  const permission = createPermissionChoices(catalog);
+  let permissionPreset = '';
+  if (permission.available) {
+    const checked = form.querySelector('input[name="permissionPreset"]:checked');
+    permissionPreset = String(checked?.value || creation.permissionPreset || '');
+    if (!permission.options.some((option) => option.value === permissionPreset)) {
+      showError('请选择一个可用的审查模式。');
+      return;
+    }
+  }
+  const models = createModelChoices(catalog);
+  let selectedModel = null;
+  let reasoningEffort = '';
+  if (models.available && models.choices.length > 0) {
+    const checked = form.querySelector('input[name="modelKey"]:checked');
+    const key = String(checked?.value || creation.modelKey || '');
+    selectedModel = models.byKey.get(key) || null;
+    if (!selectedModel) {
+      showError('请选择一个可用的模型。');
+      return;
+    }
+    const effortSelect = $('#createEffortSelect');
+    reasoningEffort = String(effortSelect instanceof HTMLSelectElement ? effortSelect.value : (creation.reasoningEffort || ''));
+    if (reasoningEffort && !selectedModel.efforts.some((effort) => effort.id === reasoningEffort)) {
+      showError('所选模型不支持这个推理强度，请重新选择。');
+      return;
+    }
+  }
+  const body = {
+    instanceId: dir.instanceId,
+    workspaceId,
+    ...(permissionPreset ? { permissionPreset } : {}),
+    ...(selectedModel ? {
+      model: {
+        provider: selectedModel.provider,
+        model: selectedModel.model,
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+      },
+    } : {}),
+  };
+  creation.submitting = true;
+  creation.error = '';
+  renderCurrentView();
+  try {
+    const data = await api('/admin/api/remote/create', { method: 'POST', csrf: true, body });
+    if (!data?.token) throw new Error('没有取得新会话的链接。');
+    state.creation.instanceId = '';
+    state.creation.submitting = false;
+    state.creation.error = '';
+    await navigate(`/relay/${encodeURIComponent(data.token)}`);
+  } catch (error) {
+    state.creation.submitting = false;
+    if (error?.isAuth) return;
+    showError(error?.message || '无法创建会话，请稍后重试。');
+  }
 }
 
 function renderSessions() {
@@ -1658,7 +2299,7 @@ async function loadDirectory({ render = true } = {}) {
     let chosen = instances.find((item) => item.id === state.directory.instanceId);
     if (!chosen) {
       let preferred = '';
-      if (state.currentView === 'sessions') {
+      if (state.currentView === 'sessions' || state.currentView === 'newSession') {
         try { preferred = new URLSearchParams(location.search).get('instance') || ''; } catch { /* ignore */ }
       }
       chosen = instances.find((item) => item.id === preferred)
@@ -1667,6 +2308,7 @@ async function loadDirectory({ render = true } = {}) {
         || null;
       state.directory.instanceId = chosen?.id || '';
       state.directory.workspaceId = '';
+      state.directory.workspaceQuery = '';
       state.directory.catalog = null;
     }
     if (!chosen || !chosen.online) {
@@ -1702,7 +2344,7 @@ async function loadDirectory({ render = true } = {}) {
 
 function renderDirectorySurfaces() {
   renderSidebarDirectory();
-  if (state.currentView === 'sessions' && state.authenticated) renderCurrentView();
+  if ((state.currentView === 'sessions' || state.currentView === 'newSession') && state.authenticated) renderCurrentView();
 }
 
 function scheduleDirectoryRefresh(delay = 360) {
@@ -1720,10 +2362,11 @@ async function selectDirectoryInstance(value) {
   if (!instance) return;
   state.directory.instanceId = value;
   state.directory.workspaceId = '';
+  state.directory.workspaceQuery = '';
   state.directory.catalog = null;
   state.directory.error = '';
-  if (state.currentView === 'sessions' && location.pathname === '/') {
-    history.replaceState(null, '', `/?instance=${encodeURIComponent(value)}`);
+  if ((state.currentView === 'sessions' && location.pathname === '/') || (state.currentView === 'newSession' && location.pathname === '/new')) {
+    history.replaceState(null, '', `${state.currentView === 'newSession' ? '/new' : '/'}?instance=${encodeURIComponent(value)}`);
   }
   await loadDirectory();
 }
@@ -1760,35 +2403,14 @@ async function openRemoteSessionFlow(btn) {
   }
 }
 
-async function createRemoteSessionFlow(btn) {
-  const workspaceId = btn.dataset.workspaceId || '';
-  const title = btn.dataset.workspaceTitle || '';
-  const instanceId = btn.dataset.instanceId || state.directory.instanceId;
-  if (!workspaceId || !instanceId || state.directory.creatingWorkspaceId) return;
-  if (btn.dataset.confirm === '1') {
-    const confirmed = await confirmDialog({
-      title: '新建会话？',
-      eyebrow: '新会话',
-      message: `将在工作区「<strong>${esc(title || '未命名工作区')}</strong>」中创建一个新会话。`,
-      confirmText: '创建并进入',
-      warning: '新会话不携带当前上下文，也不会修改现有会话。',
-    });
-    if (!confirmed) return;
-  }
-  state.directory.creatingWorkspaceId = workspaceId;
-  renderDirectorySurfaces();
-  try {
-    const data = await api('/admin/api/remote/create', {
-      method: 'POST', csrf: true, body: { instanceId, workspaceId },
-    });
-    state.directory.creatingWorkspaceId = '';
-    if (!data?.token) throw new Error('没有取得新会话的链接。');
-    await navigate(`/relay/${encodeURIComponent(data.token)}`);
-  } catch (error) {
-    state.directory.creatingWorkspaceId = '';
-    if (!error?.isAuth) showToast(error?.message || '无法创建会话，请稍后重试。', 'error');
-    renderDirectorySurfaces();
-  }
+async function newRemoteSessionFlow(btn) {
+  const instanceId = btn?.dataset.instanceId || state.directory.instanceId;
+  const workspaceId = btn?.dataset.workspaceId || '';
+  const params = new URLSearchParams();
+  if (instanceId) params.set('instance', instanceId);
+  if (workspaceId) params.set('workspace', workspaceId);
+  const query = params.toString();
+  await navigate(`/new${query ? `?${query}` : ''}`);
 }
 
 function renderSidebarDirectory() {
@@ -1810,7 +2432,7 @@ function renderSidebarDirectory() {
   }
   if (!host) return;
   const titleEl = $('#sideSessionsTitle');
-  if (titleEl) titleEl.classList.toggle('active', state.currentView === 'sessions' || state.currentView === 'session');
+  if (titleEl) titleEl.classList.toggle('active', state.currentView === 'sessions' || state.currentView === 'session' || state.currentView === 'newSession');
   if (!state.instances) {
     host.innerHTML = `<div class="side-state"><span class="spinner spinner-xs" aria-hidden="true"></span><span>正在读取会话目录…</span></div>`;
     return;
@@ -1836,37 +2458,29 @@ function renderSidebarDirectory() {
   }
   const catalog = state.directory.catalog;
   const current = state.activeSession;
+  const sessions = flattenDirectorySessions(catalog);
   const renderSidebarSession = (session) => {
     const title = directorySessionTitle(session);
     const isCurrent = Boolean(current && current.instanceId === selected.id && current.sessionId === session.sessionId);
     const busy = state.directory.busySessionId === `${selected.id}:${session.sessionId}`;
+    const meta = [];
+    if (session.workspaceTitle) meta.push(session.workspaceTitle);
+    meta.push(directorySessionMeta(session));
     return `<button type="button" class="side-session ${isCurrent ? 'is-current' : ''}" data-action="side-open-session" data-instance-id="${esc(selected.id)}" data-session-id="${esc(session.sessionId)}" data-title="${esc(title)}" ${isCurrent ? 'aria-current="true"' : ''} ${busy ? 'disabled' : ''}>
       <span class="side-session-dot ${session.running ? 'is-running' : ''}" aria-hidden="true"></span>
       <span class="side-session-copy">
         <strong>${esc(title)}</strong>
-        <span>${esc(busy ? '正在进入…' : directorySessionMeta(session))}</span>
+        <span>${esc(busy ? '正在进入…' : meta.join(' · '))}</span>
       </span>
       ${isCurrent ? '<em class="side-session-current">当前</em>' : icon('chevronRight', 13)}
     </button>`;
   };
-  const workspaces = asArray(catalog.workspaces);
-  const otherSessions = asArray(catalog.otherSessions);
-  const parts = [];
-  for (const workspace of workspaces) {
-    const sessions = asArray(workspace.sessions);
-    const creating = state.directory.creatingWorkspaceId === workspace.id;
-    parts.push(`<div class="side-workspace">
-      <div class="side-workspace-head">
-        <span class="side-workspace-name" title="${esc(workspace.path || workspace.title || '工作区')}">${icon('folder', 13)}<span>${esc(workspace.title || '未命名工作区')}</span></span>
-        <button type="button" class="side-workspace-add" data-action="create-remote-session" data-instance-id="${esc(selected.id)}" data-workspace-id="${esc(workspace.id)}" data-workspace-title="${esc(workspace.title || '')}" data-confirm="0" aria-label="在「${esc(workspace.title || '未命名工作区')}」新建会话" title="新建会话" ${creating ? 'disabled' : ''}>${creating ? '<span class="spinner spinner-xs" aria-hidden="true"></span>' : icon('plus', 13)}</button>
-      </div>
-      <div class="side-session-list">${sessions.length ? sessions.map(renderSidebarSession).join('') : '<div class="side-state"><span>这个工作区还没有会话。</span></div>'}</div>
-    </div>`);
+  if (sessions.length === 0) {
+    host.innerHTML = `<div class="side-state"><strong>还没有可显示的会话</strong><p>新建一个会话，它会出现在这里。</p><button type="button" class="side-state-action" data-action="new-remote-session" data-instance-id="${esc(selected.id)}">新建会话</button></div>`;
+    return;
   }
-  if (otherSessions.length) {
-    parts.push(`<div class="side-other-head">其他会话</div><div class="side-session-list">${otherSessions.map(renderSidebarSession).join('')}</div>`);
-  }
-  host.innerHTML = parts.join('') || `<div class="side-state"><strong>还没有可显示的会话</strong><p>在「全部会话」里选择工作区并新建一个会话。</p><a class="side-state-action" href="/">打开全部会话</a></div>`;
+  host.innerHTML = `<div class="side-flat-head"><span>所有会话</span><span>${sessions.length} 个 · 最新在前</span></div>
+    <div class="side-session-list">${sessions.map(renderSidebarSession).join('')}</div>`;
 }
 
 function renderStorage() {
@@ -2017,6 +2631,7 @@ function renderCurrentView() {
   }
   switch (state.currentView) {
     case 'sessions': root.innerHTML = renderSessions(); break;
+    case 'newSession': root.innerHTML = renderNewSession(); break;
     case 'instances': root.innerHTML = renderInstances(); break;
     case 'keys': root.innerHTML = renderKeys(); break;
     case 'links': root.innerHTML = renderLinks(); break;
@@ -2035,7 +2650,7 @@ async function loadView(view = state.currentView, { skeleton = true, quiet = fal
     state.viewError = null;
     renderCurrentView();
   }
-  if (view === 'sessions') {
+  if (view === 'sessions' || view === 'newSession') {
     const ok = await loadDirectory({ render: false });
     if (seq !== state.navSeq || state.currentView !== view) return true;
     if (!state.authenticated) return false;
@@ -3925,9 +4540,31 @@ async function onDelegatedClick(event) {
     case 'open-remote-session':
       await openRemoteSessionFlow(actionEl);
       break;
+    case 'new-remote-session':
     case 'create-remote-session':
-      await createRemoteSessionFlow(actionEl);
+      await newRemoteSessionFlow(actionEl);
       break;
+    case 'clear-workspace-search': {
+      state.directory.workspaceQuery = '';
+      const input = $('#workspaceSearch');
+      if (input) { input.value = ''; input.focus(); }
+      updateRemoteWorkspaceBrowser();
+      break;
+    }
+    case 'clear-create-workspace-search': {
+      state.creation.workspaceQuery = '';
+      const input = $('#createWorkspaceSearch');
+      if (input) { input.value = ''; input.focus(); }
+      updateCreateWorkspacePanel();
+      break;
+    }
+    case 'clear-create-model-search': {
+      state.creation.modelQuery = '';
+      const input = $('#createModelSearch');
+      if (input) { input.value = ''; input.focus(); }
+      updateCreateModelList();
+      break;
+    }
     case 'clear-session-cache':
       await clearSessionCacheFlow(actionEl);
       break;
@@ -3960,6 +4597,7 @@ async function onDelegatedSubmit(event) {
     case 'rename-passkey': await submitRenamePasskey(form); break;
     case 'create-key': await submitCreateKey(form); break;
     case 'settings': await submitSettings(form); break;
+    case 'create-session': await submitCreateSession(form); break;
     default: break;
   }
 }
@@ -3988,6 +4626,21 @@ function onDelegatedInput(event) {
     }, 340);
     return;
   }
+  if (target.id === 'workspaceSearch') {
+    state.directory.workspaceQuery = target.value;
+    updateRemoteWorkspaceBrowser();
+    return;
+  }
+  if (target.id === 'createWorkspaceSearch') {
+    state.creation.workspaceQuery = target.value;
+    updateCreateWorkspacePanel();
+    return;
+  }
+  if (target.id === 'createModelSearch') {
+    state.creation.modelQuery = target.value;
+    updateCreateModelList();
+    return;
+  }
   const passkeyRenameForm = target.closest('form[data-form="rename-passkey"]');
   if (passkeyRenameForm) { updatePasskeyRenameState(passkeyRenameForm); return; }
   const renameForm = target.closest('form[data-form="rename-instance"]');
@@ -4004,6 +4657,25 @@ function onDelegatedChange(event) {
     fetchAuditOnly({ quiet: true, clearExpanded: true });
   } else if (target.id === 'sideInstanceSelect' && target instanceof HTMLSelectElement) {
     void selectDirectoryInstance(target.value);
+  } else if (target.id === 'createInstanceSelect' && target instanceof HTMLSelectElement) {
+    void selectDirectoryInstance(target.value);
+  } else {
+    const createForm = target.closest('#createSessionForm');
+    if (!createForm) return;
+    if (target instanceof HTMLInputElement && target.name === 'workspaceId') {
+      state.directory.workspaceId = target.value;
+      updateCreateWorkspacePanel();
+    } else if (target instanceof HTMLInputElement && target.name === 'permissionPreset') {
+      state.creation.permissionPreset = target.value;
+      updateCreatePermissionUi();
+    } else if (target instanceof HTMLInputElement && target.name === 'modelKey') {
+      state.creation.modelKey = target.value;
+      const choice = createModelChoices(state.directory.catalog).byKey.get(target.value);
+      state.creation.reasoningEffort = choice?.defaultEffort || '';
+      updateCreateModelSelection();
+    } else if (target instanceof HTMLSelectElement && target.id === 'createEffortSelect') {
+      state.creation.reasoningEffort = target.value;
+    }
   }
 }
 

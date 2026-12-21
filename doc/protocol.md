@@ -87,8 +87,8 @@
 
 | 方法 | 参数 | 结果 |
 | --- | --- | --- |
-| `catalog.list` | 无 | `{workspaces, otherSessions}`，见下 |
-| `session.create` | `workspaceId` | `{sessionId, title?, agentPreset?}`。调用 DSH `sessionController.create` 在指定工作区创建全新会话，不携带当前上下文 |
+| `catalog.list` | 无 | `{workspaces, otherSessions, createOptions?}`，见下 |
+| `session.create` | `workspaceId`, `permissionPreset?`, `model?` | `{sessionId, title?, agentPreset?, permissionPreset?, model?}`。调用 DSH `sessionController.create` 在指定工作区创建全新会话，不携带当前上下文；可选地应用审查模式与模型 |
 | `session.attach` | `sessionId` | `{view}`。首次调用建立 DSH 事件跟随流 |
 | `session.history` | `sessionId`, `beforeSeq?`, `limit?` | `{messages, hasMore, oldestSeq}` |
 | `session.answer` | `sessionId`, `pendingId`, `payload` | 审批 payload：`{outcome:'allowed-once'\|'rejected'}`；提问 payload：`{answers:[{id,selected,custom?}]}`。过期请求返回 `stale` |
@@ -102,7 +102,7 @@
 
 `session.message` 把附件 receipt 交给 DSH `sessionController.prompt`，模式为 `queue`，`requestId` 用于 DSH 自身的幂等去重。
 
-`catalog.list` 返回 DSH 的工作区与会话摘要（调用 `workspaceRegistry.list()` 与 `sessionController.list()`）：
+`catalog.list` 返回 DSH 的工作区与会话摘要（调用 `workspaceRegistry.list()` 与 `sessionController.list()`），并在 0.6.5 起附带 `createOptions`：
 
 ```json
 {
@@ -116,13 +116,48 @@
       ]
     }
   ],
-  "otherSessions": []
+  "otherSessions": [],
+  "createOptions": {
+    "permission": {
+      "options": [
+        { "value": "read-only", "name": "read-only" },
+        { "value": "workspace-write", "name": "workspace-write" },
+        { "value": "danger-full-access", "name": "danger-full-access" },
+        { "value": "auto", "name": "auto", "description": "Auto review" }
+      ],
+      "defaultPreset": "workspace-write"
+    },
+    "models": {
+      "default": { "provider": "deepseek-account", "model": "deepseek-chat", "reasoningEffort": "high" },
+      "groups": [
+        {
+          "id": "deepseek-account",
+          "name": "DeepSeek Account",
+          "models": [
+            {
+              "id": "deepseek-chat",
+              "name": "DeepSeek Chat",
+              "reasoning": {
+                "efforts": [{ "id": "low", "name": "Low" }, { "id": "high", "name": "High" }],
+                "defaultEffort": "high"
+              }
+            }
+          ]
+        }
+      ],
+      "failures": []
+    }
+  }
 }
 ```
 
 插件过滤已归档会话、`origin` 为 `subagent` 或 `side` 的会话；工作区即使没有会话也会返回，以便在空工作区新建会话。`otherSessions` 是不属于任何工作区的可见会话。标题优先取 `title` 投影，缺失时退回 DSH 的实时标题或空字符串。
 
-0.6.3 之前的 dsh-bark 插件不认识这两个方法，中继会把 `unknown_method` 映射为 `plugin_outdated`（HTTP 409），并在消息里说明实例的当前插件版本与需要升级到 0.6.3。
+`createOptions.permission` 来自 DSH 的 `permissionPresets.catalog()`：`options` 是当前可切换的权限预设，过滤掉仅用于显示派生状态的 `custom`；`auto` 只在 DSH 实例加载了自动审查集成时出现，`defaultPreset` 是新会话的默认预设。`createOptions.models` 来自 `modelController.catalog()`：按提供方分组的可路由模型、模型支持的推理强度与默认选择，以及暂时失败的提供方摘要；字段在插件端和中继端都按长度与数量上限归一化。插件不支持或服务暂时不可用时该字段可以为空对象或省略，中继返回的目录会把旧插件的缺失 `createOptions` 归一化为 `null`。
+
+`session.create` 的 `permissionPreset` 是 `createOptions.permission.options[].value` 之一，`model` 是 `{provider, model, reasoningEffort?}`。插件在创建任何会话之前先确认预设存在于当前权限目录、`reasoningEffort`（若提供）属于所选模型，并用 DSH 的 `llm.resolveCallConfig` 预校验模型；随后调用 `sessionController.create({workspaceId})`，再对新会话调用 `permissionPresets.setPreset({sessionId, preset})` 与 `sessionController.selectModel({sessionId, provider, model, reasoningEffort?})`。`selectModel` 沿用 DSH 原生语义：设置该会话的后续请求使用所选模型，并在后台把它保存为之后新会话的默认模型；`setPreset` 只切换该会话。任一选择无效时不会创建会话（`bad_request`）；创建后应用失败返回 `apply_failed`（HTTP 409）并在消息中说明会话已创建但设置失败。
+
+0.6.3 之前的 dsh-bark 插件不认识这两个方法，中继会把 `unknown_method` 映射为 `plugin_outdated`（HTTP 409），并在消息里说明实例的当前插件版本与需要升级到 0.6.3。0.6.3/0.6.4 仍支持工作区目录与只带 `workspaceId` 的新建会话，但目录没有 `createOptions`；中继的会话创建页据此提示升级到 0.6.5 才能选择审查模式与模型。
 
 ### 插件 → 中继通知
 
@@ -194,7 +229,7 @@ view = {
 
 页面地址：`GET /relay/<token>`。访问前必须拥有统一账号 `chofu` 的登录 Cookie（`dsh_relay_session`）：页面未登录会 302 到 `/?next=<原路径>`，`/relay/<token>/*` 的 API 返回 `401 unauthorized`，WebSocket 握手同样需要该 Cookie 并返回 `401`。登录后回到原链接。令牌不存在、已停用或所属实例已失效时保留 `404` / `410` HTTP 状态并返回同一个应用外壳，由客户端在会话视图内显示失效状态。
 
-登录状态与应用首页、管理路径（`/instances` 等）共用同一个账号与会话 Cookie，不需要每次打开会话重新登录。Cookie 为 `HttpOnly; Secure; SameSite=Lax; Path=/`，闲置 30 天失效、绝对有效期 90 天，活动会续期。常驻侧栏（窄屏为抽屉）复用 `/admin/api/remote/catalog` 等接口获取实例、工作区与会话，并可新建会话、切换会话、刷新目录或退出登录；它不新增浏览器 WebSocket 消息。`/relay/<token>` 与 `/`、`/instances`、`/keys`、`/links`、`/storage`、`/audit`、`/settings` 共用同一个前端外壳和路由。
+登录状态与应用首页、会话创建页与管理路径（`/instances` 等）共用同一个账号与会话 Cookie，不需要每次打开会话重新登录。Cookie 为 `HttpOnly; Secure; SameSite=Lax; Path=/`，闲置 30 天失效、绝对有效期 90 天，活动会续期。常驻侧栏（窄屏为抽屉）复用 `/admin/api/remote/catalog` 接口获取实例、工作区与会话，并把当前实例的全部可见会话跨工作区平铺、按 `updatedAt` 从新到旧排列；`/new` 会话创建页复用同一份目录的 `createOptions` 提供工作区搜索、审查模式与模型选择器。它不新增浏览器 WebSocket 消息。`/relay/<token>` 与 `/`、`/new`、`/instances`、`/keys`、`/links`、`/storage`、`/audit`、`/settings` 共用同一个前端外壳和路由。
 
 ### 浏览器 WebSocket
 
@@ -266,7 +301,7 @@ view = {
 - 通行密钥登录：`POST /admin/api/login/passkey/options {username:"chofu"}` → `{flowId, options}`（用户名不存在返回 401）；`POST /admin/api/login/passkey/verify {flowId, response}` → 建立登录会话并 `Set-Cookie`
 - 当前状态：`GET /admin/api/me` → `{authenticated, csrf, passkeyCount, username, role}`、`GET /admin/api/overview`
 - 通行密钥管理：`GET /admin/api/passkeys`、`POST /admin/api/passkeys/options`、`POST /admin/api/passkeys {flowId,response,name?}`、`POST /admin/api/passkeys/rename {id,name}`（设置页的「重命名」对话框；只改显示名称并记录 `admin.passkey_renamed` 审计事件）、`POST /admin/api/passkeys/delete {id}`（至少保留一个登录通行密钥）
-- 会话目录：`GET /admin/api/remote/catalog?instanceId=…` → `{instanceId,label,workspaces,otherSessions}`；`POST /admin/api/remote/open {instanceId,sessionId,title?}` → `{url,token,…}`；`POST /admin/api/remote/create {instanceId,workspaceId}` → `{sessionId,url,token,…}`。实例离线时返回 `503 offline`。
+- 会话目录：`GET /admin/api/remote/catalog?instanceId=…` → `{instanceId,label,workspaces,otherSessions,createOptions}`；`POST /admin/api/remote/open {instanceId,sessionId,title?}` → `{url,token,…}`；`POST /admin/api/remote/create {instanceId,workspaceId,permissionPreset?,model?:{provider,model,reasoningEffort?}}` → `{sessionId,url,token,…}`。中继会校验模型对象的 `provider`/`model` 完整且 `reasoningEffort` 为字符串（否则 `400 bad_request`），把选择写入 `session.created` 审计详情，并原样转发给目标插件。实例离线时返回 `503 offline`。
 - 会话存储：`GET /admin/api/storage` → `{total, database, instances:[{id,label,status,online,sessionCount,messageCount,bytes,lastUpdatedAt,sessions:[…]}]}`；`POST /admin/api/storage/clear {instanceId?, sessionId?, all?}` → `{ok,removed,bytes}`
 - 实例：`GET /admin/api/instances`、`POST /admin/api/instances/rename`、`POST /admin/api/instances/delete {id}`。删除实例会断开该实例的插件连接和打开的会话页面，并删除实例记录、已使用的连接密钥、名下会话链接和会话缓存。
 - 连接密钥：`GET|POST /admin/api/keys`、`POST /admin/api/keys/delete {id}`（仅未使用的邀请；已使用返回 `409 key_used`）、`POST /admin/api/keys/revoke`（兼容旧客户端）
