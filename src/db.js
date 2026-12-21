@@ -334,13 +334,12 @@ export class Store {
   }
 
   deleteEnrollmentKey(id) {
-    const row = this.db.prepare('SELECT id, label, used_by FROM enrollment_keys WHERE id = ?').get(id)
-    if (!row) return false
-    const result = this.db.prepare('DELETE FROM enrollment_keys WHERE id = ?').run(id)
-    if (result.changes > 0) {
-      this.audit('enrollment_key.deleted', { actor: 'admin', detail: { id: row.id, label: row.label, usedBy: row.used_by ?? null } })
-    }
-    return result.changes > 0
+    const row = this.db.prepare('SELECT id, label, used_at FROM enrollment_keys WHERE id = ?').get(id)
+    if (!row) return { ok: false, code: 'not_found' }
+    if (row.used_at !== null) return { ok: false, code: 'key_used' }
+    this.db.prepare('DELETE FROM enrollment_keys WHERE id = ?').run(id)
+    this.audit('enrollment_key.deleted', { actor: 'admin', detail: { id: row.id, label: row.label } })
+    return { ok: true }
   }
 
   consumeEnrollmentKey(secret, { instanceId, label = '', publicKey, now = Date.now(), ip = '' }) {
@@ -393,6 +392,22 @@ export class Store {
       if (status === 'revoked') this.disableLinksForInstance(id)
     }
     return result.changes > 0
+  }
+
+  deleteInstance(id) {
+    const instance = this.getInstance(id)
+    if (!instance) return false
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.db.prepare('DELETE FROM enrollment_keys WHERE used_by = ?').run(id)
+      this.db.prepare('DELETE FROM instances WHERE id = ?').run(id)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      try { this.db.exec('ROLLBACK') } catch {}
+      throw error
+    }
+    this.audit('instance.deleted', { actor: 'admin', instanceId: id, detail: { label: instance.label } })
+    return true
   }
 
   getLinkByToken(token) {

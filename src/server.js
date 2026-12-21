@@ -617,17 +617,16 @@ export function createRelayServer(options) {
       return json(res, 200, { ok: true, label })
     }
 
-    if (path === '/admin/api/instances/status' && method === 'POST') {
+    if (path === '/admin/api/instances/delete' && method === 'POST') {
       const session = requireAdmin(req, res, { csrf: true }); if (!session) return
       const body = await readJson(req)
       const id = String(body.id ?? '')
-      if (body.status !== 'active' && body.status !== 'revoked') return json(res, 422, { code: 'invalid-status', message: '状态不正确' })
-      if (!store.getInstance(id)) return json(res, 404, { code: 'not_found', message: '实例不存在' })
-      store.setInstanceStatus(id, body.status)
-      if (body.status === 'revoked') {
-        hub.closeInstance(id, 4005, 'revoked')
-        for (const link of store.listLinks().filter(item => item.instance_id === id)) hub.closeRoom(link.token, 4001, 'instance_revoked')
-      }
+      const instance = store.getInstance(id)
+      if (!instance) return json(res, 404, { code: 'not_found', message: '实例不存在' })
+      const tokens = store.listLinks().filter(item => item.instance_id === id).map(item => item.token)
+      store.deleteInstance(id)
+      hub.closeInstance(id, 4005, 'deleted')
+      for (const token of tokens) hub.closeRoom(token, 4001, 'instance_deleted')
       hub.broadcastAdmin()
       return json(res, 200, { ok: true })
     }
@@ -658,9 +657,14 @@ export function createRelayServer(options) {
     if (path === '/admin/api/keys/delete' && method === 'POST') {
       const session = requireAdmin(req, res, { csrf: true }); if (!session) return
       const body = await readJson(req)
-      const ok = store.deleteEnrollmentKey(String(body.id ?? ''))
+      const result = store.deleteEnrollmentKey(String(body.id ?? ''))
+      if (!result.ok) {
+        return json(res, result.code === 'key_used' ? 409 : 404, result.code === 'key_used'
+          ? { code: 'key_used', message: '已使用的连接密钥不能单独删除，请删除对应的 DSH 实例' }
+          : { code: 'not_found', message: '密钥不存在' })
+      }
       hub.broadcastAdmin()
-      return json(res, ok ? 200 : 404, ok ? { ok: true } : { code: 'not_found', message: '密钥不存在' })
+      return json(res, 200, { ok: true })
     }
 
     if (path === '/admin/api/links' && method === 'GET') {
@@ -1111,10 +1115,10 @@ export function createRelayServer(options) {
         return
       }
       if (url.pathname.startsWith('/admin/assets/')) {
-        serveStatic(req, res, url.pathname.slice(1), { cache: true })
+        serveStatic(req, res, url.pathname.slice(1), { cache: false })
         return
       }
-      if (url.pathname === '/admin/favicon.svg') { serveStatic(req, res, 'admin/assets/favicon.svg', { cache: true }); return }
+      if (url.pathname === '/admin/favicon.svg') { serveStatic(req, res, 'admin/assets/favicon.svg', { cache: false }); return }
       if (url.pathname.startsWith('/admin/api/')) { await handleAdminApi(req, res, url); return }
       if (url.pathname.startsWith('/relay/')) {
         if (await handleRelayHttp(req, res, url)) return

@@ -75,6 +75,10 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(res.status, 200)
   assert.equal(res.headers.get('cache-control'), 'no-cache')
   assert.match(await res.text(), /is-context/)
+  res = await api('/admin/assets/admin.js')
+  assert.equal(res.status, 200)
+  assert.equal(res.headers.get('cache-control'), 'no-cache')
+  assert.match(await res.text(), /delete-instance/)
 
   res = await api('/admin/api/bootstrap-state')
   const initialBoot = await res.json()
@@ -260,18 +264,16 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   response = await jsonPost('/relay/_api/enroll', { code: createdKey.key.secret, label: 'Again', publicKey: keyPair.publicKey })
   assert.equal(response.status, 401)
 
-  // Deleting a used key removes only its ledger record; the enrolled instance keeps working.
+  // A used key cannot be deleted on its own; it goes away with its instance.
   const usedKeys = await adminGet('/admin/api/keys')
   const usedKey = usedKeys.keys.find(key => key.id === createdKey.key.id)
   assert.equal(usedKey?.status, 'used')
   assert.equal(usedKey?.usedBy, enrolled.instanceId)
-  await adminPost('/admin/api/keys/delete', { id: createdKey.key.id })
-  const remainingKeys = await adminGet('/admin/api/keys')
-  assert.equal(remainingKeys.keys.some(key => key.id === createdKey.key.id), false)
-  const instancesAfterKeyDelete = await adminGet('/admin/api/instances')
-  assert.ok(instancesAfterKeyDelete.instances.some(item => item.id === enrolled.instanceId && item.status === 'active'))
-  const deletionAudit = await adminGet('/admin/api/audit?type=enrollment_key.deleted&limit=100')
-  assert.ok(deletionAudit.events.some(event => event.detail?.id === createdKey.key.id && event.detail?.usedBy === enrolled.instanceId))
+  response = await jsonPost('/admin/api/keys/delete', { id: createdKey.key.id }, adminHeaders)
+  assert.equal(response.status, 409)
+  assert.equal((await response.json()).code, 'key_used')
+  const keysAfterUsedDeleteAttempt = await adminGet('/admin/api/keys')
+  assert.ok(keysAfterUsedDeleteAttempt.keys.some(key => key.id === createdKey.key.id))
 
   // Fake DSH instance: signs the challenge then serves relay RPC methods.
   let attachedView = {
@@ -563,7 +565,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(response.status, 200)
   assert.ok(firstCount >= 1)
 
-  // Admin link reset/disable, instance status and session revocation endpoints.
+  // Admin link reset/disable and session revocation endpoints.
   const reset = await adminPost('/admin/api/links/reset', { token: rotated.token })
   assert.match(reset.url, /\/relay\//)
   assert.notEqual(reset.url, rotated.url)
@@ -577,10 +579,6 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(instances.instances[0].label, 'Renamed workstation')
   await waitFor(() => pluginNotifies.some(message => message.method === 'instance.updated' && message.params?.label === 'Renamed workstation'),
     'instance rename notification')
-  await adminPost('/admin/api/instances/status', { id: enrolled.instanceId, status: 'revoked' })
-  await waitFor(() => pluginWss.readyState === WebSocket.CLOSED, 'revoked plugin socket closed')
-  overview = await adminGet('/admin/api/overview')
-  assert.equal(overview.counts.instancesOnline, 0)
 
   // Settings, password, admin sessions, and audit endpoints.
   const settings = await adminPost('/admin/api/settings', { public_url: base, enrollment_ttl_minutes: 20, upload_ttl_seconds: 120, transcript_view: 'compact' })
@@ -596,10 +594,6 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.ok(audit.events.some(event => event.type === 'link.rotated'))
   assert.ok(audit.events.every(event => typeof event.detail === 'object'))
 
-  // A revoked instance cannot be introspected for its workspace catalog any more.
-  response = await api(`/admin/api/remote/catalog?instanceId=${enrolled.instanceId}`, { headers: { cookie: adminCookie } })
-  assert.equal(response.status, 503)
-
   // The per-instance storage view and its scoped clearing actions cover all cache.
   const beforeClear = await adminGet('/admin/api/storage')
   assert.ok(beforeClear.total.bytes > 0)
@@ -613,6 +607,35 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   audit = await adminGet('/admin/api/audit?type=admin.logged_in&limit=100')
   assert.ok(audit.events.length > 0)
   assert.ok(audit.events.every(event => typeof event.detail === 'object'))
+
+  // Deleting from the instance page removes the instance, its used enrollment key,
+  // its links and snapshots, and closes the live plugin and browser connections.
+  const browser3 = connectRaw(`ws://127.0.0.1:${port}/relay/${createdRemote.token}/ws`, { headers: { cookie: adminCookie } })
+  t.after(() => { try { browser3.ws.close() } catch {} })
+  const thirdWelcome = await browser3.next()
+  assert.equal(thirdWelcome.type, 'welcome')
+  let thirdInitial = await browser3.next()
+  while (thirdInitial.type !== 'view') thirdInitial = await browser3.next()
+  await waitFor(() => Boolean(app.store.getSessionSnapshot(enrolled.instanceId, 'session-created')), 'session snapshot before instance deletion')
+  const pluginClosed = new Promise(resolve => pluginWss.once('close', (code, reason) => resolve({ code, reason: String(reason) })))
+  const browser3Closed = new Promise(resolve => browser3.ws.once('close', (code, reason) => resolve({ code, reason: String(reason) })))
+  response = await jsonPost('/admin/api/instances/delete', { id: enrolled.instanceId }, { cookie: adminCookie })
+  assert.equal(response.status, 403, 'deleting an instance requires CSRF')
+  await adminPost('/admin/api/instances/delete', { id: enrolled.instanceId })
+  assert.deepEqual(await pluginClosed, { code: 4005, reason: 'deleted' })
+  assert.deepEqual(await browser3Closed, { code: 4001, reason: 'instance_deleted' })
+  assert.equal(app.store.getInstance(enrolled.instanceId), undefined)
+  assert.equal(app.store.listEnrollmentKeys().some(key => key.id === createdKey.key.id), false)
+  assert.equal(app.store.listLinks().some(link => link.instance_id === enrolled.instanceId), false)
+  assert.equal(app.store.getSessionSnapshot(enrolled.instanceId, 'session-created'), undefined)
+  overview = await adminGet('/admin/api/overview')
+  assert.equal(overview.counts.instances, 0)
+  const deletedAudit = await adminGet('/admin/api/audit?type=instance.deleted&limit=10')
+  assert.ok(deletedAudit.events.some(event => event.instanceId === enrolled.instanceId))
+  response = await jsonPost('/admin/api/instances/delete', { id: enrolled.instanceId }, adminHeaders)
+  assert.equal(response.status, 404)
+  response = await api(`/admin/api/remote/catalog?instanceId=${enrolled.instanceId}`, { headers: { cookie: adminCookie } })
+  assert.equal(response.status, 404)
 })
 
 test('passkey registration follows the browser origin for local first-run setup', async (t) => {

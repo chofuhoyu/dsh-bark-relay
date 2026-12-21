@@ -255,20 +255,21 @@ try {
   assert.equal(app.store.getAdminPasskey(primaryPasskey.id)?.name, '我的主通行密钥')
   assert.ok(app.store.listAudit({ type: 'admin.passkey_renamed', limit: 20 }).some(event => event.detail?.id === primaryPasskey.id && event.detail?.name === '我的主通行密钥'))
 
-  // An unused enrollment key can be removed from the key ledger through the
-  // confirmation dialog; a used key keeps its delete action but has no revoke.
+  // Unused invitations can be removed from the key list through the
+  // confirmation dialog; used keys follow their instance and cannot be deleted here.
   const disposableKey = app.store.createEnrollmentKey({ label: 'UI 待删除密钥', ttlMs: 60_000 })
   await evaluate("location.hash = '#keys'")
   await until(evaluate, "document.querySelector('.key-label-cell')?.innerText.includes('UI 待删除密钥')", 'enrollment key ledger')
-  assert.equal(await evaluate(`Boolean(document.querySelector('[data-action="revoke-key"][data-id="${disposableKey.id}"]'))`), true)
+  assert.equal(await evaluate("Boolean(document.querySelector('[data-action=\"revoke-key\"]'))"), false)
   assert.equal(await evaluate(`Boolean(document.querySelector('[data-action="delete-key"][data-id="${disposableKey.id}"]'))`), true)
-  assert.equal(await evaluate(`Boolean(document.querySelector('[data-action="delete-key"][data-id="${enrollment.id}"]'))`), true)
-  assert.equal(await evaluate(`Boolean(document.querySelector('[data-action="revoke-key"][data-id="${enrollment.id}"]'))`), false)
+  assert.equal(await evaluate(`Boolean(document.querySelector('[data-action="delete-key"][data-id="${enrollment.id}"]'))`), false)
+  assert.match(await evaluate("document.querySelector('.key-list-panel').innerText"), /随实例删除/)
   await evaluate(`document.querySelector('[data-action="delete-key"][data-id="${disposableKey.id}"]').click()`)
   await until(evaluate, "document.querySelector('[data-confirm-ok]')", 'delete-key confirmation')
   await evaluate("document.querySelector('[data-confirm-ok]').click()")
   await until(evaluate, `!document.querySelector('[data-action="delete-key"][data-id="${disposableKey.id}"]')`, 'deleted key removed from ledger')
   assert.equal(app.store.listEnrollmentKeys().some(key => key.id === disposableKey.id), false)
+  assert.equal(await evaluate("document.querySelectorAll('[data-action=\"delete-key\"]').length"), 0)
 
   await evaluate("location.hash = '#remote'")
   await until(evaluate, "document.querySelector('.remote-workspace')", 'remote workspace list')
@@ -328,6 +329,23 @@ try {
   await evaluate("document.querySelector('#aggregateToggle').click()", { userGesture: true })
   await until(evaluate, "document.querySelector('.aggregate-workspace')", 'aggregate panel after login return')
   await evaluate("document.querySelector('[data-action=\"close-aggregate\"]').click()")
+
+  // Deleting an instance from the instances page also removes its used key.
+  await send('Page.navigate', { url: `${base}/admin/#instances` })
+  await until(evaluate, `document.querySelector('[data-action="delete-instance"][data-id="${enrolled2.instanceId}"]')`, 'instance delete button')
+  assert.equal(await evaluate("Boolean(document.querySelector('[data-action=\"revoke-instance\"]'))"), false)
+  assert.equal(await evaluate("Boolean(document.querySelector('[data-action=\"restore-instance\"]'))"), false)
+  await evaluate(`document.querySelector('[data-action="delete-instance"][data-id="${enrolled2.instanceId}"]').click()`)
+  await until(evaluate, "document.querySelector('[data-confirm-ok]')", 'delete-instance confirmation')
+  const deleteInstanceDialog = await evaluate("document.querySelector('#modalRoot').innerText")
+  assert.match(deleteInstanceDialog, /删除实例/)
+  assert.match(deleteInstanceDialog, /连接密钥/)
+  await evaluate("document.querySelector('[data-confirm-ok]').click()")
+  await until(evaluate, `!document.querySelector('[data-action="delete-instance"][data-id="${enrolled2.instanceId}"]')`, 'deleted instance removed')
+  assert.equal(app.store.getInstance(enrolled2.instanceId), undefined)
+  assert.equal(app.store.listEnrollmentKeys().some(key => key.id === enrollment2.id), false)
+  for (let i = 0; i < 200 && plugin2.readyState !== NodeWebSocket.CLOSED; i += 1) await sleep(20)
+  assert.equal(plugin2.readyState, NodeWebSocket.CLOSED)
 
   const errors = pageErrors.filter(error => !String(error).includes('favicon'))
   assert.deepEqual(errors, [], 'admin UI should not raise uncaught errors')

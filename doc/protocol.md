@@ -192,7 +192,7 @@ view = {
 
 ## 会话网页
 
-页面地址：`GET /relay/<token>`。访问前必须拥有统一账号 `chofu` 的登录 Cookie（`dsh_relay_session`）：页面未登录会 302 到 `/?next=<原路径>`，`/relay/<token>/*` 的 API 返回 `401 unauthorized`，WebSocket 握手同样需要该 Cookie 并返回 `401`。登录后回到原链接。令牌不存在、已停用或所属实例撤销时返回失效页面/`410 Gone`。
+页面地址：`GET /relay/<token>`。访问前必须拥有统一账号 `chofu` 的登录 Cookie（`dsh_relay_session`）：页面未登录会 302 到 `/?next=<原路径>`，`/relay/<token>/*` 的 API 返回 `401 unauthorized`，WebSocket 握手同样需要该 Cookie 并返回 `401`。登录后回到原链接。令牌不存在、已停用或所属实例已失效时返回失效页面/`410 Gone`。
 
 登录状态与 `/admin/` 共用同一个账号与会话 Cookie，不需要每次打开会话重新登录。Cookie 为 `HttpOnly; Secure; SameSite=Lax; Path=/`，闲置 30 天失效、绝对有效期 90 天，活动会续期。页面头部的「会话」聚合面板复用管理 API 获取实例、工作区与会话，并可新建空白会话、退出登录或进入管理后台；它不新增浏览器 WebSocket 消息。
 
@@ -268,8 +268,8 @@ view = {
 - 通行密钥管理：`GET /admin/api/passkeys`、`POST /admin/api/passkeys/options`、`POST /admin/api/passkeys {flowId,response,name?}`、`POST /admin/api/passkeys/rename {id,name}`（设置页的「重命名」对话框；只改显示名称并记录 `admin.passkey_renamed` 审计事件）、`POST /admin/api/passkeys/delete {id}`（至少保留一个登录通行密钥）
 - 远程会话：`GET /admin/api/remote/catalog?instanceId=…` → `{instanceId,label,workspaces,otherSessions}`；`POST /admin/api/remote/open {instanceId,sessionId,title?}` → `{url,token,…}`；`POST /admin/api/remote/create {instanceId,workspaceId}` → `{sessionId,url,token,…}`。实例离线时返回 `503 offline`。
 - 会话存储：`GET /admin/api/storage` → `{total, database, instances:[{id,label,status,online,sessionCount,messageCount,bytes,lastUpdatedAt,sessions:[…]}]}`；`POST /admin/api/storage/clear {instanceId?, sessionId?, all?}` → `{ok,removed,bytes}`
-- 实例：`GET /admin/api/instances`、`POST /admin/api/instances/rename`、`POST /admin/api/instances/status`
-- 连接密钥：`GET|POST /admin/api/keys`、`POST /admin/api/keys/revoke`、`POST /admin/api/keys/delete {id}`
+- 实例：`GET /admin/api/instances`、`POST /admin/api/instances/rename`、`POST /admin/api/instances/delete {id}`。删除实例会断开该实例的插件连接和打开的会话页面，并删除实例记录、已使用的连接密钥、名下会话链接和会话缓存。
+- 连接密钥：`GET|POST /admin/api/keys`、`POST /admin/api/keys/delete {id}`（仅未使用的邀请；已使用返回 `409 key_used`）、`POST /admin/api/keys/revoke`（兼容旧客户端）
 - 会话链接：`GET /admin/api/links`、`POST /admin/api/links/reset`、`POST /admin/api/links/disable`
 - 审计：`GET /admin/api/audit?search=&type=&limit=`
 - 管理员会话：`GET /admin/api/sessions`、`POST /admin/api/sessions/revoke {id|others:true}`

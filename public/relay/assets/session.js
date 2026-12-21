@@ -2941,6 +2941,7 @@ function lockSession(kind, reason = '') {
     link_rotated: '这张会话链接已被管理员重置，旧令牌已作废。请使用重置后的新链接，或等待新的 Bark 通知。',
     link_disabled: '管理员已停用这张会话链接。如需继续访问，请联系管理员或等待新的通知。',
     instance_revoked: '所属的 DSH 实例已被管理员撤销，会话入口已停用。',
+    instance_deleted: '所属的 DSH 实例已被管理员删除，会话入口已停用。',
     link_unavailable: '这张会话链接已无法访问，可能已被停用、重置或过期。请等待新的 Bark 通知。',
   };
   let message;

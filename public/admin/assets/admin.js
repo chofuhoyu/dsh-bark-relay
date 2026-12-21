@@ -37,6 +37,7 @@ const AUDIT_META = {
   'instance.renamed': { label: '重命名 DSH 实例', category: 'instance' },
   'instance.revoked': { label: '撤销 DSH 实例', category: 'instance', danger: true },
   'instance.restored': { label: '恢复 DSH 实例', category: 'instance' },
+  'instance.deleted': { label: '删除 DSH 实例', category: 'instance', danger: true },
   'link.created': { label: '创建会话链接', category: 'link' },
   'link.rotated': { label: '重置会话链接', category: 'link' },
   'link.disabled': { label: '停用会话链接', category: 'link', danger: true },
@@ -1469,7 +1470,7 @@ function renderStorage() {
 
   const instanceBlocks = instances.map((instance) => {
     const sessions = asArray(instance.sessions);
-    const stateLabel = instance.status === 'revoked' ? '已撤销' : instance.online ? '在线' : '离线';
+    const stateLabel = instance.status === 'revoked' ? '已失效' : instance.online ? '在线' : '离线';
     const stateTone = instance.status === 'revoked' ? 'revoked' : instance.online ? 'online' : 'offline';
     const rows = sessions.map((item) => `
       <div class="storage-session">
@@ -1728,7 +1729,7 @@ async function refreshAll({ manual = true } = {}) {
    -------------------------------------------------------------------------- */
 
 function instanceStatus(inst) {
-  if (inst?.status === 'revoked') return { label: '已撤销', tone: 'revoked' };
+  if (inst?.status === 'revoked') return { label: '已失效', tone: 'revoked' };
   if (inst?.online) return { label: '在线', tone: 'online' };
   return { label: '离线', tone: 'offline' };
 }
@@ -1841,7 +1842,7 @@ function renderOverview() {
         <div class="hero-main-metric">
           <div class="hero-metric-label"><span>在线 DSH 实例</span><span class="pulse-label"><i></i> LIVE</span></div>
           <div class="hero-num-row"><span class="hero-num">${online}</span><span class="hero-den">/ ${totalInstances}</span></div>
-          <p class="hero-num-note"><strong>${online > 0 ? '信号在线，实时同步中' : '等待第一个实例接入'}</strong> · ${notOnline} 个实例未在线${revokedCount ? `（含 ${revokedCount} 个已撤销）` : ''}</p>
+          <p class="hero-num-note"><strong>${online > 0 ? '信号在线，实时同步中' : '等待第一个实例接入'}</strong> · ${notOnline} 个实例未在线${revokedCount ? `（含 ${revokedCount} 个已失效）` : ''}</p>
         </div>
         <div class="hero-submetrics">
           <div class="hero-submetric"><strong>${browserPages}</strong><span>浏览器页面 · ${browserConnections} 个连接</span></div>
@@ -1892,7 +1893,7 @@ function renderOverview() {
             <div class="panel-heading">
               <span class="panel-kicker">CONNECTED INSTANCES</span>
               <h2 class="panel-title" id="overviewInstancesTitle">DSH 实例</h2>
-              <p class="panel-sub">${online} 个在线，共 ${totalInstances} 个实例${revokedCount ? ` · ${revokedCount} 个已撤销` : ''}</p>
+              <p class="panel-sub">${online} 个在线，共 ${totalInstances} 个实例${revokedCount ? ` · ${revokedCount} 个已失效` : ''}</p>
             </div>
             <a class="link-arrow" href="#instances"><span>查看全部</span>${icon('arrowRight', 14)}</a>
           </div>
@@ -1995,13 +1996,13 @@ function renderInstances() {
         <div class="summary-item"><strong>0</strong><span>全部实例</span></div>
         <div class="summary-item"><strong>0</strong><span>在线实例</span></div>
         <div class="summary-item"><strong>0</strong><span>离线实例</span></div>
-        <div class="summary-item"><strong>0</strong><span>已撤销</span></div>
+        <div class="summary-item"><strong>0</strong><span>已失效</span></div>
       </div>
       <div class="panel panel-flush">
         <div class="empty-state">
           <span class="empty-icon">${icon('server', 26)}</span>
           <h3>还没有 DSH 实例接入</h3>
-          <p>生成一枚一次性连接密钥，在 DSH Relay 插件中完成配置。实例接入后，可以在这里查看版本、重命名或撤销访问。</p>
+          <p>生成一枚一次性连接密钥，在 DSH Relay 插件中完成配置。实例接入后，可以在这里查看版本、重命名或删除实例。</p>
           <a class="btn btn-primary btn-sm" href="#keys">${icon('key', 15)}<span>生成第一枚连接密钥</span></a>
         </div>
       </div>`;
@@ -2033,7 +2034,7 @@ function renderInstances() {
         <td data-label="状态">
           <div class="cell-stack">
             <span><span class="status-pill tone-${st.tone}">${st.label}</span></span>
-            <span class="cell-sub">${inst.online ? '实时连接中' : revokedRow ? '访问已撤销' : '等待插件上线'}</span>
+            <span class="cell-sub">${inst.online ? '实时连接中' : revokedRow ? '无法连接中继' : '等待插件上线'}</span>
           </div>
         </td>
         <td data-label="版本">
@@ -2058,9 +2059,7 @@ function renderInstances() {
         <td data-label="操作" class="cell-actions">
           <div class="row-actions">
             <a class="btn btn-soft btn-sm" href="#links" data-action="view-instance-links" data-id="${esc(id)}">${icon('link', 14)}<span>会话链接</span></a>
-            ${revokedRow
-              ? `<button type="button" class="btn btn-soft btn-sm" data-action="restore-instance" data-id="${esc(id)}" data-label="${esc(name)}">${icon('play', 13)}<span>恢复实例</span></button>`
-              : `<button type="button" class="btn btn-outline-danger btn-sm" data-action="revoke-instance" data-id="${esc(id)}" data-label="${esc(name)}">${icon('ban', 14)}<span>撤销</span></button>`}
+            <button type="button" class="btn btn-outline-danger btn-sm" data-action="delete-instance" data-id="${esc(id)}" data-label="${esc(name)}">${icon('trash', 14)}<span>删除实例</span></button>
           </div>
         </td>
       </tr>`;
@@ -2070,7 +2069,7 @@ function renderInstances() {
       <div class="summary-item"><strong>${instances.length}</strong><span>全部实例</span></div>
       <div class="summary-item"><strong class="summary-accent">${online}</strong><span>在线实例</span></div>
       <div class="summary-item"><strong>${offline}</strong><span>离线实例</span></div>
-      <div class="summary-item"><strong>${revoked}</strong><span>已撤销</span></div>
+      <div class="summary-item"><strong>${revoked}</strong><span>已失效</span></div>
     </div>
     <section class="panel panel-flush instances-panel" aria-labelledby="instancesTableTitle">
       <div class="panel-head">
@@ -2088,7 +2087,7 @@ function renderInstances() {
           </table>
         </div>
       </div>
-      <div class="instances-note">${icon('info', 15)}<span>撤销实例会立即断开其插件连接，并关闭该实例名下所有打开的会话页面；恢复后需要等待插件重新上线。</span></div>
+      <div class="instances-note">${icon('info', 15)}<span>删除实例会立即断开它的插件连接，关闭所有打开的会话页面，并删除它的连接密钥、会话链接和会话缓存；此操作不可恢复。</span></div>
     </section>`;
 }
 
@@ -2128,32 +2127,25 @@ async function submitRenameInstance(form) {
   }
 }
 
-async function instanceStatusFlow(btn, restore) {
+async function deleteInstanceFlow(btn) {
   const id = btn.dataset.id || '';
   const label = btn.dataset.label || '该实例';
-  const confirmed = await confirmDialog(restore ? {
-    title: '恢复 DSH 实例？',
-    eyebrow: '恢复访问',
-    message: `将恢复实例「<strong>${esc(label)}</strong>」的接入资格。`,
-    confirmText: '恢复实例',
-    tone: 'primary',
-    warning: '恢复不会自动重新启用已停用的会话链接；插件需要重新连接后，实例才会显示在线。',
-  } : {
-    title: '撤销 DSH 实例？',
-    eyebrow: '撤销访问',
-    message: `将撤销实例「<strong>${esc(label)}</strong>」的接入资格，并立即断开它的插件连接。`,
-    confirmText: '确认撤销',
-    warning: '该实例名下所有正在打开的会话页面都会被关闭，相关会话链接将被停用，无法继续通过旧链接访问。',
+  const confirmed = await confirmDialog({
+    title: '删除 DSH 实例？',
+    eyebrow: '删除实例',
+    message: `将永久删除实例「<strong>${esc(label)}</strong>」。`,
+    confirmText: '删除实例',
+    warning: '删除会立即断开它的插件连接，关闭所有打开的会话页面，并删除它的连接密钥、会话链接和会话缓存；删除后不可恢复。',
   });
   if (!confirmed) return;
-  setBusy(btn, true, restore ? '恢复中…' : '撤销中…');
+  setBusy(btn, true, '删除中…');
   try {
-    await api('/admin/api/instances/status', { method: 'POST', csrf: true, body: { id, status: restore ? 'active' : 'revoked' } });
-    showToast(restore ? '实例已恢复，等待插件重新连接。' : '实例已撤销，相关会话已断开。', 'success');
+    await api('/admin/api/instances/delete', { method: 'POST', csrf: true, body: { id } });
+    showToast('实例已删除', 'success');
     await loadView('instances', { skeleton: false, quiet: true });
   } catch (error) {
     if (btn?.isConnected) setBusy(btn, false);
-    if (!error?.isAuth) showToast(error?.message || '操作失败，请稍后重试。', 'error');
+    if (!error?.isAuth) showToast(error?.message || '删除失败，请稍后重试。', 'error');
   }
 }
 
@@ -2228,10 +2220,9 @@ function renderKeysTable(keys) {
         <td data-label="关联实例"><div class="cell-stack">${linked}</div></td>
         <td data-label="操作" class="cell-actions">
           <div class="row-actions">
-            ${key.status === 'unused'
-              ? `<button type="button" class="btn btn-outline-danger btn-sm" data-action="revoke-key" data-id="${esc(id)}">${icon('ban', 14)}<span>撤销</span></button>`
-              : ''}
-            <button type="button" class="btn btn-outline-danger btn-sm" data-action="delete-key" data-id="${esc(id)}">${icon('trash', 14)}<span>删除</span></button>
+            ${key.status === 'used'
+              ? '<span class="muted">随实例删除</span>'
+              : `<button type="button" class="btn btn-outline-danger btn-sm" data-action="delete-key" data-id="${esc(id)}">${icon('trash', 14)}<span>删除</span></button>`}
           </div>
         </td>
       </tr>`;
@@ -2314,7 +2305,7 @@ function renderKeys() {
           <div class="panel-heading">
             <span class="panel-kicker">ENROLLMENT KEY LEDGER</span>
             <h2 class="panel-title" id="keyListTitle">连接密钥记录</h2>
-            <p class="panel-sub">待使用的密钥可以撤销；不再需要的密钥可以删除。删除后不可恢复，已接入的实例不会受到影响。</p>
+            <p class="panel-sub">未使用的连接密钥可以删除；已使用的密钥随对应 DSH 实例一起删除，不能单独删除。</p>
           </div>
           <span class="chip" id="keysResultCount">${esc(renderKeysListHostText())}</span>
         </div>
@@ -2400,42 +2391,16 @@ async function submitCreateKey(form) {
   }
 }
 
-async function revokeKeyFlow(btn) {
-  const id = btn.dataset.id || '';
-  const key = (state.keys || []).find((item) => item.id === id);
-  if (!key) return;
-  const confirmed = await confirmDialog({
-    title: '撤销连接密钥？',
-    eyebrow: '撤销密钥',
-    message: `将撤销密钥「<strong>${esc(key.label || '未命名密钥')}</strong>」。撤销后，这枚密钥不能再用于接入新的 DSH 实例。`,
-    confirmText: '确认撤销',
-    warning: '此操作不可恢复；已经完成接入的实例不会受到影响。',
-  });
-  if (!confirmed) return;
-  setBusy(btn, true, '撤销中…');
-  try {
-    await api('/admin/api/keys/revoke', { method: 'POST', csrf: true, body: { id } });
-    showToast('连接密钥已撤销', 'success');
-    await loadView('keys', { skeleton: false, quiet: true });
-  } catch (error) {
-    if (btn?.isConnected) setBusy(btn, false);
-    if (!error?.isAuth) showToast(error?.message || '撤销失败，请稍后重试。', 'error');
-  }
-}
-
 async function deleteKeyFlow(btn) {
   const id = btn.dataset.id || '';
   const key = (state.keys || []).find((item) => item.id === id);
   if (!key) return;
-  const used = key.status === 'used';
   const confirmed = await confirmDialog({
     title: '删除连接密钥？',
     eyebrow: '删除密钥',
-    message: `将永久删除连接密钥「<strong>${esc(key.label || '未命名密钥')}</strong>」的记录。`,
+    message: `将删除未使用的连接密钥「<strong>${esc(key.label || '未命名密钥')}</strong>」。`,
     confirmText: '确认删除',
-    warning: used
-      ? '删除后不可恢复。这枚密钥已经完成接入，删除记录不会影响该 DSH 实例及其会话链接。'
-      : '删除后不可恢复；这枚密钥将立即失效，不能再用于接入新的 DSH 实例。',
+    warning: '删除后不可恢复；这枚密钥将立即失效，不能再用于接入新的 DSH 实例。',
   });
   if (!confirmed) return;
   setBusy(btn, true, '删除中…');
@@ -2500,7 +2465,7 @@ function renderLinksTable(links) {
     const title = linkTitle(link);
     const instLabel = String(link.instance_label || '').trim() || labelOfInstance((state.instances || []).find((inst) => inst.id === link.instance_id));
     let statusPill;
-    if (instanceRevoked) statusPill = '<span class="status-pill tone-revoked">实例已撤销</span>';
+    if (instanceRevoked) statusPill = '<span class="status-pill tone-revoked">实例已失效</span>';
     else if (link.disabled_at) statusPill = '<span class="status-pill tone-revoked">已停用</span>';
     else if (link.instanceOnline) statusPill = '<span class="status-pill tone-online">在线</span>';
     else statusPill = '<span class="status-pill tone-offline">DSH 离线</span>';
@@ -3470,17 +3435,11 @@ async function onDelegatedClick(event) {
       state.filters.keysQuery = '';
       renderCurrentView();
       break;
-    case 'revoke-key':
-      await revokeKeyFlow(actionEl);
-      break;
     case 'delete-key':
       await deleteKeyFlow(actionEl);
       break;
-    case 'revoke-instance':
-      await instanceStatusFlow(actionEl, false);
-      break;
-    case 'restore-instance':
-      await instanceStatusFlow(actionEl, true);
+    case 'delete-instance':
+      await deleteInstanceFlow(actionEl);
       break;
     case 'view-instance-links':
       viewInstanceLinks(actionEl, event);
