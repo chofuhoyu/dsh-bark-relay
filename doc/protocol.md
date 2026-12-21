@@ -259,13 +259,13 @@ view = {
 
 注册/登录的 expected origin 与 RP ID 由请求的 `Origin` 推导（`checkOrigin` 只接受与当前 Host 或公开地址一致的同源页面）；无 `Origin` 时回退到 `public_url`，因此本地通过 `http://localhost` 首次设置时也无需先修改公开地址。
 
-系统只配置一个账号 `chofu`，角色为 `admin`。用户名在登录时提交并校验；管理后台和会话页面共用这一个账号、同一张 Cookie 与同一套会话记录。登录 Cookie 设置 `HttpOnly; Secure; SameSite=Lax; Path=/`，闲置 30 天失效、绝对有效期 90 天，页面访问与 API 调用会顺延闲置时间。
+系统只配置一个账号 `chofu`，角色为 `admin`。登录页固定显示唯一账号且不可编辑或选中，客户端登录时自动提交该用户名并由服务端校验；管理后台和会话页面共用这一个账号、同一张 Cookie 与同一套会话记录。登录 Cookie 设置 `HttpOnly; Secure; SameSite=Lax; Path=/`，闲置 30 天失效、绝对有效期 90 天，页面访问与 API 调用会顺延闲置时间。
 
 - 状态：`GET /admin/api/bootstrap-state` → `{setupRequired, authenticated, passkeyCount, username, publicUrl, version}`
 - 首次登记通行密钥：`POST /admin/api/setup/passkey/options {code}` → `{flowId, options}`；浏览器 `navigator.credentials.create(options.publicKey)`；`POST /admin/api/setup/passkey/verify {flowId, response}` → 创建 `chofu` 账号、建立登录会话并 `Set-Cookie`
 - 通行密钥登录：`POST /admin/api/login/passkey/options {username:"chofu"}` → `{flowId, options}`（用户名不存在返回 401）；`POST /admin/api/login/passkey/verify {flowId, response}` → 建立登录会话并 `Set-Cookie`
 - 当前状态：`GET /admin/api/me` → `{authenticated, csrf, passkeyCount, username, role}`、`GET /admin/api/overview`
-- 通行密钥管理：`GET /admin/api/passkeys`、`POST /admin/api/passkeys/options`、`POST /admin/api/passkeys {flowId,response,name?}`、`POST /admin/api/passkeys/rename {id,name}`、`POST /admin/api/passkeys/delete {id}`（至少保留一个登录通行密钥）
+- 通行密钥管理：`GET /admin/api/passkeys`、`POST /admin/api/passkeys/options`、`POST /admin/api/passkeys {flowId,response,name?}`、`POST /admin/api/passkeys/rename {id,name}`（设置页的「重命名」对话框；只改显示名称并记录 `admin.passkey_renamed` 审计事件）、`POST /admin/api/passkeys/delete {id}`（至少保留一个登录通行密钥）
 - 远程会话：`GET /admin/api/remote/catalog?instanceId=…` → `{instanceId,label,workspaces,otherSessions}`；`POST /admin/api/remote/open {instanceId,sessionId,title?}` → `{url,token,…}`；`POST /admin/api/remote/create {instanceId,workspaceId}` → `{sessionId,url,token,…}`。实例离线时返回 `503 offline`。
 - 会话存储：`GET /admin/api/storage` → `{total, database, instances:[{id,label,status,online,sessionCount,messageCount,bytes,lastUpdatedAt,sessions:[…]}]}`；`POST /admin/api/storage/clear {instanceId?, sessionId?, all?}` → `{ok,removed,bytes}`
 - 实例：`GET /admin/api/instances`、`POST /admin/api/instances/rename`、`POST /admin/api/instances/status`

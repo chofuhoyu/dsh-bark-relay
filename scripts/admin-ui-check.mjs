@@ -21,6 +21,11 @@ const CHROME_CANDIDATES = [
   '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
   '/Applications/Chromium.app/Contents/MacOS/Chromium',
   '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
+  process.env.ProgramFiles && join(process.env.ProgramFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+  process.env.ProgramFiles && join(process.env.ProgramFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+  process.env['ProgramFiles(x86)'] && join(process.env['ProgramFiles(x86)'], 'Google', 'Chrome', 'Application', 'chrome.exe'),
+  process.env['ProgramFiles(x86)'] && join(process.env['ProgramFiles(x86)'], 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+  process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe'),
 ]
 
 async function until(evaluate, expression, label, timeout = 20_000) {
@@ -206,6 +211,10 @@ try {
 
   await send('Page.navigate', { url: `${base}/` })
   await until(evaluate, "document.querySelector('#setupForm')", 'first-run setup form')
+  assert.equal(await evaluate("document.querySelector('#setupUsername').textContent.trim()"), 'chofu')
+  assert.equal(await evaluate("document.querySelector('#setupUsername').tagName"), 'OUTPUT')
+  assert.equal(await evaluate("document.querySelector('#setupForm input[name=username]') === null"), true)
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('#setupUsername')).userSelect"), 'none')
   const setupCode = app.store.getMeta('bootstrap_code')
   await evaluate(`(() => {
     const input = document.querySelector('#setupCode');
@@ -222,6 +231,29 @@ try {
   }
   assert.equal(await evaluate('document.querySelector("#authView").hidden'), true)
   assert.equal(app.store.countAdminPasskeys(), 1)
+
+  // Admin passkeys can be renamed through the settings UI; the existing
+  // rename API validates the name and the row updates in place.
+  const primaryPasskey = app.store.listAdminPasskeys()[0]
+  assert.ok(primaryPasskey)
+  await evaluate("location.hash = '#settings'")
+  await until(evaluate, "document.querySelector('.passkey-row')", 'admin passkey settings list')
+  assert.match(await evaluate("document.querySelector('.passkey-row').innerText"), /管理员通行密钥/)
+  const renamePasskeySelector = `[data-action="rename-passkey"][data-id="${primaryPasskey.id}"]`
+  assert.equal(await evaluate(`Boolean(document.querySelector(${JSON.stringify(renamePasskeySelector)}))`), true)
+  await evaluate(`document.querySelector(${JSON.stringify(renamePasskeySelector)}).click()`)
+  await until(evaluate, "document.querySelector('#renamePasskeyForm') && document.activeElement?.id === 'passkeyRenameInput'", 'passkey rename modal')
+  assert.equal(await evaluate("document.querySelector('[data-passkey-rename-submit]').disabled"), true)
+  await evaluate(`(() => {
+    const input = document.querySelector('#passkeyRenameInput');
+    input.value = '我的主通行密钥';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`)
+  assert.equal(await evaluate("document.querySelector('[data-passkey-rename-submit]').disabled"), false)
+  await evaluate("document.querySelector('[data-passkey-rename-submit]').click()")
+  await until(evaluate, `document.querySelector('#modalRoot').hidden && [...document.querySelectorAll('.passkey-row strong')].some(el => el.textContent === '我的主通行密钥')`, 'renamed passkey rendered in settings')
+  assert.equal(app.store.getAdminPasskey(primaryPasskey.id)?.name, '我的主通行密钥')
+  assert.ok(app.store.listAudit({ type: 'admin.passkey_renamed', limit: 20 }).some(event => event.detail?.id === primaryPasskey.id && event.detail?.name === '我的主通行密钥'))
 
   // An unused enrollment key can be removed from the key ledger through the
   // confirmation dialog; a used key keeps its delete action but has no revoke.
@@ -277,7 +309,19 @@ try {
   await send('Page.navigate', { url: `${base}${sessionPath}` })
   await until(evaluate, "document.querySelector('#loginForm')", 'passkey login form')
   assert.equal(await evaluate("new URLSearchParams(location.search).get('next')"), sessionPath)
-  assert.equal(await evaluate("document.querySelector('#loginUsername').value"), 'chofu')
+  assert.equal(await evaluate("document.querySelector('#loginUsername').textContent.trim()"), 'chofu')
+  assert.equal(await evaluate("document.querySelector('#loginUsername').tagName"), 'OUTPUT')
+  assert.equal(await evaluate("document.querySelector('#loginForm input[name=username]') === null"), true)
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('#loginUsername')).userSelect"), 'none')
+  await sleep(120)
+  const usernamePoint = await evaluate(`(() => {
+    const rect = document.querySelector('#loginUsername').getBoundingClientRect();
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  })()`)
+  await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: usernamePoint.x, y: usernamePoint.y, button: 'left', clickCount: 1 })
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: usernamePoint.x, y: usernamePoint.y, button: 'left', clickCount: 1 })
+  assert.notEqual(await evaluate("document.activeElement?.id"), 'loginUsername')
+  assert.equal(await evaluate("window.getSelection()?.toString() || ''"), '')
   await evaluate("document.querySelector('#loginForm button[type=submit]').click()", { userGesture: true })
   await until(evaluate, `location.pathname === ${JSON.stringify(sessionPath)}`, 'return to session after login')
   await until(evaluate, "document.querySelector('#sessionApp')?.dataset.presence === 'online'", 'session page online after login return')

@@ -871,6 +871,7 @@ export function createRelayServer(options) {
       if (!row) return json(res, 404, { code: 'not_found', message: '通行密钥不存在' })
       store.renameAdminPasskey(row.id, name)
       store.audit('admin.passkey_renamed', { actor: 'admin', detail: { id: row.id, name } })
+      hub.broadcastAdmin()
       return json(res, 200, { ok: true, passkeys: store.listAdminPasskeys().map(publicPasskey) })
     }
 

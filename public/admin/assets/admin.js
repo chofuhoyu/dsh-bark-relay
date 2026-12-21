@@ -70,6 +70,7 @@ const ICONS = {
   chevronRight: '<path d="m9 6 6 6-6 6"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',
   trash: '<path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v5M14 11v5"/>',
+  edit: '<path d="M4 20h4L18.5 9.5a2.8 2.8 0 0 0-4-4L4 16v4Z"/><path d="m13 7 4 4"/>',
   server: '<rect x="4" y="4" width="16" height="6" rx="2"/><rect x="4" y="14" width="16" height="6" rx="2"/><path d="M8 7h.01M8 17h.01M12 7h4M12 17h4"/>',
   activity: '<path d="M3 12h4l2.5-7 5 14 2.5-7h4"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/>',
@@ -779,8 +780,8 @@ function renderLogin(notice = '') {
       </div>
       <div id="loginAlert" class="form-alert" role="alert" aria-live="assertive" ${notice ? '' : 'hidden'}>${notice ? `${icon('info', 16)}<span>${esc(notice)}</span>` : ''}</div>
       <div class="field">
-        <label class="field-label" for="loginUsername">用户名</label>
-        <input class="input" id="loginUsername" name="username" type="text" autocomplete="username webauthn" value="${esc(state.boot?.username || 'chofu')}" placeholder="chofu" required maxlength="64" spellcheck="false" autocapitalize="none">
+        <span class="field-label" id="loginUsernameLabel">用户名</span>
+        <output class="input auth-account-value" id="loginUsername" aria-labelledby="loginUsernameLabel">${esc(state.boot?.username || 'chofu')}</output>
         <p class="field-hint">当前中继只有一个账号，默认拥有管理员权限。</p>
       </div>
       <button class="btn btn-primary btn-block btn-lg auth-submit" type="submit" id="loginPasskeyBtn">
@@ -804,9 +805,7 @@ async function handleLoginSubmit(event) {
   const form = event.currentTarget;
   const alertBox = $('#loginAlert', form);
   const submit = form.querySelector('button[type="submit"]');
-  const usernameInput = form.querySelector('[name="username"]');
-  const username = String(usernameInput?.value || '').trim();
-  if (!username) { setFormAlert(alertBox, '请输入用户名（chofu）。'); usernameInput?.focus(); return; }
+  const username = String(state.boot?.username || 'chofu').trim();
   if (!passkeySupported()) { setFormAlert(alertBox, '当前浏览器不支持通行密钥（WebAuthn），请更换浏览器后重试。'); return; }
   setFormAlert(alertBox, '');
   setBusy(submit, true, '等待通行密钥…');
@@ -846,8 +845,8 @@ function renderSetup() {
       </div>
       <div id="setupAlert" class="form-alert" role="alert" aria-live="assertive" hidden></div>
       <div class="field">
-        <label class="field-label" for="setupUsername">账号</label>
-        <input class="input" id="setupUsername" name="username" type="text" value="${esc(state.boot?.username || 'chofu')}" readonly>
+        <span class="field-label" id="setupUsernameLabel">账号</span>
+        <output class="input auth-account-value" id="setupUsername" aria-labelledby="setupUsernameLabel">${esc(state.boot?.username || 'chofu')}</output>
         <p class="field-hint">第一个通行密钥创建后，chofu 就是统一的管理员账号。</p>
       </div>
       <div class="field">
@@ -2965,7 +2964,10 @@ function renderSettings() {
         <strong>${esc(name)}</strong>
         <span class="passkey-meta">${esc(bits.join(' · '))}</span>
       </div>
-      <button type="button" class="btn btn-outline-danger btn-sm" data-action="delete-passkey" data-id="${esc(id)}" data-name="${esc(name)}">${icon('trash', 14)}<span>删除</span></button>
+      <div class="passkey-actions">
+        <button type="button" class="btn btn-soft btn-sm" data-action="rename-passkey" data-id="${esc(id)}">${icon('edit', 14)}<span>重命名</span></button>
+        <button type="button" class="btn btn-outline-danger btn-sm" data-action="delete-passkey" data-id="${esc(id)}" data-name="${esc(name)}">${icon('trash', 14)}<span>删除</span></button>
+      </div>
     </div>`;
   }).join('');
   const heapUsed = num(sys.heapUsedBytes);
@@ -3151,6 +3153,77 @@ async function addPasskeyFlow(btn) {
   } catch (error) {
     if (btn?.isConnected) setBusy(btn, false);
     if (!error?.isAuth) showToast(error?.message || '无法添加通行密钥，请稍后重试。', 'error');
+  }
+}
+
+function openRenamePasskeyModal(btn) {
+  const id = String(btn?.dataset.id || '');
+  const passkey = asArray(state.passkeys).find((item) => String(item.id) === id);
+  if (!passkey) return;
+  const original = String(passkey.name || '通行密钥');
+  openModal({
+    title: '重命名通行密钥',
+    eyebrow: '通行密钥名称',
+    size: 'sm',
+    body: `
+      <form id="renamePasskeyForm" class="form-stack" data-form="rename-passkey" data-id="${esc(id)}" data-original="${esc(original)}" novalidate>
+        <div class="form-alert" data-form-alert role="alert" hidden></div>
+        <div class="field">
+          <label class="field-label" for="passkeyRenameInput">通行密钥名称</label>
+          <input class="input" id="passkeyRenameInput" name="name" type="text" value="${esc(original)}" maxlength="80" autocomplete="off" spellcheck="false" required data-autofocus>
+          <p class="field-hint">只修改控制台中显示的名称，不会改变通行密钥本身，也不影响使用它登录。</p>
+        </div>
+      </form>`,
+    footer: `<button type="button" class="btn btn-ghost" data-action="close-modal">取消</button><button type="submit" class="btn btn-primary" form="renamePasskeyForm" data-passkey-rename-submit disabled>${icon('check', 16)}<span>保存名称</span></button>`,
+  });
+  window.requestAnimationFrame(() => {
+    const input = $('#passkeyRenameInput', currentModalRoot());
+    if (input instanceof HTMLInputElement && input.isConnected) {
+      try { input.focus({ preventScroll: true }); input.select(); } catch { /* no-op */ }
+    }
+  });
+}
+
+function updatePasskeyRenameState(form) {
+  if (!form) return;
+  const input = form.querySelector('[name="name"]');
+  const save = form.closest('.modal-card')?.querySelector('[data-passkey-rename-submit]');
+  if (!(input instanceof HTMLInputElement) || !(save instanceof HTMLButtonElement) || save.dataset.busy === '1') return;
+  const name = input.value.trim();
+  save.disabled = !name || name === String(form.dataset.original ?? '').trim();
+}
+
+async function submitRenamePasskey(form) {
+  const id = String(form.dataset.id || '');
+  const original = String(form.dataset.original ?? '').trim();
+  const input = form.querySelector('[name="name"]');
+  const alertBox = form.querySelector('[data-form-alert]');
+  const submit = form.closest('.modal-card')?.querySelector('[data-passkey-rename-submit]');
+  if (!(input instanceof HTMLInputElement) || !(submit instanceof HTMLButtonElement) || submit.dataset.busy === '1') return;
+  const name = input.value.trim();
+  if (!name) {
+    setFormAlert(alertBox, '请输入通行密钥名称。');
+    input.focus();
+    return;
+  }
+  if (name === original) { updatePasskeyRenameState(form); return; }
+  setFormAlert(alertBox, '');
+  setBusy(submit, true, '保存中…');
+  try {
+    const data = await api('/admin/api/passkeys/rename', { method: 'POST', csrf: true, body: { id, name } });
+    if (Array.isArray(data?.passkeys)) {
+      state.passkeys = data.passkeys;
+      state.passkeyCount = data.passkeys.length;
+    }
+    closeModal();
+    showToast('通行密钥名称已更新', 'success', { duration: 2600 });
+    await loadView('settings', { skeleton: false, quiet: true });
+  } catch (error) {
+    if (submit.isConnected) {
+      setBusy(submit, false);
+      updatePasskeyRenameState(form);
+    }
+    if (!error?.isAuth) setFormAlert(alertBox, error?.message || '重命名失败，请稍后重试。');
   }
 }
 
@@ -3452,6 +3525,9 @@ async function onDelegatedClick(event) {
     case 'add-passkey':
       await addPasskeyFlow(actionEl);
       break;
+    case 'rename-passkey':
+      openRenamePasskeyModal(actionEl);
+      break;
     case 'delete-passkey':
       await deletePasskeyFlow(actionEl);
       break;
@@ -3496,6 +3572,7 @@ async function onDelegatedSubmit(event) {
   event.preventDefault();
   switch (kind) {
     case 'rename-instance': await submitRenameInstance(form); break;
+    case 'rename-passkey': await submitRenamePasskey(form); break;
     case 'create-key': await submitCreateKey(form); break;
     case 'settings': await submitSettings(form); break;
     default: break;
@@ -3526,6 +3603,8 @@ function onDelegatedInput(event) {
     }, 340);
     return;
   }
+  const passkeyRenameForm = target.closest('form[data-form="rename-passkey"]');
+  if (passkeyRenameForm) { updatePasskeyRenameState(passkeyRenameForm); return; }
   const renameForm = target.closest('form[data-form="rename-instance"]');
   if (renameForm) { updateRenameFormState(renameForm); return; }
 }

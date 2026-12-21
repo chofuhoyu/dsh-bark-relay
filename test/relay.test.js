@@ -182,11 +182,22 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   let passkeys = await adminGet('/admin/api/passkeys')
   assert.equal(passkeys.passkeys.length, 2)
   assert.ok(passkeys.passkeys.every(item => item.lastUsedAt === null || typeof item.lastUsedAt === 'number'))
-  await adminPost('/admin/api/passkeys/rename', {
+  response = await jsonPost('/admin/api/passkeys/rename', {
     id: authenticator.credentialId, name: '备用通行密钥',
+  }, { cookie: adminCookie })
+  assert.equal(response.status, 403, 'renaming a passkey requires CSRF')
+  response = await jsonPost('/admin/api/passkeys/rename', {
+    id: authenticator.credentialId, name: '   ',
+  }, adminHeaders)
+  assert.equal(response.status, 422)
+  const renamedPasskey = await adminPost('/admin/api/passkeys/rename', {
+    id: authenticator.credentialId, name: '  备用通行密钥  ',
   })
+  assert.ok(renamedPasskey.passkeys.some(item => item.id === authenticator.credentialId && item.name === '备用通行密钥'))
   passkeys = await adminGet('/admin/api/passkeys')
   assert.ok(passkeys.passkeys.some(item => item.name === '备用通行密钥'))
+  const renameAudit = await adminGet('/admin/api/audit?type=admin.passkey_renamed&limit=20')
+  assert.ok(renameAudit.events.some(event => event.detail?.id === authenticator.credentialId && event.detail?.name === '备用通行密钥'))
 
   res = await jsonPost('/admin/api/login/passkey/options', { username: 'chofu' })
   const secondLoginChallenge = await res.json()
