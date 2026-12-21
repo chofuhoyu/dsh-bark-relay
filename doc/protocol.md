@@ -79,7 +79,7 @@
 | `link.rotate` | `sessionId`, `title` | 同上，加 `previousRevoked: true`；旧令牌立即删除并关闭旧页面 |
 | `instance.unpairSelf` | 无 | `{ok:true}`，随后插件连接被关闭 |
 
-管理员在「远程会话」中选择已有会话时，中继确保 `(instanceId, sessionId)` 的链接存在（复用或新建），并像其他链接变化一样用 `link.changed` 通知插件。
+在统一的「会话」目录中选择已有会话时，中继确保 `(instanceId, sessionId)` 的链接存在（复用或新建），并像其他链接变化一样用 `link.changed` 通知插件。
 
 一个 `(instanceId, sessionId)` 只有一个链接记录；重新申请返回同一 URL，重置会生成新令牌并将 `generation` 加一。令牌为 32 字节密码学随机数（base64url）。
 
@@ -188,13 +188,13 @@ view = {
 
 新浏览器连接时，中继在 `welcome` 之后发送缓存视图（如果有）：`view.cached: true`，`messages` 为最近 200 条已缓存消息（也可能更少），`pending` 为空数组，`streamingText` / `streamingReasoningText` 为空。`hasMore` 在还有更早缓存消息或尚未到达起点时为 true。DSH 实例在线时，随后会收到 `presence online` 与实时 `view`，页面再切回可交互状态。实例离线时缓存视图仍可展示，但所有写操作被禁用，`loadOlder` 的页面按钮也不能用于写操作。
 - 浏览器发来 `history.more` 时，中继先按 `beforeSeq` 从缓存中取最接近的 60 条更早消息返回；没有可用缓存时再向插件请求 `session.history`，并把结果回填缓存。
-- 管理后台的存储 API 读取每个实例缓存占用并可清理。清除缓存不影响实例、会话链接或 DSH 的原始会话；在下一次在线同步时缓存会重新建立。
+- 「实例存储」的存储 API 读取每个实例缓存占用并可清理。清除缓存不影响实例、会话链接或 DSH 的原始会话；在下一次在线同步时缓存会重新建立。
 
 ## 会话网页
 
-页面地址：`GET /relay/<token>`。访问前必须拥有统一账号 `chofu` 的登录 Cookie（`dsh_relay_session`）：页面未登录会 302 到 `/?next=<原路径>`，`/relay/<token>/*` 的 API 返回 `401 unauthorized`，WebSocket 握手同样需要该 Cookie 并返回 `401`。登录后回到原链接。令牌不存在、已停用或所属实例已失效时返回失效页面/`410 Gone`。
+页面地址：`GET /relay/<token>`。访问前必须拥有统一账号 `chofu` 的登录 Cookie（`dsh_relay_session`）：页面未登录会 302 到 `/?next=<原路径>`，`/relay/<token>/*` 的 API 返回 `401 unauthorized`，WebSocket 握手同样需要该 Cookie 并返回 `401`。登录后回到原链接。令牌不存在、已停用或所属实例已失效时保留 `404` / `410` HTTP 状态并返回同一个应用外壳，由客户端在会话视图内显示失效状态。
 
-登录状态与 `/admin/` 共用同一个账号与会话 Cookie，不需要每次打开会话重新登录。Cookie 为 `HttpOnly; Secure; SameSite=Lax; Path=/`，闲置 30 天失效、绝对有效期 90 天，活动会续期。页面头部的「会话」聚合面板复用管理 API 获取实例、工作区与会话，并可新建空白会话、退出登录或进入管理后台；它不新增浏览器 WebSocket 消息。
+登录状态与应用首页、管理路径（`/instances` 等）共用同一个账号与会话 Cookie，不需要每次打开会话重新登录。Cookie 为 `HttpOnly; Secure; SameSite=Lax; Path=/`，闲置 30 天失效、绝对有效期 90 天，活动会续期。常驻侧栏（窄屏为抽屉）复用 `/admin/api/remote/catalog` 等接口获取实例、工作区与会话，并可新建会话、切换会话、刷新目录或退出登录；它不新增浏览器 WebSocket 消息。`/relay/<token>` 与 `/`、`/instances`、`/keys`、`/links`、`/storage`、`/audit`、`/settings` 共用同一个前端外壳和路由。
 
 ### 浏览器 WebSocket
 
@@ -253,20 +253,20 @@ view = {
 
 ## 管理 API
 
-所有管理 API 位于 `/admin/api/`。除 `bootstrap-state` 与通行密钥注册/登录的 options/verify 接口外，都需要统一账号 `chofu` 的登录 Cookie `dsh_relay_session`；除只读 GET 外，还必须带 `x-csrf-token` 并校验 `Origin`。会话页面的聚合面板通过同一 Cookie 调用这些接口来列出实例/工作区/会话、打开或新建会话，以及进入管理后台操作。
+所有管理 API 位于 `/admin/api/`。除 `bootstrap-state` 与通行密钥注册/登录的 options/verify 接口外，都需要统一账号 `chofu` 的登录 Cookie `dsh_relay_session`；除只读 GET 外，还必须带 `x-csrf-token` 并校验 `Origin`。统一应用的会话目录与各管理页面通过同一 Cookie 调用这些接口来列出实例/工作区/会话、打开或新建会话，以及管理实例、链接、存储和设置。
 
 管理员认证只使用 WebAuthn 通行密钥。中继保存 credential ID、COSE 公钥、签名计数器、transports、设备类型与显示名称，从不接收私钥。每次 options 调用生成短时（5 分钟）且只能使用一次的 `flowId` 与挑战，验证响应后立即销毁。
 
 注册/登录的 expected origin 与 RP ID 由请求的 `Origin` 推导（`checkOrigin` 只接受与当前 Host 或公开地址一致的同源页面）；无 `Origin` 时回退到 `public_url`，因此本地通过 `http://localhost` 首次设置时也无需先修改公开地址。
 
-系统只配置一个账号 `chofu`，角色为 `admin`。登录页固定显示唯一账号且不可编辑或选中，客户端登录时自动提交该用户名并由服务端校验；管理后台和会话页面共用这一个账号、同一张 Cookie 与同一套会话记录。登录 Cookie 设置 `HttpOnly; Secure; SameSite=Lax; Path=/`，闲置 30 天失效、绝对有效期 90 天，页面访问与 API 调用会顺延闲置时间。
+系统只配置一个账号 `chofu`，角色为 `admin`。登录页固定显示唯一账号且不可编辑或选中，客户端登录时自动提交该用户名并由服务端校验；所有页面（包括 `/relay/<token>` 会话深链）共用这一个账号、同一张 Cookie 与同一套会话记录。登录 Cookie 设置 `HttpOnly; Secure; SameSite=Lax; Path=/`，闲置 30 天失效、绝对有效期 90 天，页面访问与 API 调用会顺延闲置时间。
 
 - 状态：`GET /admin/api/bootstrap-state` → `{setupRequired, authenticated, passkeyCount, username, publicUrl, version}`
 - 首次登记通行密钥：`POST /admin/api/setup/passkey/options {code}` → `{flowId, options}`；浏览器 `navigator.credentials.create(options.publicKey)`；`POST /admin/api/setup/passkey/verify {flowId, response}` → 创建 `chofu` 账号、建立登录会话并 `Set-Cookie`
 - 通行密钥登录：`POST /admin/api/login/passkey/options {username:"chofu"}` → `{flowId, options}`（用户名不存在返回 401）；`POST /admin/api/login/passkey/verify {flowId, response}` → 建立登录会话并 `Set-Cookie`
 - 当前状态：`GET /admin/api/me` → `{authenticated, csrf, passkeyCount, username, role}`、`GET /admin/api/overview`
 - 通行密钥管理：`GET /admin/api/passkeys`、`POST /admin/api/passkeys/options`、`POST /admin/api/passkeys {flowId,response,name?}`、`POST /admin/api/passkeys/rename {id,name}`（设置页的「重命名」对话框；只改显示名称并记录 `admin.passkey_renamed` 审计事件）、`POST /admin/api/passkeys/delete {id}`（至少保留一个登录通行密钥）
-- 远程会话：`GET /admin/api/remote/catalog?instanceId=…` → `{instanceId,label,workspaces,otherSessions}`；`POST /admin/api/remote/open {instanceId,sessionId,title?}` → `{url,token,…}`；`POST /admin/api/remote/create {instanceId,workspaceId}` → `{sessionId,url,token,…}`。实例离线时返回 `503 offline`。
+- 会话目录：`GET /admin/api/remote/catalog?instanceId=…` → `{instanceId,label,workspaces,otherSessions}`；`POST /admin/api/remote/open {instanceId,sessionId,title?}` → `{url,token,…}`；`POST /admin/api/remote/create {instanceId,workspaceId}` → `{sessionId,url,token,…}`。实例离线时返回 `503 offline`。
 - 会话存储：`GET /admin/api/storage` → `{total, database, instances:[{id,label,status,online,sessionCount,messageCount,bytes,lastUpdatedAt,sessions:[…]}]}`；`POST /admin/api/storage/clear {instanceId?, sessionId?, all?}` → `{ok,removed,bytes}`
 - 实例：`GET /admin/api/instances`、`POST /admin/api/instances/rename`、`POST /admin/api/instances/delete {id}`。删除实例会断开该实例的插件连接和打开的会话页面，并删除实例记录、已使用的连接密钥、名下会话链接和会话缓存。
 - 连接密钥：`GET|POST /admin/api/keys`、`POST /admin/api/keys/delete {id}`（仅未使用的邀请；已使用返回 `409 key_used`）、`POST /admin/api/keys/revoke`（兼容旧客户端）
