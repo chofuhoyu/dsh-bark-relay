@@ -269,7 +269,7 @@ view = {
 - 远程会话：`GET /admin/api/remote/catalog?instanceId=…` → `{instanceId,label,workspaces,otherSessions}`；`POST /admin/api/remote/open {instanceId,sessionId,title?}` → `{url,token,…}`；`POST /admin/api/remote/create {instanceId,workspaceId}` → `{sessionId,url,token,…}`。实例离线时返回 `503 offline`。
 - 会话存储：`GET /admin/api/storage` → `{total, database, instances:[{id,label,status,online,sessionCount,messageCount,bytes,lastUpdatedAt,sessions:[…]}]}`；`POST /admin/api/storage/clear {instanceId?, sessionId?, all?}` → `{ok,removed,bytes}`
 - 实例：`GET /admin/api/instances`、`POST /admin/api/instances/rename`、`POST /admin/api/instances/status`
-- 连接密钥：`GET|POST /admin/api/keys`、`POST /admin/api/keys/revoke`
+- 连接密钥：`GET|POST /admin/api/keys`、`POST /admin/api/keys/revoke`、`POST /admin/api/keys/delete {id}`
 - 会话链接：`GET /admin/api/links`、`POST /admin/api/links/reset`、`POST /admin/api/links/disable`
 - 审计：`GET /admin/api/audit?search=&type=&limit=`
 - 管理员会话：`GET /admin/api/sessions`、`POST /admin/api/sessions/revoke {id|others:true}`

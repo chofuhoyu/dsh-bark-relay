@@ -333,6 +333,16 @@ export class Store {
     return result.changes > 0
   }
 
+  deleteEnrollmentKey(id) {
+    const row = this.db.prepare('SELECT id, label, used_by FROM enrollment_keys WHERE id = ?').get(id)
+    if (!row) return false
+    const result = this.db.prepare('DELETE FROM enrollment_keys WHERE id = ?').run(id)
+    if (result.changes > 0) {
+      this.audit('enrollment_key.deleted', { actor: 'admin', detail: { id: row.id, label: row.label, usedBy: row.used_by ?? null } })
+    }
+    return result.changes > 0
+  }
+
   consumeEnrollmentKey(secret, { instanceId, label = '', publicKey, now = Date.now(), ip = '' }) {
     const hash = digest(secret)
     this.db.exec('BEGIN IMMEDIATE')

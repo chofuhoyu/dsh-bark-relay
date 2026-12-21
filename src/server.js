@@ -655,6 +655,13 @@ export function createRelayServer(options) {
       hub.broadcastAdmin()
       return json(res, ok ? 200 : 404, ok ? { ok: true } : { code: 'not_found', message: '密钥不存在或已使用' })
     }
+    if (path === '/admin/api/keys/delete' && method === 'POST') {
+      const session = requireAdmin(req, res, { csrf: true }); if (!session) return
+      const body = await readJson(req)
+      const ok = store.deleteEnrollmentKey(String(body.id ?? ''))
+      hub.broadcastAdmin()
+      return json(res, ok ? 200 : 404, ok ? { ok: true } : { code: 'not_found', message: '密钥不存在' })
+    }
 
     if (path === '/admin/api/links' && method === 'GET') {
       if (!requireAdmin(req, res)) return

@@ -223,6 +223,21 @@ try {
   assert.equal(await evaluate('document.querySelector("#authView").hidden'), true)
   assert.equal(app.store.countAdminPasskeys(), 1)
 
+  // An unused enrollment key can be removed from the key ledger through the
+  // confirmation dialog; a used key keeps its delete action but has no revoke.
+  const disposableKey = app.store.createEnrollmentKey({ label: 'UI 待删除密钥', ttlMs: 60_000 })
+  await evaluate("location.hash = '#keys'")
+  await until(evaluate, "document.querySelector('.key-label-cell')?.innerText.includes('UI 待删除密钥')", 'enrollment key ledger')
+  assert.equal(await evaluate(`Boolean(document.querySelector('[data-action="revoke-key"][data-id="${disposableKey.id}"]'))`), true)
+  assert.equal(await evaluate(`Boolean(document.querySelector('[data-action="delete-key"][data-id="${disposableKey.id}"]'))`), true)
+  assert.equal(await evaluate(`Boolean(document.querySelector('[data-action="delete-key"][data-id="${enrollment.id}"]'))`), true)
+  assert.equal(await evaluate(`Boolean(document.querySelector('[data-action="revoke-key"][data-id="${enrollment.id}"]'))`), false)
+  await evaluate(`document.querySelector('[data-action="delete-key"][data-id="${disposableKey.id}"]').click()`)
+  await until(evaluate, "document.querySelector('[data-confirm-ok]')", 'delete-key confirmation')
+  await evaluate("document.querySelector('[data-confirm-ok]').click()")
+  await until(evaluate, `!document.querySelector('[data-action="delete-key"][data-id="${disposableKey.id}"]')`, 'deleted key removed from ledger')
+  assert.equal(app.store.listEnrollmentKeys().some(key => key.id === disposableKey.id), false)
+
   await evaluate("location.hash = '#remote'")
   await until(evaluate, "document.querySelector('.remote-workspace')", 'remote workspace list')
   await evaluate(`(() => { const select = document.querySelector('#remoteInstance'); select.value = ${JSON.stringify(enrolled.instanceId)}; select.dispatchEvent(new Event('change', { bubbles: true })); })()`)

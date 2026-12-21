@@ -28,6 +28,7 @@ const AUDIT_META = {
   'admin.totp_disabled': { label: '关闭二次验证', category: 'auth', danger: true },
   'enrollment_key.created': { label: '生成连接密钥', category: 'key' },
   'enrollment_key.revoked': { label: '撤销连接密钥', category: 'key', danger: true },
+  'enrollment_key.deleted': { label: '删除连接密钥', category: 'key', danger: true },
   'instance.enrolled': { label: 'DSH 实例完成接入', category: 'instance' },
   'instance.enroll_failed': { label: 'DSH 实例接入失败', category: 'instance', danger: true },
   'instance.auth_failed': { label: 'DSH 实例认证失败', category: 'instance', danger: true },
@@ -2227,9 +2228,12 @@ function renderKeysTable(keys) {
         </td>
         <td data-label="关联实例"><div class="cell-stack">${linked}</div></td>
         <td data-label="操作" class="cell-actions">
-          ${key.status === 'unused'
-            ? `<button type="button" class="btn btn-outline-danger btn-sm" data-action="revoke-key" data-id="${esc(id)}">${icon('ban', 14)}<span>撤销</span></button>`
-            : '<span class="muted">—</span>'}
+          <div class="row-actions">
+            ${key.status === 'unused'
+              ? `<button type="button" class="btn btn-outline-danger btn-sm" data-action="revoke-key" data-id="${esc(id)}">${icon('ban', 14)}<span>撤销</span></button>`
+              : ''}
+            <button type="button" class="btn btn-outline-danger btn-sm" data-action="delete-key" data-id="${esc(id)}">${icon('trash', 14)}<span>删除</span></button>
+          </div>
         </td>
       </tr>`;
   }).join('');
@@ -2311,7 +2315,7 @@ function renderKeys() {
           <div class="panel-heading">
             <span class="panel-kicker">ENROLLMENT KEY LEDGER</span>
             <h2 class="panel-title" id="keyListTitle">连接密钥记录</h2>
-            <p class="panel-sub">待使用的密钥可以撤销；已使用、已过期或已撤销的密钥会保留用于追溯。</p>
+            <p class="panel-sub">待使用的密钥可以撤销；不再需要的密钥可以删除。删除后不可恢复，已接入的实例不会受到影响。</p>
           </div>
           <span class="chip" id="keysResultCount">${esc(renderKeysListHostText())}</span>
         </div>
@@ -2417,6 +2421,32 @@ async function revokeKeyFlow(btn) {
   } catch (error) {
     if (btn?.isConnected) setBusy(btn, false);
     if (!error?.isAuth) showToast(error?.message || '撤销失败，请稍后重试。', 'error');
+  }
+}
+
+async function deleteKeyFlow(btn) {
+  const id = btn.dataset.id || '';
+  const key = (state.keys || []).find((item) => item.id === id);
+  if (!key) return;
+  const used = key.status === 'used';
+  const confirmed = await confirmDialog({
+    title: '删除连接密钥？',
+    eyebrow: '删除密钥',
+    message: `将永久删除连接密钥「<strong>${esc(key.label || '未命名密钥')}</strong>」的记录。`,
+    confirmText: '确认删除',
+    warning: used
+      ? '删除后不可恢复。这枚密钥已经完成接入，删除记录不会影响该 DSH 实例及其会话链接。'
+      : '删除后不可恢复；这枚密钥将立即失效，不能再用于接入新的 DSH 实例。',
+  });
+  if (!confirmed) return;
+  setBusy(btn, true, '删除中…');
+  try {
+    await api('/admin/api/keys/delete', { method: 'POST', csrf: true, body: { id } });
+    showToast('连接密钥已删除', 'success');
+    await loadView('keys', { skeleton: false, quiet: true });
+  } catch (error) {
+    if (btn?.isConnected) setBusy(btn, false);
+    if (!error?.isAuth) showToast(error?.message || '删除失败，请稍后重试。', 'error');
   }
 }
 
@@ -3369,6 +3399,9 @@ async function onDelegatedClick(event) {
       break;
     case 'revoke-key':
       await revokeKeyFlow(actionEl);
+      break;
+    case 'delete-key':
+      await deleteKeyFlow(actionEl);
       break;
     case 'revoke-instance':
       await instanceStatusFlow(actionEl, false);

@@ -225,6 +225,20 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
 
   // Unauthenticated and replayed enrollment keys are rejected.
   const keyPair = generateInstanceKeyPair()
+  const discardKey = await adminPost('/admin/api/keys', { label: 'Temporary key', ttlMinutes: 5 })
+  let keys = await adminGet('/admin/api/keys')
+  assert.ok(keys.keys.some(key => key.id === discardKey.key.id && key.status === 'unused'))
+  response = await jsonPost('/admin/api/keys/delete', { id: discardKey.key.id }, { cookie: adminCookie })
+  assert.equal(response.status, 403, 'deleting a key requires CSRF')
+  await adminPost('/admin/api/keys/delete', { id: discardKey.key.id })
+  keys = await adminGet('/admin/api/keys')
+  assert.equal(keys.keys.some(key => key.id === discardKey.key.id), false)
+  response = await jsonPost('/relay/_api/enroll', { code: discardKey.key.secret, publicKey: keyPair.publicKey })
+  assert.equal(response.status, 401, 'a deleted enrollment key cannot enroll an instance')
+  response = await jsonPost('/admin/api/keys/delete', { id: discardKey.key.id }, adminHeaders)
+  assert.equal(response.status, 404)
+  assert.equal((await response.json()).code, 'not_found')
+
   response = await jsonPost('/relay/_api/enroll', { code: 'dshk_not-a-real-key', label: 'X', publicKey: keyPair.publicKey })
   assert.equal(response.status, 401)
   response = await jsonPost('/relay/_api/enroll', { code: createdKey.key.secret, label: 'ignored', publicKey: keyPair.publicKey, pluginVersion: '0.3.0' })
@@ -234,6 +248,19 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(enrolled.label, 'Test workstation', 'the enrollment key label names the instance')
   response = await jsonPost('/relay/_api/enroll', { code: createdKey.key.secret, label: 'Again', publicKey: keyPair.publicKey })
   assert.equal(response.status, 401)
+
+  // Deleting a used key removes only its ledger record; the enrolled instance keeps working.
+  const usedKeys = await adminGet('/admin/api/keys')
+  const usedKey = usedKeys.keys.find(key => key.id === createdKey.key.id)
+  assert.equal(usedKey?.status, 'used')
+  assert.equal(usedKey?.usedBy, enrolled.instanceId)
+  await adminPost('/admin/api/keys/delete', { id: createdKey.key.id })
+  const remainingKeys = await adminGet('/admin/api/keys')
+  assert.equal(remainingKeys.keys.some(key => key.id === createdKey.key.id), false)
+  const instancesAfterKeyDelete = await adminGet('/admin/api/instances')
+  assert.ok(instancesAfterKeyDelete.instances.some(item => item.id === enrolled.instanceId && item.status === 'active'))
+  const deletionAudit = await adminGet('/admin/api/audit?type=enrollment_key.deleted&limit=100')
+  assert.ok(deletionAudit.events.some(event => event.detail?.id === createdKey.key.id && event.detail?.usedBy === enrolled.instanceId))
 
   // Fake DSH instance: signs the challenge then serves relay RPC methods.
   let attachedView = {
