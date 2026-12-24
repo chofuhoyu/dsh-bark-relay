@@ -95,6 +95,7 @@
 | `session.answer` | `sessionId`, `pendingId`, `payload` | 审批 payload：`{outcome:'allowed-once'\|'rejected'}`；提问 payload：`{answers:[{id,selected,custom?}]}`。过期请求返回 `stale` |
 | `session.review.note` | `sessionId`, `callId`, `note`, `forward`, `locale?` | `{ok:true}`。转交 `dsh-auto-review-feedback` 的附言校验；`note-too-long`、`note-disabled`、`approval-not-pending` 等错误原样返回 |
 | `session.review.delivery` | `sessionId`, `callId` | `{state:'pending'\|'delivered'\|'failed'}`；没有记录时返回 `not_found` |
+| `session.review.annotations` | `sessionId`, `callId`, `locale?` | `{view}`。调用 `dsh-auto-review-feedback` 的按需批注接口；未请求时 `view` 为 `skipped`，请求后为 `loading` 或最终批注视图 |
 | `session.message` | `sessionId`, `requestId`, `text`, `attachments`, `mode?` | `{accepted:true}`。`mode` 为 `queue`（默认，等当前轮次结束后发送）或 `steer`（强制插队到当前轮次下一步）；有未处理提问/审批时返回 `pending` |
 | `session.queue.steer` | `sessionId`, `itemId` | `{ok:true}`。把仍在下一条队列中的消息提升为当前轮次的 steering；仅运行中且消息仍未开始时成功 |
 | `upload.begin` | `sessionId`, `uploadId`, `name`, `size`, `kind`, `mediaType` | `{ok:true}` |
@@ -210,9 +211,10 @@ view = {
 
 网页端用 `pending.callId` 找到对应工具消息，把待审批或待回答渲染为包含它的过程卡（标准等逐项档位为工具行）后的独立摘要卡；简洁档同时把原过程卡标为「已阻塞」；没有可匹配工具时归到最近的过程卡。新到的 pending 会自动打开占满视口的详情层；关闭详情不发送 `session.answer`，不清除 pending，返回会话后仍可编辑消息草稿，发送与附件添加仍受 pending 限制。点按摘要卡会重新打开同一详情层。详情层的允许 / 拒绝与问题提交放在圆角悬浮操作栏中，长工具参数或长问题列表滚动时仍留在视口内；卡片左缘的审批标记内缩为一个圆头竖条，不伸出卡片的圆角；收起详情后输入区的「查看请求」按钮也能重新打开它。
 
-审批 `pending.review` 是 `dsh-auto-review-feedback` 提供的结构化快照：`{protocol:1, kind:'review'|'approval', sessionId, callId, toolName, reason:{raw?, displayReason?, reviewer?}, command?, translation, annotations, config}`。其中 `translation` / `annotations` 在完成前为 `loading`，`config` 是该插件的公共配置。中继把它原样放入视图；页面若已取得实例上传的审查卡浏览器包，就用该包渲染这张审批卡（`GET /relay/<token>/review-card.js`），否则回退到中继自带的审批卡。轮询、附言与转交状态走下列 HTTP 路由：
+审批 `pending.review` 是 `dsh-auto-review-feedback` 提供的结构化快照：`{protocol:1, kind:'review'|'approval', sessionId, callId, toolName, reason:{raw?, displayReason?, reviewer?}, command?, translation, annotations, config}`。其中 `translation` 在完成前为 `loading`；`annotations` 在未请求时为 `skipped`，请求后为 `loading` 或最终结果，`config` 是该插件的公共配置。中继把它原样放入视图；页面若已取得实例上传的审查卡浏览器包，就用该包渲染这张审批卡（`GET /relay/<token>/review-card.js`），否则回退到中继自带的审批卡。轮询、按需批注、附言与转交状态走下列 HTTP 路由：
 
 - `POST /relay/<token>/review/note`，JSON `{callId, note, forward, locale?}`：要求已登录统一账号与同源请求，转发为 `session.review.note`；响应沿用插件错误码。
+- `GET /relay/<token>/review/annotations?callId=…&locale=…`：转发为 `session.review.annotations`，返回 `{view}`；插件在用户打开全屏检查时请求，紧凑卡片不触发。
 - `GET /relay/<token>/review/delivery?callId=…`：转发为 `session.review.delivery`，返回 `{state}` 或错误。
 - `GET /relay/<token>/review-card.js`：返回当前实例上传的浏览器包；实例断开或撤销后不再提供，页面重新加载时使用新上传的版本。
 
