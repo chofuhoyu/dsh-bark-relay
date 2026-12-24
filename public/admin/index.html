@@ -319,14 +319,15 @@
 
         <div id="blockerLayer" class="blocker-layer" hidden>
           <section id="blockerDialog" class="blocker-dialog" role="dialog" aria-modal="true" aria-labelledby="blockerDialogTitle" tabindex="-1">
+            <div class="blocker-grab" aria-hidden="true"></div>
             <header class="blocker-topbar">
               <div class="blocker-topbar-inner">
                 <div class="blocker-topbar-copy">
                   <p class="blocker-topbar-kicker">会话被阻塞</p>
                   <h1 id="blockerDialogTitle" class="blocker-topbar-title">会话正在等待你的决定</h1>
                 </div>
-                <button type="button" class="blocker-close" data-action="close-blocker" aria-label="关闭详情，返回会话" title="关闭并返回会话">
-                  <span class="blocker-close-label">关闭</span>
+                <button type="button" class="blocker-close" data-action="close-blocker" aria-label="收起详情，返回会话" title="收起并返回会话">
+                  <span class="blocker-close-label">收起</span>
                   <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
                 </button>
               </div>

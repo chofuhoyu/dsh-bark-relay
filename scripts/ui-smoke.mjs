@@ -397,9 +397,9 @@ try {
   await sleep(30)
   assert.deepEqual(await evaluate(`[...document.querySelectorAll('#messageList > [data-message-id]')].map((el) => el.dataset.messageId)`), ['m1', 'process:m1', 'm6'])
 
-  // A new pending approval takes over the viewport instead of squeezing the
-  // composer: the conversation stays behind a frost layer, the app is inert,
-  // and the unresolved request lives as a branch of its process card.
+  // A new pending approval opens as a bottom sheet: the conversation stays
+  // behind a scrim, the app is inert, and the unresolved request lives as a
+  // branch of its process card.
   const approvalPending = {
     id: 'approval-ui-1', kind: 'approval', toolName: 'bash',
     reason: 'Auto review 拒绝了此调用：命令会修改 GitHub 仓库描述，但未获得改写元数据的授权。',
@@ -419,6 +419,7 @@ try {
       hidden: layer.hidden,
       role: dialog.getAttribute('role'), modal: dialog.getAttribute('aria-modal'),
       top: rect.top, left: rect.left, right: rect.right, bottom: rect.bottom,
+      dialogHeight: rect.height, dialogWidth: rect.width,
       width: innerWidth, height: innerHeight,
       blur: getComputedStyle(dialog).backdropFilter || '',
       appInert: document.querySelector('#sessionApp').inert === true,
@@ -432,17 +433,19 @@ try {
   assert.equal(blockerDetail.hidden, false)
   assert.equal(blockerDetail.role, 'dialog')
   assert.equal(blockerDetail.modal, 'true')
-  assert.ok(Math.abs(blockerDetail.left) <= 1 && Math.abs(blockerDetail.top) <= 1, `blocker detail is not flush with the viewport: ${JSON.stringify(blockerDetail)}`)
-  assert.ok(Math.abs(blockerDetail.right - blockerDetail.width) <= 1 && Math.abs(blockerDetail.bottom - blockerDetail.height) <= 1, `blocker detail does not fill the viewport: ${JSON.stringify(blockerDetail)}`)
-  assert.match(blockerDetail.blur, /blur\(/)
+  assert.ok(Math.abs(blockerDetail.bottom - blockerDetail.height) <= 1, `blocker sheet is not anchored to the bottom: ${JSON.stringify(blockerDetail)}`)
+  assert.ok(blockerDetail.dialogHeight <= blockerDetail.height * 0.5 + 1, `blocker sheet exceeds half the viewport: ${JSON.stringify(blockerDetail)}`)
+  assert.ok(blockerDetail.dialogWidth <= 980 + 1, `blocker sheet exceeds its desktop width: ${JSON.stringify(blockerDetail)}`)
+  assert.ok(Math.abs((blockerDetail.left + blockerDetail.right) / 2 - blockerDetail.width / 2) <= 1, `blocker sheet is not centered: ${JSON.stringify(blockerDetail)}`)
+  assert.equal(blockerDetail.blur, 'none')
   assert.equal(blockerDetail.appInert, true)
   assert.equal(blockerDetail.focused, true)
   assert.match(blockerDetail.text, /待审批 · APPROVAL/)
   assert.match(blockerDetail.text, /需要你的批准/)
   assert.match(blockerDetail.text, /Auto review 拒绝了此调用/)
   assert.match(blockerDetail.text, /node --check session\.js/)
-  assert.match(blockerDetail.closeLabel, /关闭.*返回会话/)
-  assert.match(blockerDetail.closeText, /关闭/)
+  assert.match(blockerDetail.closeLabel, /收起.*返回会话/)
+  assert.match(blockerDetail.closeText, /收起/)
   assert.equal(blockerDetail.pendingDock, false)
   // The accent bar is an inset, round-ended mark: it must stop clear of the
   // card's rounded corners instead of overflowing below them.
@@ -615,25 +618,42 @@ try {
     const dialog = document.querySelector('#blockerDialog');
     const rect = dialog.getBoundingClientRect();
     const body = document.querySelector('#blockerDialogBody');
-    const close = document.querySelector('.blocker-close').getBoundingClientRect();
+    const close = document.querySelector('.blocker-close');
+    const grab = document.querySelector('.blocker-grab');
     return {
       hidden: document.querySelector('#blockerLayer').hidden,
       left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom,
+      dialogHeight: rect.height,
       width: innerWidth, height: innerHeight,
       documentWidth: document.documentElement.scrollWidth,
       bodyClientWidth: body.clientWidth, bodyScrollWidth: body.scrollWidth,
-      closeRight: close.right, closeBottom: close.bottom,
+      closeDisplay: close ? getComputedStyle(close).display : '',
+      grabDisplay: grab ? getComputedStyle(grab).display : '',
       bodyScrollable: body.scrollHeight > body.clientHeight,
     };
   })()`)
   assert.equal(mobileBlocker.hidden, false)
-  assert.ok(Math.abs(mobileBlocker.left) <= 1 && Math.abs(mobileBlocker.top) <= 1)
-  assert.ok(Math.abs(mobileBlocker.right - mobileBlocker.width) <= 1 && Math.abs(mobileBlocker.bottom - mobileBlocker.height) <= 1)
+  assert.ok(Math.abs(mobileBlocker.left) <= 1 && Math.abs(mobileBlocker.right - mobileBlocker.width) <= 1)
+  assert.ok(Math.abs(mobileBlocker.bottom - mobileBlocker.height) <= 1)
+  assert.ok(mobileBlocker.dialogHeight <= mobileBlocker.height * 0.5 + 1)
   assert.ok(mobileBlocker.documentWidth <= mobileBlocker.width)
   assert.ok(mobileBlocker.bodyScrollWidth <= mobileBlocker.bodyClientWidth + 1)
-  assert.ok(mobileBlocker.closeRight <= mobileBlocker.width && mobileBlocker.closeBottom <= mobileBlocker.height)
+  assert.equal(mobileBlocker.closeDisplay, 'none')
+  assert.equal(mobileBlocker.grabDisplay, 'block')
   await screenshot('mobile-blocker-detail.png')
-  await evaluate(`document.querySelector('.blocker-close').click()`)
+  await evaluate(`(() => {
+    const dialog = document.querySelector('#blockerDialog');
+    const grab = document.querySelector('.blocker-grab');
+    const rect = dialog.getBoundingClientRect();
+    const start = rect.top + 24;
+    const event = (type, y) => new PointerEvent(type, {
+      pointerId: 7, pointerType: 'touch', isPrimary: true,
+      clientX: rect.left + 20, clientY: y, bubbles: true, cancelable: true,
+    });
+    grab.dispatchEvent(event('pointerdown', start));
+    dialog.dispatchEvent(event('pointermove', start + 160));
+    dialog.dispatchEvent(event('pointerup', start + 160));
+  })()`)
   await sleep(80)
   const mobileBlockerAfterClose = await evaluate(`(() => {
     const summary = document.querySelector('#messageList .blocker-summary')?.getBoundingClientRect();
@@ -1658,7 +1678,16 @@ try {
         reviewer: 'Deletes the build directory',
       },
       command: 'rm -rf build/',
-      translation: { status: 'ok', text: '删除构建目录', targetLanguage: 'zh-CN' },
+      translation: {
+        status: 'ok',
+        text: [
+          '删除构建目录，并强制更新远端 main。',
+          '这条发布命令还会清理已有产物，并把工作区重置到远端分支；',
+          '如果没有确认过这次发布范围，请先补充说明再放行。',
+          '以上操作超出当前对话中已经明确授权的范围。',
+        ].join('\n'),
+        targetLanguage: 'zh-CN',
+      },
       annotations: {
         status: 'ok',
         annotations: [{ start: 0, end: 12, quote: 'rm -rf build/', title: '删除目录', note: '这会删除构建目录' }],
@@ -1690,6 +1719,32 @@ try {
   assert.equal(reviewCard.native, false, 'the native approval card should yield to the plugin card')
   assert.equal(reviewCard.blockerOpen, true)
   await screenshot('desktop-review-card.png')
+  assert.equal(await evaluate(`Boolean(document.querySelector('.arf-verdict-more'))`), true,
+    'the long reviewer reason should keep its expand control')
+  await evaluate(`document.querySelector('.arf-verdict-more').click()`)
+  await sleep(180)
+  const reviewExpanded = await evaluate(`(() => {
+    const dialog = document.querySelector('#blockerDialog');
+    const sheet = dialog.getBoundingClientRect();
+    const note = document.querySelector('.arf-textarea')?.getBoundingClientRect();
+    const allow = document.querySelector('.arf-btn-primary')?.getBoundingClientRect();
+    const reject = document.querySelector('.arf-btn-reject')?.getBoundingClientRect();
+    return {
+      reading: Boolean(document.querySelector('.arf-root--reading')),
+      sheetHeight: sheet.height,
+      viewportHeight: innerHeight,
+      noteVisible: Boolean(note && note.top >= 0 && note.bottom <= innerHeight),
+      allowVisible: Boolean(allow && allow.top >= 0 && allow.bottom <= innerHeight),
+      rejectVisible: Boolean(reject && reject.top >= 0 && reject.bottom <= innerHeight),
+    };
+  })()`)
+  assert.equal(reviewExpanded.reading, true)
+  assert.ok(reviewExpanded.sheetHeight > 450 && reviewExpanded.sheetHeight <= reviewExpanded.viewportHeight * 0.84 + 1,
+    `the review sheet should grow for the expanded reason: ${JSON.stringify(reviewExpanded)}`)
+  assert.equal(reviewExpanded.noteVisible, true, `the note field should remain reachable: ${JSON.stringify(reviewExpanded)}`)
+  assert.equal(reviewExpanded.allowVisible, true, `allow should remain reachable: ${JSON.stringify(reviewExpanded)}`)
+  assert.equal(reviewExpanded.rejectVisible, true, `reject should remain reachable: ${JSON.stringify(reviewExpanded)}`)
+  await screenshot('desktop-review-card-expanded.png')
   await evaluate(`document.querySelector('.arf-btn-reject')?.click()`)
   await sleep(500)
   const reviewSent = await evaluate(`window.__sent || []`)

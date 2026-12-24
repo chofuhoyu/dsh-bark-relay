@@ -1362,32 +1362,44 @@ img { max-width: 100%; }
 
 .blocker-layer {
   position: fixed; inset: 0; z-index: 400;
-  display: flex; align-items: stretch; justify-content: center;
-  min-width: 0;
+  display: flex; align-items: flex-end; justify-content: center;
+  min-width: 0; padding: 0 12px;
+  background: rgba(8, 15, 26, 0.18);
 }
 .blocker-dialog {
   position: relative;
   display: flex; flex-direction: column;
-  width: 100%; height: 100%; min-height: 0; max-height: 100dvh;
+  width: min(980px, 100%); height: auto; min-height: 0; max-height: 50dvh;
   overflow: hidden;
   color: var(--ink);
   outline: none;
   background:
     radial-gradient(ellipse 55% 38% at 100% 0%, rgba(238, 107, 61, 0.1), transparent 68%),
-    linear-gradient(155deg, rgba(250, 246, 238, 0.86) 0%, rgba(242, 236, 225, 0.83) 100%);
-  -webkit-backdrop-filter: blur(26px) saturate(1.08);
-  backdrop-filter: blur(26px) saturate(1.08);
-  animation: blockerFocusIn 0.24s var(--ease);
+    linear-gradient(155deg, rgba(250, 246, 238, 0.98) 0%, rgba(242, 236, 225, 0.98) 100%);
+  border: 1px solid rgba(23, 38, 31, 0.1);
+  border-radius: 24px 24px 0 0;
+  box-shadow: 0 -24px 70px -36px rgba(19, 41, 32, 0.55);
+  animation: blockerSheetIn 0.24s var(--ease);
 }
-@keyframes blockerFocusIn {
-  from { opacity: 0; transform: scale(0.985); }
-  to { opacity: 1; transform: scale(1); }
+@keyframes blockerSheetIn {
+  from { opacity: 0; transform: translateY(24px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.blocker-dialog:has(.arf-root--reading) { max-height: 84dvh; }
+.blocker-dialog:has(.arf-root) .blocker-footnote { display: none; }
+.blocker-dialog:has(.arf-root) .blocker-dialog-body { padding-top: 12px; padding-bottom: 12px; }
+.blocker-dialog .arf-card--compact > .arf-strip { display: none; }
+.blocker-grab {
+  display: none; flex: 0 0 auto;
+  width: 38px; height: 4px; margin: 8px auto 0;
+  border-radius: 999px; background: rgba(23, 38, 31, 0.24);
+  touch-action: none; cursor: grab;
 }
 .blocker-topbar {
   flex: 0 0 auto;
-  padding-top: env(safe-area-inset-top, 0px);
+  padding-top: 0;
   border-bottom: 1px solid rgba(23, 38, 31, 0.1);
-  background: rgba(251, 248, 241, 0.48);
+  background: transparent;
 }
 .blocker-topbar-inner {
   display: flex; align-items: center; gap: 16px;
@@ -1857,3 +1869,10 @@ html.keyboard-open .bottom-dock { padding-top: 6px; padding-bottom: 6px; }
 html.keyboard-open .todo-list { max-height: min(16dvh, 116px); }
 html.keyboard-open .queue-list { max-height: min(16dvh, 116px); }
 html.keyboard-open .queue-text { -webkit-line-clamp: 1; }
+
+@media (max-width: 720px) {
+  .blocker-layer { padding: 0; }
+  .blocker-dialog { width: 100%; border-radius: 24px 24px 0 0; }
+  .blocker-grab { display: block; }
+  .blocker-close { display: none; }
+}

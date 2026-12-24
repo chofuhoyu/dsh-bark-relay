@@ -3831,6 +3831,49 @@ function wireSessionElements() {
   });
   statsPanel?.addEventListener('pointerup', finishStatsDrag);
   statsPanel?.addEventListener('pointercancel', finishStatsDrag);
+
+  const blockerDialog = $('#blockerDialog');
+  let blockerDrag = null;
+  const finishBlockerDrag = (event) => {
+    if (!blockerDrag || (event && event.pointerId !== blockerDrag.pointerId)) return;
+    const drag = blockerDrag;
+    blockerDrag = null;
+    try { blockerDialog?.releasePointerCapture(drag.pointerId); } catch { /* no-op */ }
+    blockerDialog?.classList.remove('is-dragging');
+    if (blockerDialog) blockerDialog.style.transform = '';
+    const dy = (event && Number.isFinite(event.clientY) ? event.clientY : drag.lastY) - drag.startY;
+    if (drag.dragging && (dy > 96 || (dy > 36 && dy / Math.max(1, performance.now() - drag.startedAt) > 0.4))) {
+      closeBlockerDialog();
+    }
+  };
+  blockerDialog?.addEventListener('pointerdown', (event) => {
+    if (!mounted || !state.blockerOpen || state.locked || blockerDrag) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    if (!(event.target instanceof Element)) return;
+    if (event.target.closest('button, a, input, select, textarea, summary')) return;
+    if (!event.target.closest('.blocker-grab, .blocker-topbar')) return;
+    blockerDrag = { pointerId: event.pointerId, startY: event.clientY, lastY: event.clientY, startedAt: performance.now(), dragging: false };
+    try { blockerDialog?.setPointerCapture(event.pointerId); } catch { /* no-op */ }
+  });
+  blockerDialog?.addEventListener('pointermove', (event) => {
+    if (!blockerDrag || event.pointerId !== blockerDrag.pointerId) return;
+    blockerDrag.lastY = event.clientY;
+    const dy = event.clientY - blockerDrag.startY;
+    if (dy < 0) {
+      if (blockerDrag.dragging && blockerDialog) blockerDialog.style.transform = 'translateY(0px)';
+      return;
+    }
+    if (!blockerDrag.dragging && dy > 8) {
+      blockerDrag.dragging = true;
+      blockerDialog?.classList.add('is-dragging');
+    }
+    if (blockerDrag.dragging) {
+      if (event.cancelable) event.preventDefault();
+      if (blockerDialog) blockerDialog.style.transform = 'translateY(' + dy + 'px)';
+    }
+  });
+  blockerDialog?.addEventListener('pointerup', finishBlockerDrag);
+  blockerDialog?.addEventListener('pointercancel', finishBlockerDrag);
 }
 
 function wireDocumentEvents() {
