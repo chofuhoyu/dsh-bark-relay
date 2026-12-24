@@ -1435,6 +1435,16 @@ img { max-width: 100%; }
   display: grid; gap: 18px;
   width: 100%; max-width: 920px; margin: 0 auto;
 }
+#blockerNativeCards {
+  display: grid; gap: 18px;
+}
+#blockerNativeCards:empty,
+.review-card-host:empty { display: none; }
+.review-card-host {
+  display: grid; gap: 18px;
+  width: 100%; min-width: 0;
+}
+.review-card-slot { width: 100%; min-width: 0; }
 @media (min-width: 721px) {
   .blocker-detail-stack { margin-top: auto; margin-bottom: auto; }
 }

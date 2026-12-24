@@ -303,7 +303,44 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
       pressure: { pressureTokens: 30000, projectedTokens: 32000, contextWindow: 128000 },
       breakdown: { systemTokens: 5000, toolsTokens: 3000, messageTokens: 24000 },
     },
-    pending: [{ id: 'q1', kind: 'question', questions: [{ id: 'approach', question: '选择方法', options: [{ label: 'A' }, { label: 'B' }] }] }],
+    pending: [
+      { id: 'q1', kind: 'question', questions: [{ id: 'approach', question: '选择方法', options: [{ label: 'A' }, { label: 'B' }] }] },
+      {
+        id: 'a1',
+        kind: 'approval',
+        toolName: 'bash',
+        callId: 'call-review',
+        reason: 'Auto review 拒绝了此调用：删除构建目录',
+        createdAt: Date.now(),
+        review: {
+          protocol: 1,
+          kind: 'review',
+          sessionId: 'session-demo',
+          callId: 'call-review',
+          toolName: 'bash',
+          reason: {
+            raw: 'Auto review denied tool "bash": Deletes the build directory',
+            displayReason: { en: 'Auto review denied this call: Deletes the build directory', zh: 'Auto review 拒绝了此调用：Deletes the build directory' },
+            reviewer: 'Deletes the build directory',
+          },
+          command: 'rm -rf build/',
+          translation: { status: 'ok', text: '删除构建目录', targetLanguage: 'zh-CN' },
+          annotations: {
+            status: 'ok',
+            annotations: [{ start: 0, end: 12, quote: 'rm -rf build/', title: '删除目录', note: '这会删除构建目录' }],
+            targetLanguage: 'zh-CN',
+          },
+          config: {
+            protocol: 1, enabled: true, noteEnabled: true, noteForNonReviewApprovals: false,
+            noteMaxChars: 2000, forwardMode: 'ask', defaultForward: true, maxForwardChars: 8000,
+            targetLanguage: 'ui', resolvedTargetLanguage: 'zh-CN', showOriginal: true,
+            translate: true, translateForForward: true, annotate: true, annotationTimeoutMs: 15000,
+            maxAnnotations: 8, translationProvider: 'llm', translationTimeoutMs: 10000,
+            reviewerReasonPattern: '^Auto review denied tool "(?<tool>[^"]+)"(?:: (?<reason>[\\s\\S]+))?$',
+          },
+        },
+      },
+    ],
   }
   const pluginCalls = []
   const sessionCreateParams = []
@@ -330,6 +367,13 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
         switch (message.method) {
           case 'session.attach': result = { view: attachedView }; break
           case 'session.answer': result = { ok: true, answer: message.params.payload }; break
+          case 'session.review.note':
+            if (message.params.note === 'too long') {
+              throw Object.assign(new Error('note exceeds 2000 characters'), { code: 'note-too-long' })
+            }
+            result = { ok: true }
+            break
+          case 'session.review.delivery': result = { state: 'delivered' }; break
           case 'session.message': result = { accepted: true }; break
           case 'session.queue.steer': result = { ok: true }; break
           case 'upload.begin': result = { ok: true }; break
@@ -412,6 +456,37 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   const link = await plugin.request('link.ensure', { sessionId: 'session-demo', title: '测试会话' })
   assert.match(link.url, new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/relay/[A-Za-z0-9_-]+$`))
   const token = link.token
+
+  // The instance uploads the auto-review-feedback client bundle; the session
+  // page can load it from its own link and forward notes through the same
+  // validation the plugin uses locally.
+  const cardSource = 'window.__ModuleLoader__.load({ id: "dsh-auto-review-feedback", factory: () => ({ apply() {} }) })'
+  const cardPut = await plugin.request('review.card.put', { source: cardSource })
+  assert.equal(cardPut.ok, true)
+  assert.match(cardPut.hash, /^[0-9a-f]{64}$/)
+  response = await sessionApi(`/relay/${token}/review-card.js`)
+  assert.equal(response.status, 200)
+  assert.match(response.headers.get('content-type') ?? '', /javascript/)
+  assert.equal(await response.text(), cardSource)
+  response = await sessionPost(`/relay/${token}/review/note`, {
+    callId: 'call-review', note: '不要删 build/，改用 pnpm clean。', forward: true, locale: 'zh-CN',
+  })
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { ok: true })
+  const reviewNoteCall = pluginCalls.find(call => call.method === 'session.review.note')
+  assert.equal(reviewNoteCall.params.sessionId, 'session-demo')
+  assert.equal(reviewNoteCall.params.callId, 'call-review')
+  assert.equal(reviewNoteCall.params.note, '不要删 build/，改用 pnpm clean。')
+  assert.equal(reviewNoteCall.params.forward, true)
+  response = await sessionPost(`/relay/${token}/review/note`, {
+    callId: 'call-review', note: 'too long', forward: false,
+  })
+  assert.equal(response.status, 400)
+  assert.equal((await response.json()).code, 'note-too-long')
+  response = await sessionApi(`/relay/${token}/review/delivery?callId=call-review`)
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { state: 'delivered' })
+
   res = await api(`/relay/${token}/meta`)
   assert.equal(res.status, 401, 'session metadata requires a logged-in account')
   res = await api(`/relay/${token}`, { redirect: 'manual' })
@@ -562,6 +637,8 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   while (initial.type === 'presence' || initial.type === 'pong') initial = await browser.next()
   assert.equal(initial.type, 'view')
   assert.equal(initial.view.pending[0].id, 'q1')
+  assert.equal(initial.view.pending[1].review.translation.text, '删除构建目录')
+  assert.equal(initial.view.pending[1].review.annotations.annotations[0].quote, 'rm -rf build/')
   assert.equal(initial.view.stats.session.steps, 12)
   assert.equal(initial.view.stats.usage.cacheReadTokens, 9000)
   assert.equal(initial.view.stats.breakdown.messageTokens, 24000)

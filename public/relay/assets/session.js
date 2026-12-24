@@ -6,6 +6,7 @@ import { computeViewportFrame } from './viewport.js';
 import { deriveStatsSummary, deriveStatsDetail } from './stats.js';
 import { appendPendingBlockers } from './blockers.js';
 import { renderMarkdown } from './markdown.js';
+import { createReviewCards } from './review-card.js';
 
 let API_BASE = ''
 let mounted = false
@@ -35,6 +36,7 @@ function createSessionState(token = '') {
     pendingSignature: '',
     pendingUi: {},
     pendingRequests: new Map(),
+    answerWaiters: new Map(),
     running: false,
     streaming: null,
     hasMore: false,
@@ -72,6 +74,26 @@ function createSessionState(token = '') {
 }
 
 let state = createSessionState()
+let reviewCardsRenderer = null
+
+function getReviewCards() {
+  if (reviewCardsRenderer === null) {
+    reviewCardsRenderer = createReviewCards({
+      token: () => state.token,
+      answer: (pid, outcome) => dispatchApproval(pid, outcome),
+      isActive: () => state.blockerOpen && state.locked === null && canInteract(),
+      onReady: () => { renderBlockerUi() },
+      onFailed: () => { renderBlockerUi() },
+    })
+  }
+  return reviewCardsRenderer
+}
+
+function syncReviewCards() {
+  const host = $('#reviewCardHost');
+  if (host) getReviewCards().sync(state.pending, host);
+}
+
 const MAX_FILE_BYTES = 128 * 1024 * 1024
 const MAX_ATTACHMENTS = 30
 const MAX_DISPLAY_MESSAGES = 800
@@ -1314,6 +1336,7 @@ function setPending(pending) {
   if (state.blockerOpen && normalized.length === 0) closeBlockerDialog({ restoreFocus: false });
   if (added && !state.blockerOpen && !state.locked) openBlockerDialog(String(added.id));
   renderBlockerUi();
+  syncReviewCards();
   syncComposerControls();
   syncComposerNotice();
   return true;
@@ -1511,23 +1534,46 @@ function blockerDialogRenderKey() {
   });
 }
 
+function ensureBlockerStructure(body) {
+  let stack = body.querySelector(':scope > .blocker-detail-stack');
+  let native = stack?.querySelector(':scope > #blockerNativeCards');
+  let review = stack?.querySelector(':scope > #reviewCardHost');
+  if (!stack || !native || !review) {
+    body.innerHTML = '<div class="blocker-detail-stack"><div id="blockerNativeCards"></div><div id="reviewCardHost" class="review-card-host"></div></div>';
+    stack = body.querySelector('.blocker-detail-stack');
+    native = stack?.querySelector('#blockerNativeCards');
+    review = stack?.querySelector('#reviewCardHost');
+  }
+  return { native, review };
+}
+
 function renderBlockerDialog() {
   const body = $('#blockerDialogBody');
   if (!body || !state.blockerOpen || state.locked) return;
+  const renderer = getReviewCards();
+  const { native, review } = ensureBlockerStructure(body);
+  if (!native || !review) return;
   if (!state.pending.length) {
-    body.replaceChildren();
+    native.innerHTML = '';
+    renderer.sync([], review);
     delete body._renderKey;
     return;
   }
-  const key = blockerDialogRenderKey();
-  if (body._renderKey === key) return;
+  const key = `${blockerDialogRenderKey()}|${renderer.ready ? 'review' : 'native'}|${renderer.failed ? 'failed' : ''}`;
+  if (body._renderKey === key) {
+    renderer.sync(state.pending, review);
+    return;
+  }
   const cards = [];
   state.pending.forEach((pending, index) => {
-    if (pending.kind === 'approval') cards.push(renderApprovalCard(pending));
-    else if (pending.kind === 'question') cards.push(renderQuestionCard(pending, index));
+    if (pending.kind === 'approval') {
+      if (renderer.canRender(pending)) return;
+      cards.push(renderApprovalCard(pending));
+    } else if (pending.kind === 'question') cards.push(renderQuestionCard(pending, index));
   });
   const previousScroll = body.scrollTop;
-  body.innerHTML = `<div class="blocker-detail-stack">${cards.join('')}</div>`;
+  native.innerHTML = cards.join('');
+  renderer.sync(state.pending, review);
   body._renderKey = key;
   body.scrollTop = previousScroll;
 }
@@ -1593,7 +1639,10 @@ function closeBlockerDialog({ restoreFocus = true } = {}) {
   document.body.classList.remove('blocker-open');
   const body = $('#blockerDialogBody');
   if (body) {
-    body.replaceChildren();
+    const native = body.querySelector('#blockerNativeCards');
+    if (native) native.innerHTML = '';
+    const review = body.querySelector('#reviewCardHost');
+    if (review && state.pending.length === 0) getReviewCards().sync([], review);
     delete body._renderKey;
     body.scrollTop = 0;
   }
@@ -2312,6 +2361,11 @@ function failPendingRequest(requestId, message) {
   const request = state.pendingRequests.get(requestId);
   if (!request) return;
   state.pendingRequests.delete(requestId);
+  const waiter = state.answerWaiters.get(requestId);
+  if (waiter) {
+    state.answerWaiters.delete(requestId);
+    waiter.reject(new Error(message));
+  }
   if (request.kind === 'answer') {
     const ui = state.pendingUi[request.pendingId];
     if (ui) {
@@ -2433,6 +2487,10 @@ function handleSocketClosed() {
 function failPendingRequests(message) {
   const requests = [...state.pendingRequests.values()];
   state.pendingRequests.clear();
+  for (const [requestId, waiter] of state.answerWaiters) {
+    state.answerWaiters.delete(requestId);
+    waiter.reject(new Error(message));
+  }
   for (const req of requests) {
     if (req.kind === 'answer') {
       const ui = state.pendingUi[req.pendingId];
@@ -2844,6 +2902,11 @@ function handleActionResult(message) {
         ui.error = '';
       }
       if (stillPending) renderBlockerUi();
+      const waiter = state.answerWaiters.get(message.requestId);
+      if (waiter) {
+        state.answerWaiters.delete(message.requestId);
+        waiter.resolve(request.outcome);
+      }
     } else {
       const reason = localizeError(message.error, '提交失败，请稍后重试。');
       if (ui) {
@@ -2854,6 +2917,11 @@ function handleActionResult(message) {
       }
       if (stillPending) renderBlockerUi();
       showToast(`提交失败：${reason}`, 'error');
+      const waiter = state.answerWaiters.get(message.requestId);
+      if (waiter) {
+        state.answerWaiters.delete(message.requestId);
+        waiter.reject(Object.assign(new Error(reason), { code: message.error?.code }));
+      }
     }
     syncComposerControls();
     syncComposerNotice();
@@ -2974,23 +3042,23 @@ function lockSession(kind, reason = '') {
    Pending actions (approval / question)
    -------------------------------------------------------------------------- */
 
-function sendApproval(pid, outcome) {
-  if (state.locked) return;
+function dispatchApproval(pid, outcome) {
+  if (state.locked) return Promise.reject(new Error('会话当前已锁定'));
   const pending = findPending(pid);
   const ui = state.pendingUi[pid];
-  if (!pending || pending.kind !== 'approval' || !ui) return;
-  if (outcome !== 'allowed-once' && outcome !== 'rejected') return;
-  if (ui.submitting || ui.submitted) return;
+  if (!pending || pending.kind !== 'approval' || !ui) return Promise.reject(new Error('这条审批已经处理或不存在'));
+  if (outcome !== 'allowed-once' && outcome !== 'rejected') return Promise.reject(new Error('审批结果无效'));
+  if (ui.submitting || ui.submitted) return Promise.reject(new Error('这条审批正在提交或已经处理'));
   if (!canInteract()) {
     showToast(state.online === false ? 'DSH 当前离线，暂时无法处理请求。' : '连接尚未就绪，请稍候再试。', 'error');
-    return;
+    return Promise.reject(new Error('当前无法提交审批结果'));
   }
   const requestId = makeRequestId('approval');
   ui.submitting = true;
   ui.choice = outcome;
   ui.error = '';
   const message = { type: 'answer', requestId, pendingId: pid, payload: { outcome } };
-  registerPendingRequest(requestId, { kind: 'answer', pendingId: pid, answerKind: 'approval' }, message);
+  registerPendingRequest(requestId, { kind: 'answer', pendingId: pid, answerKind: 'approval', outcome }, message);
   renderBlockerUi();
   const sent = wsSend(message);
   if (!sent) {
@@ -3001,7 +3069,15 @@ function sendApproval(pid, outcome) {
     renderBlockerUi();
     syncComposerControls();
     syncComposerNotice();
+    return Promise.reject(new Error('连接已断开，请等待重连后再试。'));
   }
+  return new Promise((resolve, reject) => {
+    state.answerWaiters.set(requestId, { resolve, reject });
+  });
+}
+
+function sendApproval(pid, outcome) {
+  void dispatchApproval(pid, outcome).catch(() => {});
 }
 
 function submitQuestion(pid) {

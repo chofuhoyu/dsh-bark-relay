@@ -125,12 +125,14 @@ function bodyErrorStatus(error) {
   if (Number.isInteger(error?.status)) return error.status
   switch (error?.code) {
     case 'bad_request': case 'bad_answer': case 'invalid_size': case 'empty': case 'too_long': return 400
+    case 'bad-request': case 'note-too-long': case 'note-disabled': return 400
+    case 'approval-not-pending': return 404
     case 'not_found': return 404
     case 'pending': case 'invalid_state': case 'offset_mismatch': case 'apply_failed': return 409
     case 'plugin_outdated': return 409
     case 'revoked': case 'link_disabled': return 410
     case 'too_large': case 'chunk_too_large': return 413
-    case 'offline': return 503
+    case 'offline': case 'unavailable': return 503
     case 'timeout': return 504
     default: return 500
   }
@@ -995,6 +997,51 @@ export function createRelayServer(options) {
       return true
     }
     if (invalid) { json(res, 410, { code: 'revoked', message: 'This session link is no longer active.' }); return true }
+    if (rest === '/review-card.js' && (req.method === 'GET' || req.method === 'HEAD')) {
+      const card = hub.getReviewCard(link.instance_id)
+      if (!card) { json(res, 404, { code: 'not_found', message: 'Review card bundle is not available' }); return true }
+      res.writeHead(200, {
+        'content-type': 'text/javascript; charset=utf-8',
+        'cache-control': 'no-cache',
+        'x-content-type-options': 'nosniff',
+        'content-length': Buffer.byteLength(card.source),
+      })
+      if (req.method === 'HEAD') res.end()
+      else res.end(card.source)
+      return true
+    }
+    if (rest === '/review/note' && req.method === 'POST') {
+      if (!checkOrigin(req)) { json(res, 403, { code: 'origin', message: '来源校验失败' }); return true }
+      try {
+        const body = await readJson(req, 32 * 1024)
+        const callId = typeof body.callId === 'string' ? body.callId : ''
+        if (callId === '') {
+          json(res, 400, { code: 'bad_request', message: 'callId is required' })
+          return true
+        }
+        const result = await hub.sendRequest(link.instance_id, 'session.review.note', {
+          sessionId: link.session_id,
+          callId,
+          note: typeof body.note === 'string' ? body.note : '',
+          forward: body.forward === true,
+          ...(typeof body.locale === 'string' && body.locale !== '' ? { locale: body.locale } : {}),
+        })
+        json(res, 200, result)
+      } catch (error) { json(res, bodyErrorStatus(error), errorPayload(error)) }
+      return true
+    }
+    if (rest === '/review/delivery' && req.method === 'GET') {
+      const callId = url.searchParams.get('callId') ?? ''
+      if (callId === '') { json(res, 400, { code: 'bad_request', message: 'callId is required' }); return true }
+      try {
+        const result = await hub.sendRequest(link.instance_id, 'session.review.delivery', {
+          sessionId: link.session_id,
+          callId,
+        })
+        json(res, 200, result)
+      } catch (error) { json(res, bodyErrorStatus(error), errorPayload(error)) }
+      return true
+    }
     if (rest === '/preferences' && req.method === 'POST') {
       const body = await readJson(req, 8 * 1024)
       const requested = body.displayMode !== undefined ? body.displayMode : body.toolDisplay

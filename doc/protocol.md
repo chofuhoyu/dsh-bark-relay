@@ -78,6 +78,7 @@
 | `link.ensure` | `sessionId`, `title` | `url`, `token`, `sessionId`, `instanceId`, `generation`, `title` |
 | `link.rotate` | `sessionId`, `title` | 同上，加 `previousRevoked: true`；旧令牌立即删除并关闭旧页面 |
 | `instance.unpairSelf` | 无 | `{ok:true}`，随后插件连接被关闭 |
+| `review.card.put` | `hash?`, `source` | `{ok:true, hash}`。上传 `dsh-auto-review-feedback` 当前安装的浏览器包；源文本上限 2 MB，`hash` 必须等于 SHA-256，否则拒绝 |
 
 在统一的「会话」目录中选择已有会话时，中继确保 `(instanceId, sessionId)` 的链接存在（复用或新建），并像其他链接变化一样用 `link.changed` 通知插件。
 
@@ -92,6 +93,8 @@
 | `session.attach` | `sessionId` | `{view}`。首次调用建立 DSH 事件跟随流 |
 | `session.history` | `sessionId`, `beforeSeq?`, `limit?` | `{messages, hasMore, oldestSeq}` |
 | `session.answer` | `sessionId`, `pendingId`, `payload` | 审批 payload：`{outcome:'allowed-once'\|'rejected'}`；提问 payload：`{answers:[{id,selected,custom?}]}`。过期请求返回 `stale` |
+| `session.review.note` | `sessionId`, `callId`, `note`, `forward`, `locale?` | `{ok:true}`。转交 `dsh-auto-review-feedback` 的附言校验；`note-too-long`、`note-disabled`、`approval-not-pending` 等错误原样返回 |
+| `session.review.delivery` | `sessionId`, `callId` | `{state:'pending'\|'delivered'\|'failed'}`；没有记录时返回 `not_found` |
 | `session.message` | `sessionId`, `requestId`, `text`, `attachments`, `mode?` | `{accepted:true}`。`mode` 为 `queue`（默认，等当前轮次结束后发送）或 `steer`（强制插队到当前轮次下一步）；有未处理提问/审批时返回 `pending` |
 | `session.queue.steer` | `sessionId`, `itemId` | `{ok:true}`。把仍在下一条队列中的消息提升为当前轮次的 steering；仅运行中且消息仍未开始时成功 |
 | `upload.begin` | `sessionId`, `uploadId`, `name`, `size`, `kind`, `mediaType` | `{ok:true}` |
@@ -198,7 +201,7 @@ view = {
     breakdown: { systemTokens, toolsTokens, messageTokens } | null
   },
   pending: [
-    { id, kind: "approval", toolName, reason, callId?, createdAt },
+    { id, kind: "approval", toolName, reason, callId?, createdAt, review? },
     { id, kind: "question", callId?, createdAt, questions: [{ id, question, detail?, header?, options?, multiSelect?, intent? }] }
   ],
   hasMore, oldestSeq
@@ -206,6 +209,12 @@ view = {
 ```
 
 网页端用 `pending.callId` 找到对应工具消息，把待审批或待回答渲染为包含它的过程卡（标准等逐项档位为工具行）后的独立摘要卡；简洁档同时把原过程卡标为「已阻塞」；没有可匹配工具时归到最近的过程卡。新到的 pending 会自动打开占满视口的详情层；关闭详情不发送 `session.answer`，不清除 pending，返回会话后仍可编辑消息草稿，发送与附件添加仍受 pending 限制。点按摘要卡会重新打开同一详情层。详情层的允许 / 拒绝与问题提交放在圆角悬浮操作栏中，长工具参数或长问题列表滚动时仍留在视口内；卡片左缘的审批标记内缩为一个圆头竖条，不伸出卡片的圆角；收起详情后输入区的「查看请求」按钮也能重新打开它。
+
+审批 `pending.review` 是 `dsh-auto-review-feedback` 提供的结构化快照：`{protocol:1, kind:'review'|'approval', sessionId, callId, toolName, reason:{raw?, displayReason?, reviewer?}, command?, translation, annotations, config}`。其中 `translation` / `annotations` 在完成前为 `loading`，`config` 是该插件的公共配置。中继把它原样放入视图；页面若已取得实例上传的审查卡浏览器包，就用该包渲染这张审批卡（`GET /relay/<token>/review-card.js`），否则回退到中继自带的审批卡。轮询、附言与转交状态走下列 HTTP 路由：
+
+- `POST /relay/<token>/review/note`，JSON `{callId, note, forward, locale?}`：要求已登录统一账号与同源请求，转发为 `session.review.note`；响应沿用插件错误码。
+- `GET /relay/<token>/review/delivery?callId=…`：转发为 `session.review.delivery`，返回 `{state}` 或错误。
+- `GET /relay/<token>/review-card.js`：返回当前实例上传的浏览器包；实例断开或撤销后不再提供，页面重新加载时使用新上传的版本。
 
 `role: "user"` 只用于真实用户输入。DSH 以 `user/message` 记录的上下文注入（工作区指令、运行时上下文、技能目录、时间上下文等）按其 `source.kind` 标为 `role: "context"`，只携带折叠行所需的短标签与模型可见正文，网页端默认收起，展开后才显示原文。未知来源仍降级为上下文注入，不会伪装成用户消息。
 

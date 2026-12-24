@@ -202,6 +202,18 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
       res.end(await readFile(HTML)); return
     }
+    if (pathname === `/relay/${TOKEN}/review-card.js`) {
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(await readFile(process.env.REVIEW_CARD_BUNDLE || join(ROOT, 'missing-review-card.js'))); return
+    }
+    if (pathname === `/relay/${TOKEN}/review/note`) {
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+      res.end(JSON.stringify({ ok: true })); return
+    }
+    if (pathname === `/relay/${TOKEN}/review/delivery`) {
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+      res.end(JSON.stringify({ state: 'delivered' })); return
+    }
     res.writeHead(404); res.end('not found')
   } catch { res.writeHead(404); res.end('not found') }
 })
@@ -1600,6 +1612,90 @@ try {
   assert.match(dragResult.midway, /translateY/)
   assert.match(dragResult.beforeUp, /translateY/)
   assert.equal(await evaluate(`document.querySelector('#statsLayer').hidden`), true)
+
+  // Optional cross-plugin check: point REVIEW_CARD_BUNDLE at an installed
+  // dsh-auto-review-feedback lib/client.js to verify the relay mounts the real
+  // card bundle for an approval snapshot.
+  if (process.env.REVIEW_CARD_BUNDLE) {
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false })
+  const reviewConfig = {
+    protocol: 1,
+    enabled: true,
+    noteEnabled: true,
+    noteForNonReviewApprovals: false,
+    noteMaxChars: 2000,
+    forwardMode: 'ask',
+    defaultForward: true,
+    maxForwardChars: 8000,
+    targetLanguage: 'ui',
+    resolvedTargetLanguage: 'zh-CN',
+    showOriginal: true,
+    translate: true,
+    translateForForward: true,
+    annotate: true,
+    annotationTimeoutMs: 15000,
+    maxAnnotations: 8,
+    translationProvider: 'llm',
+    translationTimeoutMs: 10000,
+    reviewerReasonPattern: '^Auto review denied tool "(?<tool>[^"]+)"(?:: (?<reason>[\\s\\S]+))?$',
+  }
+  const reviewPending = {
+    id: 'review-a1',
+    kind: 'approval',
+    toolName: 'bash',
+    callId: 'c1',
+    reason: 'Auto review 拒绝了此调用：Deletes the build directory',
+    createdAt: Date.now(),
+    review: {
+      protocol: 1,
+      kind: 'review',
+      sessionId: 'session-ui-smoke',
+      callId: 'c1',
+      toolName: 'bash',
+      reason: {
+        raw: 'Auto review denied tool "bash": Deletes the build directory',
+        displayReason: { en: 'Auto review denied this call: Deletes the build directory', zh: 'Auto review 拒绝了此调用：Deletes the build directory' },
+        reviewer: 'Deletes the build directory',
+      },
+      command: 'rm -rf build/',
+      translation: { status: 'ok', text: '删除构建目录', targetLanguage: 'zh-CN' },
+      annotations: {
+        status: 'ok',
+        annotations: [{ start: 0, end: 12, quote: 'rm -rf build/', title: '删除目录', note: '这会删除构建目录' }],
+        targetLanguage: 'zh-CN',
+      },
+      config: reviewConfig,
+    },
+  }
+  await evaluate(`(() => {
+    const base = JSON.parse(JSON.stringify(window.__fixture));
+    base.revision = (base.revision || 1) + 1;
+    base.pending = [${JSON.stringify(reviewPending)}];
+    const socket = window.__sockets.filter((item) => item.readyState === 1).at(-1);
+    socket.emit({ type: 'view', view: base });
+  })()`)
+  await sleep(2500)
+  const reviewCard = await evaluate(`(() => {
+    const card = document.querySelector('.arf-root');
+    const native = document.querySelector('#blockerNativeCards .pending-card.kind-approval');
+    return {
+      card: Boolean(card),
+      text: card ? card.textContent.replace(/\\s+/g, ' ').trim().slice(0, 600) : '',
+      native: Boolean(native),
+      blockerOpen: document.querySelector('#blockerLayer')?.hidden === false,
+    };
+  })()`)
+  assert.equal(reviewCard.card, true, 'auto-review-feedback card did not mount on the relay page')
+  assert.match(reviewCard.text, /删除构建目录/)
+  assert.equal(reviewCard.native, false, 'the native approval card should yield to the plugin card')
+  assert.equal(reviewCard.blockerOpen, true)
+  await screenshot('desktop-review-card.png')
+  await evaluate(`document.querySelector('.arf-btn-reject')?.click()`)
+  await sleep(500)
+  const reviewSent = await evaluate(`window.__sent || []`)
+  assert.ok(reviewSent.some(message => message.type === 'answer' && message.payload?.outcome === 'rejected'),
+    'the plugin card did not answer through the relay bridge')
+  }
 
   assert.deepEqual(pageErrors, [], 'browser reported runtime errors')
   console.log('ui smoke ok')
