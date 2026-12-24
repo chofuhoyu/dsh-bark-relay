@@ -177,8 +177,25 @@ class ReviewCards {
     const callId = url.searchParams.get('callId') ?? ''
     const snapshot = this.snapshots.get(reviewKey(sessionId, callId))?.review
     if (snapshot === undefined) return jsonResponse({ code: 'not-found', message: 'review is not pending' }, 404)
-    const view = await this.waitFor('annotations', reviewKey(sessionId, callId), snapshot.annotations, signal)
-    return jsonResponse(view)
+    const current = snapshot.annotations
+    if (current.status === 'ok' || current.status === 'failed') return jsonResponse(current)
+    if (snapshot.config?.annotate === false) return jsonResponse(current)
+    const token = this.bridge.token()
+    const locale = url.searchParams.get('locale')
+      ?? (this.activeLocale === 'en' ? 'en' : 'zh-CN')
+    const query = new URLSearchParams({ callId, locale })
+    const response = await this.originalFetch(
+      `/relay/${encodeURIComponent(token)}/review/annotations?${query.toString()}`,
+      {
+        method: 'GET',
+        headers: { accept: 'application/json' },
+        cache: 'no-store',
+        ...(signal === undefined ? {} : { signal }),
+      },
+    )
+    if (!response.ok) return response
+    const value = await response.json()
+    return jsonResponse(value?.view ?? value)
   }
 
   async noteResponse(input, init, signal) {

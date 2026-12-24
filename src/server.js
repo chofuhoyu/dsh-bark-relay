@@ -1042,6 +1042,20 @@ export function createRelayServer(options) {
       } catch (error) { json(res, bodyErrorStatus(error), errorPayload(error)) }
       return true
     }
+    if (rest === '/review/annotations' && req.method === 'GET') {
+      const callId = url.searchParams.get('callId') ?? ''
+      if (callId === '') { json(res, 400, { code: 'bad_request', message: 'callId is required' }); return true }
+      try {
+        const locale = url.searchParams.get('locale') ?? undefined
+        const result = await hub.sendRequest(link.instance_id, 'session.review.annotations', {
+          sessionId: link.session_id,
+          callId,
+          ...(locale === undefined ? {} : { locale }),
+        })
+        json(res, 200, result)
+      } catch (error) { json(res, bodyErrorStatus(error), errorPayload(error)) }
+      return true
+    }
     if (rest === '/preferences' && req.method === 'POST') {
       const body = await readJson(req, 8 * 1024)
       const requested = body.displayMode !== undefined ? body.displayMode : body.toolDisplay

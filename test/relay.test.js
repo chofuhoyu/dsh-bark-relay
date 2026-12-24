@@ -374,6 +374,13 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
             result = { ok: true }
             break
           case 'session.review.delivery': result = { state: 'delivered' }; break
+          case 'session.review.annotations': result = {
+            view: {
+              status: 'ok',
+              annotations: [{ start: 0, end: 12, quote: 'rm -rf build/', title: '删除目录', note: '这会删除构建目录' }],
+              targetLanguage: 'zh-CN',
+            },
+          }; break
           case 'session.message': result = { accepted: true }; break
           case 'session.queue.steer': result = { ok: true }; break
           case 'upload.begin': result = { ok: true }; break
@@ -486,6 +493,19 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   response = await sessionApi(`/relay/${token}/review/delivery?callId=call-review`)
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), { state: 'delivered' })
+  response = await sessionApi(`/relay/${token}/review/annotations?callId=call-review&locale=zh-CN`)
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), {
+    view: {
+      status: 'ok',
+      annotations: [{ start: 0, end: 12, quote: 'rm -rf build/', title: '删除目录', note: '这会删除构建目录' }],
+      targetLanguage: 'zh-CN',
+    },
+  })
+  const annotationsCall = pluginCalls.find(call => call.method === 'session.review.annotations')
+  assert.equal(annotationsCall.params.sessionId, 'session-demo')
+  assert.equal(annotationsCall.params.callId, 'call-review')
+  assert.equal(annotationsCall.params.locale, 'zh-CN')
 
   res = await api(`/relay/${token}/meta`)
   assert.equal(res.status, 401, 'session metadata requires a logged-in account')
