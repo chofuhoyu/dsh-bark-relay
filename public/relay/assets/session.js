@@ -80,6 +80,8 @@ function createSessionState(token = '') {
     todoCollapsed: true,
     stats: null,
     statsOpen: false,
+    permission: null,
+    permissionBusy: false,
     blockerOpen: false,
     blockerReturnFocus: null,
     blockerReturnPendingId: '',
@@ -99,6 +101,12 @@ const MAX_ATTACHMENTS = 30
 const MAX_DISPLAY_MESSAGES = 800
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
 const DAY_MS = 86_400_000
+const PERMISSION_LABELS = {
+  'read-only': '仅只读',
+  'workspace-write': '工作区可写',
+  'danger-full-access': '完全访问',
+  auto: '自动审查',
+};
 
 const DISPLAY_MODES = ['compact', 'standard', 'detailed', 'verbose'];
 const DISPLAY_MODE_LABELS = { compact: '简洁', standard: '标准', detailed: '详细', verbose: '完全展开' };
@@ -159,6 +167,29 @@ function $(selector, root = document) { return root.querySelector(selector); }
 function $all(selector, root = document) { return [...root.querySelectorAll(selector)]; }
 function isObj(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
 function asArray(value) { return Array.isArray(value) ? value : []; }
+function permissionLabel(value, fallback) {
+  return PERMISSION_LABELS[value] || String(fallback || value || '');
+}
+function normalizePermission(value) {
+  if (!isObj(value)) return null;
+  const options = [];
+  for (const raw of asArray(value.options)) {
+    if (!isObj(raw)) continue;
+    const optionValue = String(raw.value ?? '').trim();
+    if (!optionValue || optionValue === 'custom' || options.some((item) => item.value === optionValue)) continue;
+    options.push({
+      value: optionValue,
+      name: permissionLabel(optionValue, raw.name),
+      description: String(raw.description ?? ''),
+    });
+    if (options.length >= 20) break;
+  }
+  if (options.length === 0) return null;
+  const defaultPreset = String(value.defaultPreset ?? '');
+  let current = String(value.current ?? '');
+  if (!options.some((item) => item.value === current)) current = defaultPreset || options[0].value;
+  return { current, options, defaultPreset };
+}
 function num(value, fallback = 0) {
   const n = Number(value);
   return Number.isFinite(n) ? n : fallback;
@@ -2452,6 +2483,27 @@ function renderComposerMode() {
   host._lastHtml = html;
 }
 
+function renderPermissionControl() {
+  const host = $('#composerPermission');
+  const select = $('#permissionSelect');
+  if (!host || !select) return;
+  const permission = state.permission;
+  const options = asArray(permission?.options);
+  if (!permission || options.length === 0) {
+    host.hidden = true;
+    return;
+  }
+  host.hidden = false;
+  const signature = options.map((option) => `${option.value}\u0000${option.name}`).join('\u0001');
+  if (select._signature !== signature) {
+    select.innerHTML = options.map((option) => `<option value="${esc(option.value)}" title="${esc(option.description || option.name)}">${esc(option.name)}</option>`).join('');
+    select._signature = signature;
+  }
+  if (!state.permissionBusy) select.value = permission.current;
+  select.disabled = !canInteract() || state.permissionBusy;
+  host.title = state.permissionBusy ? '正在切换审查模式…' : '审查模式';
+}
+
 function fittingSummaryItems(host, items) {
   if (items.length <= 1) return items.slice();
   const style = getComputedStyle(host);
@@ -2745,6 +2797,7 @@ function syncComposerControls() {
     }
   }
   renderComposerMode();
+  renderPermissionControl();
   if (card) card.classList.toggle('is-locked', locked || !interactive);
 }
 
@@ -2953,6 +3006,8 @@ function failPendingRequest(requestId, message) {
     state.historyError = message;
   } else if (request.kind === 'queue-steer') {
     state.queueBusyId = '';
+  } else if (request.kind === 'permission') {
+    state.permissionBusy = false;
   }
   renderMessagesDom();
   renderBlockerUi();
@@ -3082,6 +3137,8 @@ function failPendingRequests(message) {
       state.historyError = message;
     } else if (req.kind === 'queue-steer') {
       state.queueBusyId = '';
+    } else if (req.kind === 'permission') {
+      state.permissionBusy = false;
     }
   }
   state.optimistic = [];
@@ -3211,6 +3268,10 @@ function handleView(view, { local = false } = {}) {
   state.queue = normalizeQueue(view.queue);
   state.todos = normalizeTodos(view.todos);
   state.stats = isObj(view.stats) ? view.stats : null;
+  if (isObj(view.permission)) {
+    const permission = normalizePermission(view.permission);
+    if (permission) state.permission = permission;
+  }
   if (!state.running) state.sendMode = 'queue';
   if (state.queueBusyId && !state.queue.some((item) => item.id === state.queueBusyId)) state.queueBusyId = '';
 
@@ -3537,6 +3598,25 @@ function handleActionResult(message) {
       showToast(`强制插队失败：${reason}`, 'error');
       renderMessagesDom();
       renderQueueDock();
+    }
+    return;
+  }
+  if (request.kind === 'permission') {
+    state.permissionBusy = false;
+    if (ok) {
+      const result = isObj(message.result) ? message.result : {};
+      const permission = isObj(result.permission) ? normalizePermission(result.permission) : null;
+      if (permission) state.permission = permission;
+      else if (state.permission && typeof result.currentValue === 'string') state.permission.current = result.currentValue;
+      syncComposerControls();
+      const current = state.permission?.options.find((option) => option.value === state.permission.current)?.name
+        || state.permission?.current
+        || '';
+      if (current) showToast(`审查模式已切换为「${current}」`);
+    } else {
+      renderPermissionControl();
+      syncComposerControls();
+      showToast(`切换审查模式失败：${localizeError(message.error, '请稍后重试。')}`, 'error');
     }
     return;
   }
@@ -4041,6 +4121,31 @@ function startAttachmentUpload(att) {
   return promise;
 }
 
+function requestPermissionChange(preset) {
+  const permission = state.permission;
+  const value = String(preset || '');
+  if (!permission || !permission.options.some((option) => option.value === value)) {
+    renderPermissionControl();
+    return;
+  }
+  if (value === permission.current || state.permissionBusy) return;
+  if (!canInteract()) {
+    showToast('连接尚未就绪，暂时无法切换审查模式。', 'info');
+    renderPermissionControl();
+    return;
+  }
+  const requestId = makeRequestId('permission');
+  const message = { type: 'permission', requestId, preset: value };
+  state.permissionBusy = true;
+  registerPendingRequest(requestId, { kind: 'permission', preset: value }, message);
+  if (!wsSend(message)) {
+    state.pendingRequests.delete(requestId);
+    state.permissionBusy = false;
+    showToast('连接已断开，无法切换审查模式。', 'error');
+  }
+  renderPermissionControl();
+}
+
 async function sendCurrentMessage() {
   if (state.sending || state.locked) return;
   if (state.pending.length > 0) { syncComposerNotice(); return; }
@@ -4348,6 +4453,10 @@ function handleDocumentInput(event) {
 function handleDocumentChange(event) {
   if (!mounted) return;
   const target = event.target;
+  if (target instanceof HTMLSelectElement && target.id === 'permissionSelect') {
+    requestPermissionChange(target.value);
+    return;
+  }
   if (target instanceof HTMLInputElement && target.matches('[data-review-forward]')) {
     const pid = target.dataset.pendingId || '';
     const ui = reviewUiFor(pid);

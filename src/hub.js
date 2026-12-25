@@ -777,6 +777,26 @@ export class RelayHub {
       safeSend(ws, { type: 'action_result', requestId: browserRequestId, ...outcome })
       return
     }
+    if (message.type === 'permission') {
+      const preset = typeof message.preset === 'string' ? message.preset.trim().slice(0, 80) : ''
+      if (preset === '') {
+        safeSend(ws, {
+          type: 'action_result', requestId: browserRequestId, ok: false,
+          error: { code: 'bad_request', message: '审查模式不能为空' },
+        })
+        return
+      }
+      const outcome = await this.browserAction(token, 'permission', browserRequestId, () => this.sendRequest(link.instance_id, 'session.permission', {
+        sessionId: link.session_id, preset,
+      }))
+      if (outcome.ok) {
+        this.store.audit('session.permission_changed', {
+          actor: 'link', instanceId: link.instance_id, sessionId: link.session_id, detail: { preset },
+        })
+      }
+      safeSend(ws, { type: 'action_result', requestId: browserRequestId, ...outcome })
+      return
+    }
     if (message.type === 'send') {
       const outcome = await this.browserAction(token, 'send', browserRequestId, async () => {
         const text = typeof message.text === 'string' ? message.text : ''

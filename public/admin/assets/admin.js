@@ -73,6 +73,7 @@ const AUDIT_META = {
   'link.disabled': { label: '停用会话链接', category: 'link', danger: true },
   'link.disabled_for_instance': { label: '随实例撤销停用链接', category: 'link', danger: true },
   'session.created': { label: '远程创建 DSH 会话', category: 'link' },
+  'session.permission_changed': { label: '切换会话审查模式', category: 'link' },
   'session_cache.cleared': { label: '清理会话缓存', category: 'system', danger: true },
   'session_page.opened': { label: '打开会话页面', category: 'link' },
   'settings.updated': { label: '更新系统设置', category: 'system' },

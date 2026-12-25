@@ -245,6 +245,17 @@ export class FakeDsh {
         return { dataBase64: Buffer.from('preview').toString('base64'), nextOffset: 7, done: true }
       case 'catalog.list':
         return clone(this.catalog)
+      case 'session.permission': {
+        const preset = String(params.preset ?? '')
+        const permission = this.view?.permission
+        if (!permission || !Array.isArray(permission.options)
+          || !permission.options.some(option => option.value === preset)) {
+          throw Object.assign(new Error(`preview DSH has no permission preset ${preset}`), { code: 'bad_request' })
+        }
+        this.view = { ...this.view, permission: { ...permission, current: preset } }
+        this.notify('session.view', { sessionId: this.view.sessionId, view: clone(this.view) })
+        return { currentValue: preset, permission: clone(this.view.permission) }
+      }
       case 'session.create': {
         const sessionId = 'session-preview-created'
         return { sessionId, title: '新建预览会话' }

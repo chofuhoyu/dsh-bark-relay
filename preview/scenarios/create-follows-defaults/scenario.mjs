@@ -29,6 +29,11 @@ export default async function setup({ fakeDsh, preview }) {
     pending: [],
     hasMore: false,
     oldestSeq: null,
+    permission: {
+      current: 'workspace-write',
+      defaultPreset: 'workspace-write',
+      options: fakeDsh.catalog.createOptions.permission.options,
+    },
   })
 
   const path = `/new?instance=${encodeURIComponent(fakeDsh.instanceId)}&workspace=preview-workspace`

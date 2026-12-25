@@ -386,6 +386,14 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
         },
       },
     ],
+    permission: {
+      current: 'workspace-write',
+      options: [
+        { value: 'workspace-write', name: 'workspace-write' },
+        { value: 'auto', name: 'auto' },
+      ],
+      defaultPreset: 'workspace-write',
+    },
   }
   const pluginCalls = []
   const sessionCreateParams = []
@@ -412,6 +420,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
         switch (message.method) {
           case 'session.attach': result = { view: attachedView }; break
           case 'session.answer': result = { ok: true, answer: message.params.payload }; break
+          case 'session.permission': result = { currentValue: message.params.preset }; break
           case 'session.review.note':
             if (message.params.note === 'too long') {
               throw Object.assign(new Error('note exceeds 2000 characters'), { code: 'note-too-long' })
@@ -810,6 +819,22 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   const duplicateQueueSteer = await browser.next()
   assert.equal(duplicateQueueSteer.ok, true)
   assert.equal(pluginCalls.filter(call => call.method === 'session.queue.steer').length, 1)
+  browser.send({ type: 'permission', requestId: 'req-permission', preset: 'auto' })
+  const permissionResult = await browser.next()
+  assert.equal(permissionResult.type, 'action_result')
+  assert.equal(permissionResult.ok, true)
+  assert.deepEqual(permissionResult.result, { currentValue: 'auto' })
+  const permissionCall = pluginCalls.find(call => call.method === 'session.permission')
+  assert.equal(permissionCall.params.sessionId, 'session-demo')
+  assert.equal(permissionCall.params.preset, 'auto')
+  assert.ok(app.store.listAudit({ type: 'session.permission_changed', limit: 10 }).some(event =>
+    event.sessionId === 'session-demo' && event.detail?.preset === 'auto'))
+  browser.send({ type: 'permission', requestId: 'req-permission-empty', preset: '  ' })
+  const emptyPermission = await browser.next()
+  assert.equal(emptyPermission.type, 'action_result')
+  assert.equal(emptyPermission.ok, false)
+  assert.equal(emptyPermission.error.code, 'bad_request')
+  assert.equal(pluginCalls.filter(call => call.method === 'session.permission').length, 1)
 
   // Upload via raw chunks and send with the returned backend upload ID.
   response = await sessionPost(`/s/${token}/uploads/init`, { name: 'note.txt', size: 5, kind: 'file', mediaType: 'text/plain' })

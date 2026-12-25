@@ -67,6 +67,16 @@ let viewFixture = {
   sessionId: 'ui-session', title: 'UI 会话', revision: 1, running: false,
   streamingText: '', streamingReasoningText: '', messages: [], queue: [], todos: [], stats: {},
   pending: [], hasMore: false, oldestSeq: null,
+  permission: {
+    current: 'workspace-write',
+    defaultPreset: 'workspace-write',
+    options: [
+      { value: 'read-only', name: '仅只读' },
+      { value: 'workspace-write', name: '工作区可写' },
+      { value: 'danger-full-access', name: '完全访问' },
+      { value: 'auto', name: '自动审查' },
+    ],
+  },
 }
 const now = Date.now()
 const uiCatalog = {
@@ -121,6 +131,7 @@ const uiCatalog = {
   },
 }
 const sessionCreateCalls = []
+const sessionPermissionCalls = []
 const plugin = new NodeWebSocket(`${base.replace(/^http/, 'ws')}/relay/_plugin/ws`)
 plugin.on('message', async (raw) => {
   const message = JSON.parse(raw.toString())
@@ -142,6 +153,10 @@ plugin.on('message', async (raw) => {
       } else if (message.method === 'session.create') {
         sessionCreateCalls.push(message.params)
         result = { sessionId: 'ui-created', title: '新会话' }
+      } else if (message.method === 'session.permission') {
+        sessionPermissionCalls.push({ sessionId: String(message.params?.sessionId || ''), preset: String(message.params?.preset || '') })
+        viewFixture = { ...viewFixture, permission: { ...viewFixture.permission, current: message.params.preset } }
+        result = { currentValue: message.params.preset, permission: viewFixture.permission }
       } else if (message.method === 'session.history') {
         result = { messages: [], hasMore: false }
       } else {
@@ -480,6 +495,12 @@ try {
   assert.match(await evaluate("document.querySelector('#topbarSection').textContent"), /UI 测试实例/)
   assert.equal(await evaluate("document.querySelector('#statusPill').hidden"), false)
   assert.equal(await evaluate("document.querySelector('#livePill').hidden"), true)
+  await until(evaluate, "!document.querySelector('#composerPermission').hidden && document.querySelector('#permissionSelect').options.length === 4", 'session permission selector')
+  assert.equal(await evaluate("document.querySelector('#permissionSelect').value"), 'workspace-write')
+  await evaluate("(() => { const select = document.querySelector('#permissionSelect'); select.value = 'auto'; select.dispatchEvent(new Event('change', { bubbles: true })); })()")
+  await until(evaluate, "document.querySelector('.toast-text')?.textContent.includes('审查模式已切换')", 'permission switch toast')
+  await until(evaluate, "document.querySelector('#permissionSelect').value === 'auto'", 'permission select reflects switch')
+  assert.deepEqual(sessionPermissionCalls.at(-1), { sessionId: 'ui-created', preset: 'auto' })
   const createdPath = await evaluate('location.pathname')
   await screenshot('desktop-session.png')
 

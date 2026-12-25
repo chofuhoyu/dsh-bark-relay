@@ -94,6 +94,7 @@
 | `session.attach` | `sessionId` | `{view}`。首次调用建立 DSH 事件跟随流 |
 | `session.history` | `sessionId`, `beforeSeq?`, `limit?` | `{messages, hasMore, oldestSeq}` |
 | `session.answer` | `sessionId`, `pendingId`, `payload` | 审批 payload：`{outcome:'allowed-once'\|'rejected'}`；提问 payload：`{answers:[{id,selected,custom?}]}`。过期请求返回 `stale` |
+| `session.permission` | `sessionId`, `preset` | `{currentValue, permission}`。对当前会话调用 `permissionPresets.setPreset`，只切换这个会话；预设必须是当前权限目录中的值 |
 | `session.review.note` | `sessionId`, `callId`, `note`, `forward`, `locale?` | `{ok:true}`。转交 `dsh-auto-review-feedback` 的附言校验；`note-too-long`、`note-disabled`、`approval-not-pending` 等错误原样返回 |
 | `session.review.delivery` | `sessionId`, `callId` | `{state:'pending'\|'delivered'\|'failed'}`；没有记录时返回 `not_found` |
 | `session.review.annotations` | `sessionId`, `callId`, `locale?` | `{view}`。调用 `dsh-auto-review-feedback` 的按需批注接口；未请求时 `view` 为 `skipped`，请求后为 `loading` 或最终批注视图 |
@@ -202,6 +203,9 @@ view = {
     pressure: { pressureTokens?, projectedTokens?, contextWindow? },
     breakdown: { systemTokens, toolsTokens, messageTokens } | null
   },
+  permission: {
+    current, options: [{ value, name, description? }], defaultPreset
+  },
   pending: [
     { id, kind: "approval", toolName, reason, callId?, createdAt, review? },
     { id, kind: "question", callId?, createdAt, questions: [{ id, question, detail?, header?, options?, multiSelect?, intent? }] }
@@ -240,7 +244,7 @@ view = {
 
 页面地址：`GET /s/<token>`。访问前必须拥有管理员账号的登录 Cookie（`dsh_relay_session`）：页面未登录会 302 到 `/?next=<原路径>`，`/s/<token>/*` 的 API 返回 `401 unauthorized`，WebSocket 握手同样需要该 Cookie 并返回 `401`。登录后回到原链接。路由会先归一化令牌；归一化后不是 26 字符规范 Crockford Base32 的值显示失效状态（页面 `404`，子路由 `404 invalid_token`，不会崩溃）。令牌不存在、已停用或所属实例已失效时保留 `404` / `410` HTTP 状态并返回同一个应用外壳，由客户端在会话视图内显示失效状态。旧 `/relay/<token>` 页面、API 与 WebSocket 都不再解析到会话（页面回落到统一外壳的 `404`，其余返回 `404`）。
 
-登录状态与应用首页、会话创建页与管理路径（`/instances` 等）共用同一个账号与会话 Cookie，不需要每次打开会话重新登录。Cookie 为 `HttpOnly; Secure; SameSite=Lax; Path=/`，闲置 30 天失效、绝对有效期 90 天，活动会续期。常驻侧栏（窄屏为抽屉）复用 `/admin/api/remote/catalog` 接口获取实例、工作区与会话，并把当前实例的全部可见会话跨工作区平铺、按 `updatedAt` 从新到旧排列；`/new` 会话创建页复用同一份目录的 `createOptions` 提供工作区搜索、审查模式与模型选择器。它不新增浏览器 WebSocket 消息。`/s/<token>` 与 `/`、`/new`、`/instances`、`/keys`、`/links`、`/storage`、`/audit`、`/settings` 共用同一个前端外壳和路由。
+登录状态与应用首页、会话创建页与管理路径（`/instances` 等）共用同一个账号与会话 Cookie，不需要每次打开会话重新登录。Cookie 为 `HttpOnly; Secure; SameSite=Lax; Path=/`，闲置 30 天失效、绝对有效期 90 天，活动会续期。常驻侧栏（窄屏为抽屉）复用 `/admin/api/remote/catalog` 接口获取实例、工作区与会话，并把当前实例的全部可见会话跨工作区平铺、按 `updatedAt` 从新到旧排列；`/new` 会话创建页复用同一份目录的 `createOptions` 提供工作区搜索、审查模式与模型选择器。会话页输入框左侧复用 view 里的 `permission` 提供当前会话的审查模式选择器，并通过下面的 `permission` WebSocket 消息切换。`/s/<token>` 与 `/`、`/new`、`/instances`、`/keys`、`/links`、`/storage`、`/audit`、`/settings` 共用同一个前端外壳和路由。
 
 ### 浏览器 WebSocket
 
@@ -265,6 +269,7 @@ view = {
 - `{type:"answer", requestId, pendingId, payload}`
 - `{type:"send", requestId, text, uploadIds, mode?}`（`mode` 为 `queue` 或 `steer`，缺省 `queue`）
 - `{type:"queue.steer", requestId, itemId}`
+- `{type:"permission", requestId, preset}`
 - `{type:"history.more", requestId, beforeSeq}`
 
 「工作步骤展示」是服务器端全局设置（`transcript_view`，默认 `compact`）。页面用 `POST /s/<token>/preferences` 提交 `{displayMode}`；中继写入 `settings` 表后向所有会话 WebSocket 广播 `settings`。`compact` 把整轮过程合并为一张卡片，`standard` 把过程逐项显示为单行，`detailed` 用两行工具卡，`verbose` 自动展开全部思考、上下文与工具详情；切换即时生效且所有会话共用。
