@@ -1076,7 +1076,7 @@ img { max-width: 100%; }
   position: fixed; z-index: 800; display: grid; gap: 4px; width: min(230px, calc(100vw - 24px));
   padding: 8px; border: 1px solid var(--line-strong); border-radius: 16px;
   background: var(--surface-card); color: var(--ink); box-shadow: var(--shadow);
-  backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
 }
 .permission-menu-title { padding: 2px 7px 5px; color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: 0.04em; }
 .permission-menu-option {
