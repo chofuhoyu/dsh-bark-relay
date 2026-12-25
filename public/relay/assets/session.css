@@ -1499,12 +1499,16 @@ img { max-width: 100%; }
 }
 .blocker-footnote {
   flex: 0 0 auto;
+  min-width: 0;
   margin: 0;
   padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid rgba(23, 38, 31, 0.08);
   background: rgba(252, 249, 243, 0.42);
   color: var(--muted);
   font-size: 11px; line-height: 1.55; text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .blocker-dialog-body .pending-card {
@@ -2070,6 +2074,7 @@ html.keyboard-open .queue-text { -webkit-line-clamp: 1; }
 }
 .arf-review-surface .arf-strip-sep { color: color-mix(in srgb, currentColor 42%, transparent); }
 .arf-review-surface .arf-strip-title {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3049,6 +3054,13 @@ html.keyboard-open .queue-text { -webkit-line-clamp: 1; }
 }
 .blocker-dialog-body .review-card.pending-card::before { display: none; }
 .review-card .arf-card { min-width: 0; max-width: 100%; max-height: none; }
+.blocker-dialog-body .review-card:not(.review-card--expanded) .arf-card {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.arf-review-surface .arf-strip .arf-inspect-btn { margin-left: auto; min-height: 34px; }
 .review-card .arf-verdict:not(.arf-verdict--overflow) .arf-verdict-foot { display: none; }
 
 .blocker-layer.is-review-fullscreen { padding: 0; }

@@ -113,7 +113,11 @@ test('renders the compact review card with its explicit fullscreen entry', () =>
   const review = makeReview({ command: 'echo <script>' })
   const ui = createReviewUi(review)
   const html = renderReviewCard(makePending(review), { ui, pendingUi: {}, interactive: true })
-  assert.match(html, /全屏检查/)
+  const strip = html.match(/<div class="arf-strip">[\s\S]*?<\/div>/)?.[0] ?? ''
+  const command = html.match(/<div class="arf-compact-command">[\s\S]*?<\/div>/)?.[0] ?? ''
+  assert.match(strip, /全屏检查/)
+  assert.match(strip, /data-action="review-expand"/)
+  assert.doesNotMatch(command, /review-expand/)
   assert.match(html, /审查意见/)
   assert.match(html, /构建并写入工作区外/)
   assert.match(html, /查看原文/)

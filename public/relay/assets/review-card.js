@@ -285,14 +285,12 @@ function renderReason(pending, review, ui, expanded) {
 </section>`
 }
 
-function renderCompactCommand(pending, review) {
+function renderCompactCommand(review) {
   const command = typeof review.command === 'string' ? review.command : ''
   if (command === '') return ''
-  const pid = escapeHtml(String(pending.id))
   return `<div class="arf-compact-command">
     <span class="arf-compact-command-label">原始命令</span>
     <code class="arf-compact-command-code" title="${escapeHtml(command)}">${escapeHtml(command)}</code>
-    <button type="button" class="arf-inspect-btn" data-action="review-expand" data-pending-id="${pid}" aria-expanded="false">${FULLSCREEN_ICON}<span>全屏检查</span></button>
   </div>`
 }
 
@@ -669,13 +667,15 @@ function renderExpandedCard(pending, review, ui, pendingUi, editable, busyKind, 
 }
 
 function renderCompactCard(pending, review, ui, pendingUi, editable, busyKind, reasonHtml, problemHtml, noteHtml, actionsHtml) {
-  const compactCommand = renderCompactCommand(pending, review)
+  const compactCommand = renderCompactCommand(review)
+  const pid = escapeHtml(String(pending.id))
   return `<div class="arf-card arf-card--review arf-card--compact" data-arf-card="inline">
     <div class="arf-strip">
       <span class="arf-dot" aria-hidden="true"></span>
       <span>${busyKind === '' ? '等待你的决定' : '提交中…'}</span>
       <span class="arf-strip-sep" aria-hidden="true">|</span>
       <span class="arf-strip-title">Auto review 拒绝了此调用</span>
+      <button type="button" class="arf-inspect-btn arf-inspect-btn--strip" data-action="review-expand" data-pending-id="${pid}" aria-expanded="false">${FULLSCREEN_ICON}<span>全屏检查</span></button>
     </div>
     <div class="arf-body arf-body--review arf-body--compact" role="group" aria-label="自动审查反馈审批卡片" tabindex="0">
       ${compactCommand}

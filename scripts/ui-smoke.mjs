@@ -1835,6 +1835,34 @@ try {
         label: input?.closest('.arf-check')?.textContent.replace(/\\s+/g, ' ').trim() || '',
       };
     })();
+    const layout = (() => {
+      const frame = card?.querySelector('.arf-card');
+      const frameStyle = frame ? getComputedStyle(frame) : null;
+      const expand = card?.querySelector('[data-action="review-expand"]');
+      const strip = card?.querySelector('.arf-strip');
+      const verdict = card?.querySelector('.arf-verdict');
+      const footnote = document.querySelector('.blocker-footnote');
+      const footnoteLines = footnote ? (() => {
+        const range = document.createRange();
+        range.selectNodeContents(footnote);
+        return range.getClientRects().length;
+      })() : 0;
+      return {
+        frameBorder: frameStyle?.borderTopWidth || '',
+        frameRadius: frameStyle?.borderTopLeftRadius || '',
+        frameBackground: frameStyle?.backgroundColor || '',
+        frameShadow: frameStyle?.boxShadow || '',
+        expandInStrip: Boolean(expand && strip?.contains(expand)),
+        expandTop: expand?.getBoundingClientRect().top || 0,
+        expandHeight: expand?.getBoundingClientRect().height || 0,
+        verdictTop: verdict?.getBoundingClientRect().top || 0,
+        footnoteText: footnote?.textContent.trim() || '',
+        footnoteWhiteSpace: footnote ? getComputedStyle(footnote).whiteSpace : '',
+        footnoteLines,
+        footnoteScrollWidth: footnote?.scrollWidth || 0,
+        footnoteClientWidth: footnote?.clientWidth || 0,
+      };
+    })();
     return {
       hidden: document.querySelector('#blockerLayer').hidden,
       card: Boolean(card),
@@ -1847,6 +1875,7 @@ try {
       annotations: (window.__reviewAnnotations || []).slice(),
       geometry,
       forward,
+      layout,
     };
   })()`)
   assert.equal(reviewCompact.hidden, false)
@@ -1882,6 +1911,22 @@ try {
     `the forward checkbox lost its native appearance: ${JSON.stringify(reviewCompact.forward)}`)
   assert.notEqual(reviewCompact.forward.webkitAppearance, 'none',
     `the forward checkbox lost its native WebKit appearance: ${JSON.stringify(reviewCompact.forward)}`)
+  assert.equal(reviewCompact.layout.frameBorder, '0px', 'the review card must not draw another card inside the sheet')
+  assert.equal(reviewCompact.layout.frameRadius, '0px', 'the review card must not round another card inside the sheet')
+  assert.equal(reviewCompact.layout.frameBackground, 'rgba(0, 0, 0, 0)',
+    'the review card must not paint another card inside the sheet')
+  assert.equal(reviewCompact.layout.frameShadow, 'none', 'the review card must not shadow another card inside the sheet')
+  assert.equal(reviewCompact.layout.expandInStrip, true, 'the fullscreen entry must sit in the top strip')
+  assert.ok(reviewCompact.layout.expandTop < reviewCompact.layout.verdictTop,
+    `the fullscreen entry must be above the review opinion: ${JSON.stringify(reviewCompact.layout)}`)
+  assert.ok(reviewCompact.layout.expandHeight >= 32,
+    `the fullscreen entry is too small to tap: ${JSON.stringify(reviewCompact.layout)}`)
+  assert.equal(reviewCompact.layout.footnoteText, '关闭详情不会处理请求，会话会继续保持阻塞')
+  assert.equal(reviewCompact.layout.footnoteWhiteSpace, 'nowrap')
+  assert.ok(reviewCompact.layout.footnoteLines <= 1,
+    `the blocker footnote wraps: ${JSON.stringify(reviewCompact.layout)}`)
+  assert.ok(reviewCompact.layout.footnoteScrollWidth <= reviewCompact.layout.footnoteClientWidth + 1,
+    `the blocker footnote is clipped: ${JSON.stringify(reviewCompact.layout)}`)
   await screenshot('mobile-review-compact.png')
 
   await evaluate(`document.querySelector('#blockerDialogBody [data-review-forward]').click()`)
