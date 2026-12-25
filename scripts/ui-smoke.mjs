@@ -415,12 +415,14 @@ try {
     const dialog = document.querySelector('#blockerDialog');
     const body = document.querySelector('#blockerDialogBody');
     const rect = dialog.getBoundingClientRect();
+    const main = document.querySelector('.main-col').getBoundingClientRect();
     return {
       hidden: layer.hidden,
       role: dialog.getAttribute('role'), modal: dialog.getAttribute('aria-modal'),
       top: rect.top, left: rect.left, right: rect.right, bottom: rect.bottom,
       dialogHeight: rect.height, dialogWidth: rect.width,
       width: innerWidth, height: innerHeight,
+      mainLeft: main.left, mainWidth: main.width,
       blur: getComputedStyle(dialog).backdropFilter || '',
       appInert: document.querySelector('#sessionApp').inert === true,
       focused: document.activeElement === dialog,
@@ -436,7 +438,7 @@ try {
   assert.ok(Math.abs(blockerDetail.bottom - blockerDetail.height) <= 1, `blocker sheet is not anchored to the bottom: ${JSON.stringify(blockerDetail)}`)
   assert.ok(blockerDetail.dialogHeight <= blockerDetail.height * 0.5 + 1, `blocker sheet exceeds half the viewport: ${JSON.stringify(blockerDetail)}`)
   assert.ok(blockerDetail.dialogWidth <= 980 + 1, `blocker sheet exceeds its desktop width: ${JSON.stringify(blockerDetail)}`)
-  assert.ok(Math.abs((blockerDetail.left + blockerDetail.right) / 2 - blockerDetail.width / 2) <= 1, `blocker sheet is not centered: ${JSON.stringify(blockerDetail)}`)
+  assert.ok(Math.abs((blockerDetail.left + blockerDetail.right) / 2 - (blockerDetail.mainLeft + blockerDetail.mainWidth / 2)) <= 1, `blocker sheet is not centered in the session column: ${JSON.stringify(blockerDetail)}`)
   assert.equal(blockerDetail.blur, 'none')
   assert.equal(blockerDetail.appInert, true)
   assert.equal(blockerDetail.focused, true)
@@ -1719,6 +1721,43 @@ try {
   assert.equal(reviewCard.native, false, 'the native approval card should yield to the plugin card')
   assert.equal(reviewCard.blockerOpen, true)
   await screenshot('desktop-review-card.png')
+  const inspectEntry = await evaluate(`(() => {
+    const button = document.querySelector('[data-arf-expand]');
+    return { tag: button?.tagName || '', text: button?.textContent.replace(/\\s+/g, ' ').trim() || '' };
+  })()`)
+  assert.equal(inspectEntry.tag, 'BUTTON', 'the compact card must expose a real full-screen button')
+  assert.match(inspectEntry.text, /全屏检查/)
+  await evaluate(`document.querySelector('[data-arf-expand]').click()`)
+  await sleep(650)
+  const reviewFullscreen = await evaluate(`(() => {
+    const overlay = document.querySelector('[data-arf-overlay]');
+    const layer = overlay?.getBoundingClientRect();
+    const main = document.querySelector('.main-col')?.getBoundingClientRect();
+    const sidebar = document.querySelector('#sidebar')?.getBoundingClientRect();
+    const code = document.querySelector('.arf-stage');
+    const title = document.querySelector('.arf-window-title');
+    return {
+      hasOverlay: Boolean(overlay),
+      left: layer?.left, top: layer?.top, width: layer?.width, height: layer?.height,
+      mainLeft: main?.left, mainTop: main?.top, mainWidth: main?.width, mainHeight: main?.height,
+      sidebarRight: sidebar?.right,
+      codeBackground: code ? getComputedStyle(code).backgroundColor : '',
+      title: title?.textContent || '',
+    };
+  })()`)
+  assert.equal(reviewFullscreen.hasOverlay, true)
+  assert.ok(Math.abs(reviewFullscreen.left - reviewFullscreen.mainLeft) <= 1,
+    `full-screen review did not stay in the session column: ${JSON.stringify(reviewFullscreen)}`)
+  assert.ok(Math.abs(reviewFullscreen.width - reviewFullscreen.mainWidth) <= 1,
+    `full-screen review did not fill the session column: ${JSON.stringify(reviewFullscreen)}`)
+  assert.ok(reviewFullscreen.sidebarRight <= reviewFullscreen.left + 1,
+    `full-screen review covered the relay sidebar: ${JSON.stringify(reviewFullscreen)}`)
+  assert.equal(reviewFullscreen.codeBackground, 'rgb(246, 241, 230)',
+    `the shell code surface did not use the demo palette: ${JSON.stringify(reviewFullscreen)}`)
+  assert.match(reviewFullscreen.title, /检查命令/)
+  await screenshot('desktop-review-card-fullscreen.png')
+  await evaluate(`document.querySelector('.arf-window-exit')?.click()`)
+  await sleep(300)
   assert.equal(await evaluate(`Boolean(document.querySelector('.arf-verdict-more'))`), true,
     'the long reviewer reason should keep its expand control')
   await evaluate(`document.querySelector('.arf-verdict-more').click()`)

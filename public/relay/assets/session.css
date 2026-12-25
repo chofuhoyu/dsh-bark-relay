@@ -1361,10 +1361,13 @@ img { max-width: 100%; }
    -------------------------------------------------------------------------- */
 
 .blocker-layer {
-  position: fixed; inset: 0; z-index: 400;
+  position: fixed; inset: 0 0 0 var(--sidebar-w); z-index: 400;
   display: flex; align-items: flex-end; justify-content: center;
   min-width: 0; padding: 0 12px;
   background: rgba(8, 15, 26, 0.18);
+}
+@media (max-width: 1024px) {
+  .blocker-layer { left: 0; }
 }
 .blocker-dialog {
   position: relative;
