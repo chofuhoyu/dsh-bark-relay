@@ -1410,6 +1410,7 @@ img { max-width: 100%; }
   to { opacity: 1; transform: translateY(0); }
 }
 .blocker-dialog.is-expanded { max-height: none; }
+.blocker-dialog.is-settling { transition: transform 0.22s var(--ease); }
 .blocker-dialog.is-fullscreen {
   height: 100dvh; height: var(--app-height, 100dvh);
   max-height: none;
@@ -1429,42 +1430,63 @@ img { max-width: 100%; }
   touch-action: none; user-select: none;
 }
 .blocker-dialog.is-fullscreen .blocker-topbar-inner {
-  padding-top: max(12px, env(safe-area-inset-top, 0px));
+  padding-top: max(14px, env(safe-area-inset-top, 0px));
 }
 .blocker-topbar-inner {
   display: flex; align-items: center; gap: 16px;
-  width: 100%; max-width: 964px; min-height: 74px;
+  width: 100%; max-width: 964px; min-height: 96px;
   margin: 0 auto;
-  padding: 12px max(22px, env(safe-area-inset-right, 0px)) 12px max(22px, env(safe-area-inset-left, 0px));
+  padding: 14px max(22px, env(safe-area-inset-right, 0px)) 14px max(22px, env(safe-area-inset-left, 0px));
 }
 .blocker-topbar-copy { flex: 1 1 auto; min-width: 0; }
 .blocker-topbar-kicker {
   display: flex; align-items: center; gap: 6px;
-  margin: 0 0 3px;
+  margin: 0 0 4px;
   color: var(--orange-deep);
-  font-family: var(--font-mono); font-size: 9px; font-weight: 600;
-  letter-spacing: 0.13em; line-height: 1.4;
+  font-family: var(--font-mono); font-size: 12px; font-weight: 600;
+  letter-spacing: 0.12em; line-height: 1.4;
 }
 .blocker-topbar-kicker i { font-style: normal; color: var(--orange); }
 .blocker-topbar-title {
   margin: 0;
-  font-family: var(--font-display); font-size: 24px; font-weight: 600;
-  line-height: 1.22; letter-spacing: -0.02em;
+  font-family: var(--font-display); font-size: 30px; font-weight: 600;
+  line-height: 1.18; letter-spacing: -0.025em;
 }
+.blocker-topbar-actions { display: flex; flex: none; align-items: center; gap: 10px; }
 .blocker-close {
   flex: 0 0 auto;
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  min-height: 42px; padding: 0 12px 0 15px;
+  min-height: 44px; padding: 0 14px 0 16px;
   border-radius: 999px; border: 1px solid var(--line-strong);
   background: rgba(255, 253, 248, 0.78);
   color: var(--ink-soft);
-  font-size: 12px; font-weight: 650; line-height: 1;
+  font-size: 13px; font-weight: 650; line-height: 1;
   box-shadow: 0 10px 22px -20px rgba(19, 41, 32, 0.5);
   transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s var(--ease);
 }
 .blocker-close:hover { background: var(--paper-white); border-color: var(--ink-soft); color: var(--ink); }
 .blocker-close:active { transform: translateY(1px); }
 .blocker-close svg { flex: 0 0 auto; }
+.blocker-review-expand,
+.blocker-review-exit {
+  flex: 0 0 auto;
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: 44px; padding: 0 16px;
+  border: 1px solid transparent; border-radius: 999px;
+  background: var(--orange); color: #fffaf4;
+  font: inherit; font-size: 15px; font-weight: 650; line-height: 1;
+  white-space: nowrap; cursor: pointer;
+  box-shadow: 0 12px 24px -18px rgba(19, 41, 32, 0.6);
+  transition: background 0.15s ease, transform 0.15s var(--ease);
+}
+.blocker-review-expand:hover,
+.blocker-review-exit:hover { background: color-mix(in srgb, var(--orange) 86%, black); }
+.blocker-review-expand:active,
+.blocker-review-exit:active { transform: translateY(1px); }
+.blocker-review-expand:focus-visible,
+.blocker-review-exit:focus-visible { outline: 2px solid var(--orange); outline-offset: 2px; }
+.blocker-review-expand svg,
+.blocker-review-exit svg { flex: none; }
 .blocker-dialog-body {
   flex: 1 1 auto; min-height: 0;
   display: flex; flex-direction: column;
@@ -1492,7 +1514,7 @@ img { max-width: 100%; }
   border-top: 1px solid rgba(23, 38, 31, 0.08);
   background: rgba(252, 249, 243, 0.42);
   color: var(--muted);
-  font-size: 11px; line-height: 1.55; text-align: center;
+  font-size: 13px; line-height: 1.55; text-align: center;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1697,10 +1719,13 @@ img { max-width: 100%; }
   .attachment-tray { padding: 9px 9px 1px; }
   .session-stats { font-size: 9px; margin-top: 7px; }
   .stat-group { gap: 4px; }
-  .blocker-topbar-inner { min-height: 62px; gap: 10px; padding-top: 8px; padding-bottom: 8px; padding-left: max(14px, env(safe-area-inset-left, 0px)); padding-right: max(14px, env(safe-area-inset-right, 0px)); }
-  .blocker-topbar-kicker { font-size: 8px; letter-spacing: 0.09em; }
-  .blocker-topbar-title { font-size: 19px; }
-  .blocker-close { min-height: 38px; padding: 0 10px 0 12px; font-size: 11px; }
+  .blocker-topbar-inner { min-height: 76px; gap: 10px; padding-top: 10px; padding-bottom: 10px; padding-left: max(14px, env(safe-area-inset-left, 0px)); padding-right: max(14px, env(safe-area-inset-right, 0px)); }
+  .blocker-topbar-kicker { font-size: 11px; letter-spacing: 0.09em; }
+  .blocker-topbar-title { font-size: 24px; }
+  .blocker-topbar-actions { gap: 8px; }
+  .blocker-close { min-height: 40px; padding: 0 10px 0 12px; font-size: 13px; }
+  .blocker-review-expand,
+  .blocker-review-exit { min-height: 44px; padding: 0 12px; gap: 6px; font-size: 15px; }
   .blocker-dialog-body { padding: 18px max(12px, env(safe-area-inset-right, 0px)) 24px max(12px, env(safe-area-inset-left, 0px)); }
   .blocker-detail-stack { gap: 12px; }
   .blocker-dialog-body .pending-card { --pending-accent-width: 4px; --pending-accent-inset: 16px; padding: 19px 16px 18px 21px; border-radius: 22px; }
@@ -1730,7 +1755,7 @@ img { max-width: 100%; }
     padding: 10px 12px;
     border-radius: 20px;
   }
-  .blocker-footnote { padding: 8px 14px calc(9px + env(safe-area-inset-bottom, 0px)); font-size: 10.5px; }
+  .blocker-footnote { padding: 8px 14px calc(9px + env(safe-area-inset-bottom, 0px)); font-size: 13px; }
   .lightbox { padding: 14px; }
   .lightbox-close { top: -8px; right: -6px; width: 36px; height: 36px; }
   .lock-card { padding: 28px 21px 24px; border-radius: 25px; }
@@ -1778,7 +1803,7 @@ img { max-width: 100%; }
   .send-btn { padding: 0 13px 0 14px; font-size: 12px; gap: 4px; }
   .attachment-chip { width: min(230px, 78vw); }
   .bottom-dock { padding-left: 8px; padding-right: 8px; }
-  .blocker-topbar-title { font-size: 18px; }
+  .blocker-topbar-title { font-size: 22px; }
   .blocker-close { padding: 0 9px 0 10px; }
   .lightbox-figure { max-width: 100%; }
 }
@@ -2034,36 +2059,6 @@ html.keyboard-open .queue-text { -webkit-line-clamp: 1; }
   font-size: 13px;
   line-height: 1.55;
 }
-.arf-review-surface .arf-strip {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 8px;
-  min-height: 42px;
-  padding: 8px 12px 8px 15px;
-  border-bottom: 1px solid var(--arf-card-border);
-  background: var(--arf-accent-soft);
-  color: var(--arf-accent-text);
-  font-size: 12px;
-  line-height: 18px;
-}
-.arf-review-surface .arf-dot {
-  width: 6px;
-  height: 6px;
-  margin: 0 2px;
-  border-radius: 50%;
-  background: currentColor;
-  flex: none;
-}
-.arf-review-surface .arf-strip-sep { color: color-mix(in srgb, currentColor 42%, transparent); }
-.arf-review-surface .arf-strip-title {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .arf-review-surface .arf-body--review {
   display: flex;
   flex: 1 1 auto;
@@ -2114,30 +2109,6 @@ html.keyboard-open .queue-text { -webkit-line-clamp: 1; }
   white-space: nowrap;
   mask-image: linear-gradient(90deg, #000 calc(100% - 30px), transparent 100%);
 }
-.arf-review-surface .arf-inspect-btn {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  min-height: 32px;
-  padding: 0 11px;
-  border: 1px solid transparent;
-  border-radius: 9px;
-  background: var(--arf-accent);
-  color: var(--arf-accent-contrast);
-  font: inherit;
-  font-size: 11.5px;
-  font-weight: 700;
-  line-height: 1;
-  white-space: nowrap;
-  text-decoration: none;
-  cursor: pointer;
-  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
-}
-.arf-review-surface .arf-inspect-btn:hover { background: var(--arf-accent-2); color: var(--arf-accent-contrast); }
-.arf-review-surface .arf-inspect-btn:focus-visible { outline: 2px solid var(--arf-accent); outline-offset: 2px; }
-.arf-review-surface .arf-inspect-btn svg { flex: none; }
 .arf-review-surface .arf-icon { width: 13px; height: 13px; flex: none; }
 
 .arf-review-surface .arf-verdict {
@@ -2676,7 +2647,6 @@ html.keyboard-open .queue-text { -webkit-line-clamp: 1; }
 .arf-optip--below { transform: none; }
 
 .arf-review-surface .arf-note { display: flex; flex: none; flex-direction: column; gap: 7px; min-width: 0; }
-.arf-card--compact > .arf-note { padding: 0 15px 14px; }
 .arf-overlay .arf-note {
   padding: 11px 12px;
   border: 1px solid var(--arf-line);
@@ -2857,57 +2827,6 @@ html.keyboard-open .queue-text { -webkit-line-clamp: 1; }
   background: var(--arf-card-bg);
   box-shadow: none;
 }
-.arf-review-surface .arf-window-header {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 14px;
-  padding: calc(15px + var(--arf-chrome-inset-top, 0px) + env(safe-area-inset-top, 0px)) calc(18px + env(safe-area-inset-right, 0px)) 13px calc(18px + var(--arf-chrome-inset-left, 0px) + env(safe-area-inset-left, 0px));
-  border-bottom: 1px solid var(--arf-card-border);
-  background: var(--arf-accent-soft);
-}
-.arf-review-surface .arf-window-kicker {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--arf-accent-text);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-.arf-review-surface .arf-window-title {
-  margin: 3px 0 0;
-  color: var(--arf-text);
-  font-family: var(--arf-sans);
-  font-size: 17px;
-  font-weight: 650;
-  line-height: 1.3;
-}
-.arf-review-surface .arf-window-subtitle { margin: 2px 0 0; color: var(--arf-muted); font-size: 11.5px; }
-.arf-review-surface .arf-window-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-.arf-review-surface .arf-window-exit {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  min-height: 32px;
-  padding: 0 12px;
-  border: 1px solid transparent;
-  border-radius: 9px;
-  background: var(--arf-accent);
-  color: var(--arf-accent-contrast);
-  font: inherit;
-  font-size: 11.5px;
-  font-weight: 700;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease;
-}
-.arf-review-surface .arf-window-exit:hover { background: var(--arf-accent-2); color: var(--arf-accent-contrast); }
-.arf-review-surface .arf-window-exit:focus-visible { outline: 2px solid var(--arf-accent); outline-offset: 2px; }
-.arf-review-surface .arf-window-exit svg { flex: none; }
 .arf-review-surface .arf-window-loading {
   position: absolute;
   top: 0;
@@ -2945,7 +2864,6 @@ html.keyboard-open .queue-text { -webkit-line-clamp: 1; }
   .arf-root.arf-review-surface { padding: 8px 12px 12px; }
   .arf-root.arf-review-surface.arf-root--expanded { padding: 0; }
   .arf-review-surface .arf-card { border-radius: 17px; font-size: 12px; }
-  .arf-review-surface .arf-strip { min-height: 38px; gap: 6px; padding: 7px 12px; font-size: 11px; }
   .arf-review-surface .arf-body--review { gap: 9px; padding: 11px 12px 12px; }
   .arf-review-surface .arf-window-body {
     gap: 12px;
@@ -2954,10 +2872,6 @@ html.keyboard-open .queue-text { -webkit-line-clamp: 1; }
   .arf-review-surface .arf-compact-command { gap: 7px; padding: 5px 5px 5px 9px; }
   .arf-review-surface .arf-compact-command-label { display: none; }
   .arf-review-surface .arf-compact-command-code { font-size: 10.5px; }
-  .arf-review-surface .arf-inspect-btn { min-height: 32px; padding: 0 9px; border-radius: 8px; font-size: 11px; }
-  .arf-body--compact .arf-verdict { order: -1; }
-  .arf-body--compact .arf-compact-command { order: 0; }
-  .arf-card--compact > .arf-note { padding: 0 12px 8px; }
   .arf-review-surface .arf-label { font-size: 11.5px; }
   .arf-review-surface .arf-verdict-head { padding: 7px 10px 0; }
   .arf-review-surface .arf-verdict-reason { padding: 6px 10px 0; }
@@ -2974,11 +2888,6 @@ html.keyboard-open .queue-text { -webkit-line-clamp: 1; }
   .arf-review-surface .arf-actions { width: 100%; gap: 7px; margin-left: 0; }
   .arf-review-surface .arf-btn { flex: 1 1 0; min-height: 38px; padding: 0 8px; font-size: 11.5px; }
   .arf-review-surface .arf-shortcut { display: none; }
-  .arf-review-surface .arf-window-header { gap: 10px; padding-top: calc(11px + var(--arf-chrome-inset-top, 0px) + env(safe-area-inset-top, 0px)); }
-  .arf-review-surface .arf-window-title { margin-top: 2px; font-size: 16px; }
-  .arf-review-surface .arf-window-subtitle { font-size: 10.5px; }
-  .arf-review-surface .arf-window-kicker { font-size: 9px; }
-  .arf-review-surface .arf-window-exit { min-height: 30px; padding: 0 10px; font-size: 10.5px; }
   .arf-overlay .arf-inspector {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto auto;
@@ -3040,7 +2949,6 @@ html.keyboard-open .queue-text { -webkit-line-clamp: 1; }
   background: transparent;
   box-shadow: none;
 }
-.arf-review-surface .arf-strip .arf-inspect-btn { margin-left: auto; min-height: 34px; }
 .review-card .arf-verdict:not(.arf-verdict--overflow) .arf-verdict-foot { display: none; }
 
 .blocker-layer.is-review-fullscreen { padding: 0; }
@@ -3051,9 +2959,7 @@ html.keyboard-open .queue-text { -webkit-line-clamp: 1; }
   border-radius: 0;
   background: var(--paper-soft);
 }
-.blocker-dialog.is-review-fullscreen .blocker-topbar,
-.blocker-dialog.is-review-fullscreen .blocker-grab,
-.blocker-dialog.is-review-fullscreen .blocker-footnote { display: none; }
+.blocker-dialog.is-review-fullscreen .blocker-close { display: none; }
 .blocker-dialog.is-review-fullscreen .blocker-dialog-body {
   padding: 0;
   overflow: hidden;
@@ -3106,4 +3012,172 @@ html.keyboard-open .queue-text { -webkit-line-clamp: 1; }
   .review-card--expanded .arf-action-row {
     padding: 9px calc(12px + env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) calc(12px + env(safe-area-inset-left, 0px));
   }
+}
+
+/* One review sheet: the bottom sheet is the only card. The review body scrolls
+   while the action footer stays anchored at the bottom of the sheet. */
+.blocker-dialog.is-review-sheet .blocker-dialog-body,
+.blocker-dialog.is-review-fullscreen .blocker-dialog-body {
+  padding: 0;
+  overflow: hidden;
+}
+.blocker-dialog.is-review-sheet .blocker-detail-stack,
+.blocker-dialog.is-review-fullscreen .blocker-detail-stack {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: 920px;
+  height: 100%;
+  min-height: 0;
+  margin: 0 auto;
+  gap: 0;
+}
+.blocker-dialog.is-review-fullscreen .blocker-detail-stack { max-width: none; }
+.blocker-dialog.is-review-sheet #blockerNativeCards,
+.blocker-dialog.is-review-fullscreen #blockerNativeCards {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 0;
+}
+.blocker-dialog.is-review-sheet .review-card,
+.blocker-dialog.is-review-fullscreen .review-card {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.blocker-dialog.is-review-sheet .review-card .arf-card,
+.blocker-dialog.is-review-fullscreen .review-card .arf-card {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.blocker-dialog.is-review-sheet .review-card .arf-body--review,
+.blocker-dialog.is-review-fullscreen .review-card .arf-body--review {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.blocker-dialog.is-review-sheet .review-card .arf-action-row,
+.blocker-dialog.is-review-fullscreen .review-card .arf-action-row {
+  flex: 0 0 auto;
+  position: relative;
+  z-index: 2;
+  border-top-color: var(--arf-line-strong);
+  background: color-mix(in srgb, var(--paper-soft) 92%, transparent);
+  backdrop-filter: blur(18px);
+}
+.blocker-dialog-body .review-card .arf-body--compact .arf-verdict { order: -1; }
+
+/* Relay review typography: 16px body copy, larger titles, larger touch targets. */
+.blocker-dialog-body .review-card .arf-card { font-size: 16px; line-height: 1.55; }
+.blocker-dialog-body .review-card .arf-body--review { padding: 18px 18px 20px; gap: 16px; }
+.blocker-dialog-body .review-card .arf-compact-command { gap: 10px; padding: 10px 12px; }
+.blocker-dialog-body .review-card .arf-compact-command-label { font-size: 14px; }
+.blocker-dialog-body .review-card .arf-compact-command-code { font-size: 15px; line-height: 1.55; }
+.blocker-dialog-body .review-card .arf-verdict-head { gap: 10px; padding: 11px 13px 0; }
+.blocker-dialog-body .review-card .arf-verdict-label { font-size: 16px; }
+.blocker-dialog-body .review-card .arf-verdict-reason { padding: 8px 13px 0; }
+.blocker-dialog-body .review-card .arf-verdict-measure { top: 8px; right: 13px; left: 13px; font-size: 16px; line-height: 1.55; }
+.blocker-dialog-body .review-card .arf-verdict-text { font-size: 16px; line-height: 1.55; }
+.blocker-dialog-body .review-card .arf-verdict-toggle,
+.blocker-dialog-body .review-card .arf-verdict-more { font-size: 15px; }
+.blocker-dialog-body .review-card .arf-verdict-foot { padding: 4px 13px 10px; }
+.blocker-dialog-body .review-card .arf-verdict-head .arf-status { font-size: 13px; }
+.blocker-dialog-body .review-card .arf-info { width: 18px; height: 18px; font-size: 12px; }
+.blocker-dialog-body .review-card .arf-note { gap: 10px; }
+.blocker-dialog-body .review-card .arf-label { font-size: 16px; }
+.blocker-dialog-body .review-card .arf-note-head { min-height: 22px; gap: 12px; }
+.blocker-dialog-body .review-card .arf-counter { font-size: 14px; }
+.blocker-dialog-body .review-card .arf-textarea { min-height: 68px; padding: 10px 12px; font-size: 16px; line-height: 1.55; }
+.blocker-dialog-body .review-card .arf-action-row { gap: 12px; padding: 14px 18px; }
+.blocker-dialog-body .review-card .arf-check { gap: 8px; font-size: 16px; line-height: 1.4; }
+.blocker-dialog-body .review-card .arf-check input { width: 18px; height: 18px; }
+.blocker-dialog-body .review-card .arf-actions { gap: 12px; }
+.blocker-dialog-body .review-card .arf-btn { min-height: 46px; padding: 0 16px; font-size: 16px; }
+.blocker-dialog-body .review-card .arf-shortcut { font-size: 12px; }
+.blocker-dialog-body .review-card .arf-error { font-size: 15px; }
+.blocker-dialog-body .review-card .arf-status { font-size: 14px; }
+.blocker-dialog-body .review-card .arf-code-viewport {
+  --arf-code-line-height: calc(15px * 1.7);
+  padding: 12px 0;
+  font-size: 15px;
+  line-height: 1.7;
+}
+.blocker-dialog-body .review-card .arf-code-line-inner { grid-template-columns: 42px minmax(0, 1fr); gap: 0 8px; padding: 2px 12px; }
+.blocker-dialog-body .review-card .arf-code-gutter { font-size: 12px; }
+.blocker-dialog-body .review-card .arf-stage-bar { gap: 8px; padding: 10px 12px 0; }
+.blocker-dialog-body .review-card .arf-panel-label { font-size: 15px; }
+.blocker-dialog-body .review-card .arf-explain-toggle { gap: 7px; font-size: 14px; }
+.blocker-dialog-body .review-card .arf-switch { width: 32px; height: 18px; }
+.blocker-dialog-body .review-card .arf-switch i { width: 12px; height: 12px; }
+.blocker-dialog-body .review-card .arf-explain-toggle[aria-checked="true"] .arf-switch i { transform: translateX(14px); }
+.blocker-dialog-body .review-card .arf-toolbtn { gap: 5px; padding: 5px 9px; font-size: 14px; }
+.blocker-dialog-body .review-card .arf-toolbtn--icon { width: 32px; height: 32px; padding: 0; }
+.blocker-dialog-body .review-card .arf-raw-code { padding: 0 14px 3px; font-size: 15px; line-height: 1.7; }
+.blocker-dialog-body .review-card .arf-fold-row { font-size: 13px; }
+.blocker-dialog-body .review-card .arf-rail { gap: 10px; }
+.blocker-dialog-body .review-card .arf-rail-head { min-height: 26px; gap: 8px; font-size: 16px; }
+.blocker-dialog-body .review-card .arf-rail-count { min-width: 22px; height: 22px; padding: 0 7px; font-size: 12px; }
+.blocker-dialog-body .review-card .arf-rail-hint { font-size: 13px; }
+.blocker-dialog-body .review-card .arf-rail-list { gap: 10px; }
+.blocker-dialog-body .review-card .arf-rail-state { padding: 12px 14px; font-size: 16px; }
+.blocker-dialog-body .review-card .arf-note-card { gap: 8px; padding: 12px 14px; }
+.blocker-dialog-body .review-card .arf-note-top { gap: 8px; }
+.blocker-dialog-body .review-card .arf-note-num { width: 22px; height: 22px; font-size: 11px; }
+.blocker-dialog-body .review-card .arf-note-kind { font-size: 16px; }
+.blocker-dialog-body .review-card .arf-note-loc { font-size: 12px; }
+.blocker-dialog-body .review-card .arf-note-body { font-size: 16px; line-height: 1.55; }
+.blocker-dialog-body .review-card .arf-note-quote { padding: 8px 10px; font-size: 13px; }
+
+/* Shared-element transition between the compact sheet and the fullscreen view. */
+.blocker-dialog.is-review-sheet { view-transition-name: review-sheet; }
+.blocker-dialog.is-review-sheet .review-card .arf-verdict { view-transition-name: review-opinion; }
+.blocker-dialog.is-review-sheet .review-card .arf-compact-command,
+.blocker-dialog.is-review-sheet .review-card .arf-stage { view-transition-name: review-command; }
+.blocker-dialog.is-review-sheet .review-card .arf-note { view-transition-name: review-note; }
+.blocker-dialog.is-review-sheet .review-card .arf-action-row { view-transition-name: review-actions; }
+::view-transition-group(review-sheet),
+::view-transition-group(review-opinion),
+::view-transition-group(review-command),
+::view-transition-group(review-note),
+::view-transition-group(review-actions) {
+  animation-duration: 0.36s;
+  animation-timing-function: cubic-bezier(0.22, 0.8, 0.25, 1);
+}
+::view-transition-old(review-sheet),
+::view-transition-new(review-sheet) { animation-duration: 0.36s; }
+
+@media (max-width: 720px) {
+  .blocker-dialog.is-review-fullscreen .blocker-grab {
+    display: block;
+    margin-top: calc(8px + env(safe-area-inset-top, 0px));
+  }
+  .blocker-dialog.is-review-fullscreen .blocker-topbar-inner { padding-top: 4px; }
+  .blocker-dialog-body .review-card .arf-body--review { padding: 14px 14px 16px; gap: 12px; }
+  .blocker-dialog-body .review-card .arf-compact-command { padding: 9px 10px; gap: 8px; }
+  .blocker-dialog-body .review-card .arf-compact-command-code { font-size: 14px; }
+  .blocker-dialog-body .review-card .arf-action-row { gap: 10px; padding: 12px 14px; }
+  .blocker-dialog-body .review-card .arf-code-viewport {
+    --arf-code-line-height: calc(14px * 1.7);
+    font-size: 14px;
+    line-height: 1.7;
+  }
+  .blocker-dialog-body .review-card .arf-code-line-inner { grid-template-columns: 32px minmax(0, 1fr); gap: 0 8px; padding: 2px 8px; }
+  .blocker-dialog-body .review-card .arf-code-gutter { font-size: 12px; }
+  .blocker-dialog-body .review-card .arf-raw-code { font-size: 14px; }
+  .blocker-dialog-body .review-card .arf-stage-bar { padding: 9px 10px 0; }
+  .blocker-dialog-body .review-card .arf-toolbtn { padding: 4px 7px; font-size: 13px; }
+  .blocker-dialog-body .review-card .arf-toolbtn--icon { width: 30px; height: 30px; }
+  .blocker-dialog-body .review-card .arf-panel-label { font-size: 14px; }
+  .blocker-dialog-body .review-card .arf-explain-toggle { font-size: 13px; }
 }

@@ -22,11 +22,8 @@ const CODE_GUTTER_WIDTH = 44
 const CODE_RIGHT_PADDING = 10
 const CODE_PIN_RESERVE = 28
 const CODE_SAFETY = 8
-const FALLBACK_CHAR_WIDTH = 7.8
 
 const FOCUS_ICON = '<svg class="arf-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V6a2 2 0 0 1 2-2h3"/><path d="M20 9V6a2 2 0 0 0-2-2h-3"/><path d="M4 15v3a2 2 0 0 0 2 2h3"/><path d="M20 15v3a2 2 0 0 1-2 2h-3"/><circle cx="12" cy="12" r="2.2"/></svg>'
-const FULLSCREEN_ICON = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M21 16v5h-5" /></svg>'
-const EXIT_FULLSCREEN_ICON = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3 3 9M15 21l6-6M21 9l-6-6M3 15l6 6" /></svg>'
 
 /** Whether a value is a review snapshot the relay can render. */
 export function isReviewSnapshot(value) {
@@ -303,7 +300,7 @@ function renderNote(pending, review, ui, editable) {
   const id = `review-note-${String(pending.id).replace(/[^A-Za-z0-9_-]/g, '-')}`
   return `<div class="arf-note arf-note--review">
     <div class="arf-note-head">
-      <label class="arf-label" for="${escapeHtml(id)}">补充说明（可选，会随被拒调用转交给 agent）</label>
+      <label class="arf-label" for="${escapeHtml(id)}">补充说明（可选，拒绝时转交给 agent）</label>
       <span class="arf-counter" data-review-counter data-over="${tooLong}">${ui.note.length} / ${max}</span>
     </div>
     <textarea class="arf-textarea" id="${escapeHtml(id)}" data-review-note data-pending-id="${pid}" placeholder="例如：不要删 build/，改用 pnpm clean" rows="2" ${editable ? '' : 'disabled'}>${escapeHtml(ui.note)}</textarea>
@@ -516,8 +513,8 @@ function renderCodeLine(line, collapsed, annotations, pinsByEnd, ui, pinnedIndex
   </div>`
 }
 
-function fallbackMeasure(value) {
-  return Array.from(String(value)).length * FALLBACK_CHAR_WIDTH
+function fallbackMeasure(value, size) {
+  return Array.from(String(value)).length * size * 0.6
 }
 
 let cachedMeasure = null
@@ -526,7 +523,7 @@ let cachedMeasureKey = ''
 function shellMeasure() {
   const mobile = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
     && window.matchMedia('(max-width: 720px)').matches
-  const size = mobile ? 11 : 12
+  const size = mobile ? 14 : 15
   const key = String(size)
   if (cachedMeasure !== null && cachedMeasureKey === key) return cachedMeasure
   cachedMeasureKey = key
@@ -550,7 +547,7 @@ function shellMeasure() {
       // Fall back to the fixed-width estimate below.
     }
   }
-  cachedMeasure = fallbackMeasure
+  cachedMeasure = (value) => fallbackMeasure(value, size)
   return cachedMeasure
 }
 
@@ -639,22 +636,12 @@ function renderInspector(pending, review, ui, config, view, annotationEnabled, a
   </section>`
 }
 
-function renderExpandedCard(pending, review, ui, pendingUi, editable, busyKind, view, reasonHtml, inspectorHtml, noteHtml, problemHtml, actionsHtml, pid, annotating) {
+function renderExpandedCard(review, reasonHtml, inspectorHtml, noteHtml, problemHtml, actionsHtml, annotating) {
   const translationStatus = isObj(review.translation) && typeof review.translation.status === 'string' ? review.translation.status : 'skipped'
   const loadingBar = annotating || translationStatus === 'loading'
     ? '<div class="arf-window-loading" role="progressbar" aria-label="评审 agent 正在定位问题"></div>'
     : ''
   return `<div class="arf-card arf-card--review arf-card--window" data-arf-card="window">
-    <header class="arf-window-header">
-      <div>
-        <div class="arf-window-kicker"><span class="arf-dot" aria-hidden="true"></span>${busyKind === '' ? '等待你的决定' : '提交中…'}</div>
-        <h2 class="arf-window-title">检查命令</h2>
-        <p class="arf-window-subtitle">Auto review 拒绝了此调用</p>
-      </div>
-      <div class="arf-window-actions">
-        <button type="button" class="arf-window-exit" data-action="review-exit-fullscreen" data-pending-id="${pid}">${EXIT_FULLSCREEN_ICON}<span>退出全屏</span></button>
-      </div>
-    </header>
     <div class="arf-body arf-body--review arf-window-body" role="group" aria-label="自动审查反馈审批卡片" tabindex="0">
       ${loadingBar}
       ${reasonHtml}
@@ -666,23 +653,14 @@ function renderExpandedCard(pending, review, ui, pendingUi, editable, busyKind, 
   </div>`
 }
 
-function renderCompactCard(pending, review, ui, pendingUi, editable, busyKind, reasonHtml, problemHtml, noteHtml, actionsHtml) {
-  const compactCommand = renderCompactCommand(review)
-  const pid = escapeHtml(String(pending.id))
+function renderCompactCard(review, reasonHtml, noteHtml, problemHtml, actionsHtml) {
   return `<div class="arf-card arf-card--review arf-card--compact" data-arf-card="inline">
-    <div class="arf-strip">
-      <span class="arf-dot" aria-hidden="true"></span>
-      <span>${busyKind === '' ? '等待你的决定' : '提交中…'}</span>
-      <span class="arf-strip-sep" aria-hidden="true">|</span>
-      <span class="arf-strip-title">Auto review 拒绝了此调用</span>
-      <button type="button" class="arf-inspect-btn arf-inspect-btn--strip" data-action="review-expand" data-pending-id="${pid}" aria-expanded="false">${FULLSCREEN_ICON}<span>全屏检查</span></button>
-    </div>
     <div class="arf-body arf-body--review arf-body--compact" role="group" aria-label="自动审查反馈审批卡片" tabindex="0">
-      ${compactCommand}
+      ${renderCompactCommand(review)}
       ${reasonHtml}
+      ${noteHtml}
       ${problemHtml}
     </div>
-    ${noteHtml}
     ${actionsHtml}
   </div>`
 }
@@ -720,8 +698,8 @@ export function renderReviewCard(pending, options) {
   const problemHtml = renderProblem(pending, review, ui, pendingUi, editable, busyKind, interactive, pendingSubmitted)
   const actionsHtml = renderActionRow(pending, review, ui, pendingUi, editable, busyKind, expanded, annotationCount, view.status)
   const card = expanded
-    ? renderExpandedCard(pending, review, ui, pendingUi, editable, busyKind, view, reasonHtml, inspectorHtml, noteHtml, problemHtml, actionsHtml, pid, annotating)
-    : renderCompactCard(pending, review, ui, pendingUi, editable, busyKind, reasonHtml, problemHtml, noteHtml, actionsHtml)
+    ? renderExpandedCard(review, reasonHtml, inspectorHtml, noteHtml, problemHtml, actionsHtml, annotating)
+    : renderCompactCard(review, reasonHtml, noteHtml, problemHtml, actionsHtml)
   return `<section class="pending-card review-card arf-review-surface${expanded ? ' review-card--expanded' : ''}" data-pending-id="${pid}" data-pending-kind="approval" data-review-card="${pid}" aria-label="审查审批请求">${card}</section>`
 }
 

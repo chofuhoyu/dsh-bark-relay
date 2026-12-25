@@ -216,7 +216,7 @@ view = {
 
 网页端用 `pending.callId` 找到对应工具消息，把待审批或待回答渲染为包含它的过程卡（标准等逐项档位为工具行）后的独立摘要卡；简洁档同时把原过程卡标为「已阻塞」；没有可匹配工具时归到最近的过程卡。新到的 pending 会自动打开占满视口的详情层；关闭详情不发送 `session.answer`，不清除 pending，返回会话后仍可编辑消息草稿，发送与附件添加仍受 pending 限制。点按摘要卡会重新打开同一详情层。详情层的允许 / 拒绝与问题提交放在圆角悬浮操作栏中，长工具参数或长问题列表滚动时仍留在视口内；卡片左缘的审批标记内缩为一个圆头竖条，不伸出卡片的圆角；收起详情后输入区的「查看请求」按钮也能重新打开它。
 
-审批 `pending.review` 是 `dsh-auto-review-feedback` 提供的结构化快照：`{protocol:1, kind:'review'|'approval', sessionId, callId, toolName, reason:{raw?, displayReason?, reviewer?}, command?, translation, annotations, config}`。其中 `translation` 在完成前为 `loading`；`annotations` 在未请求时为 `skipped`，请求后为 `loading` 或最终结果，`config` 是该插件的公共配置。中继把它原样放入视图；会话页面始终用中继自己的网页审批卡渲染，不执行实例提供的浏览器包。审查快照先显示为阻塞详情里的紧凑卡片，点按「全屏检查」后才渲染命令检查器并请求批注；命令检查器使用与本地插件相同的 shell 布局，在连接符后换行并为选项缩进。按需批注、附言与转交状态走下列 HTTP 路由：
+审批 `pending.review` 是 `dsh-auto-review-feedback` 提供的结构化快照：`{protocol:1, kind:'review'|'approval', sessionId, callId, toolName, reason:{raw?, displayReason?, reviewer?}, command?, translation, annotations, config}`。其中 `translation` 在完成前为 `loading`；`annotations` 在未请求时为 `skipped`，请求后为 `loading` 或最终结果，`config` 是该插件的公共配置。中继把它原样放入视图；会话页面始终用中继自己的网页审批卡渲染，不执行实例提供的浏览器包。审查快照先显示为阻塞详情里的单层审查卡，顶栏提供「全屏检查」；点按或把卡片拉到顶部后才渲染命令检查器并请求批注；命令检查器使用与本地插件相同的 shell 布局，在连接符后换行并为选项缩进。按需批注、附言与转交状态走下列 HTTP 路由：
 
 - `POST /s/<token>/review/note`，JSON `{callId, note, forward, locale?}`：要求已登录统一账号与同源请求，转发为 `session.review.note`；响应沿用插件错误码。
 - `GET /s/<token>/review/annotations?callId=…&locale=…`：转发为 `session.review.annotations`，返回 `{view}`；网页端在打开全屏检查器时按需请求，不在审批出现时预计算。

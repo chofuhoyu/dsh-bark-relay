@@ -109,15 +109,13 @@ test('normalizes annotation views and prefers a completed local result', () => {
   assert.equal(needsAnnotations(review, fresh), true)
 })
 
-test('renders the compact review card with its explicit fullscreen entry', () => {
+test('renders the compact review card as one sheet without a banner', () => {
   const review = makeReview({ command: 'echo <script>' })
   const ui = createReviewUi(review)
   const html = renderReviewCard(makePending(review), { ui, pendingUi: {}, interactive: true })
-  const strip = html.match(/<div class="arf-strip">[\s\S]*?<\/div>/)?.[0] ?? ''
-  const command = html.match(/<div class="arf-compact-command">[\s\S]*?<\/div>/)?.[0] ?? ''
-  assert.match(strip, /全屏检查/)
-  assert.match(strip, /data-action="review-expand"/)
-  assert.doesNotMatch(command, /review-expand/)
+  assert.doesNotMatch(html, /arf-strip/)
+  assert.doesNotMatch(html, /全屏检查/)
+  assert.doesNotMatch(html, /review-expand/)
   assert.match(html, /审查意见/)
   assert.match(html, /构建并写入工作区外/)
   assert.match(html, /查看原文/)
@@ -125,9 +123,13 @@ test('renders the compact review card with its explicit fullscreen entry', () =>
   assert.match(html, /&lt;script&gt;/)
   assert.doesNotMatch(html, /<script>/)
   assert.doesNotMatch(html, /arf-window-header/)
+  const bodyAt = html.indexOf('arf-body--compact')
+  const noteAt = html.indexOf('arf-note')
+  const actionsAt = html.indexOf('arf-action-row')
+  assert.ok(bodyAt >= 0 && noteAt > bodyAt && actionsAt > noteAt, 'the compact note belongs inside the scrolling body')
 })
 
-test('renders the fullscreen inspector with lazy annotation results', () => {
+test('renders the fullscreen inspector without its own header', () => {
   const review = makeReview()
   const ui = createReviewUi(review)
   ui.expanded = true
@@ -148,8 +150,8 @@ test('renders the fullscreen inspector with lazy annotation results', () => {
     ],
   }
   const html = renderReviewCard(makePending(review), { ui, pendingUi: {}, interactive: true })
-  assert.match(html, /退出全屏/)
-  assert.match(html, /检查命令/)
+  assert.doesNotMatch(html, /arf-window-header/)
+  assert.doesNotMatch(html, /review-exit-fullscreen/)
   assert.match(html, /评审批注/)
   assert.match(html, /构建中继/)
   assert.match(html, /arf-note-card/)

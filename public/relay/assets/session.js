@@ -1615,28 +1615,61 @@ function syncBlockerCloseAction() {
   button.setAttribute('title', fullscreen ? '退出全屏' : '收起并返回会话');
 }
 
+function reviewTopbarTarget() {
+  if (!state.blockerOpen || state.locked) return null;
+  if (state.reviewFullscreenPid !== '') {
+    const expanded = findPending(state.reviewFullscreenPid);
+    if (expanded && isReviewPending(expanded)) return { pending: expanded, expanded: true };
+  }
+  const reviews = state.pending.filter(isReviewPending);
+  return reviews.length === 1 ? { pending: reviews[0], expanded: false } : null;
+}
+
+function syncBlockerChrome() {
+  const dialog = $('#blockerDialog');
+  if (!dialog) return;
+  const target = reviewTopbarTarget();
+  const expanded = target?.expanded === true;
+  const singleReview = Boolean(state.blockerOpen && !state.locked
+    && state.pending.length === 1 && isReviewPending(state.pending[0]));
+  dialog.classList.toggle('is-review-sheet', singleReview);
+  const kicker = dialog.querySelector('.blocker-topbar-kicker');
+  const title = dialog.querySelector('#blockerDialogTitle');
+  const expand = dialog.querySelector('.blocker-review-expand');
+  const exit = dialog.querySelector('.blocker-review-exit');
+  if (kicker) kicker.textContent = expanded ? '等待你的决定' : '会话被阻塞';
+  if (title) title.textContent = expanded ? '检查命令' : '会话正在等待你的决定';
+  if (expand) {
+    expand.hidden = !target || expanded;
+    if (target) expand.dataset.pendingId = String(target.pending.id);
+  }
+  if (exit) exit.hidden = !expanded;
+}
+
 function resetBlockerSheet() {
   const dialog = $('#blockerDialog');
   if (dialog) {
-    dialog.classList.remove('is-expanded', 'is-fullscreen', 'is-dragging');
+    dialog.classList.remove('is-expanded', 'is-fullscreen', 'is-dragging', 'is-settling');
     dialog.style.height = '';
     dialog.style.maxHeight = '';
     dialog.style.transform = '';
   }
   clearReviewFullscreenState();
   syncBlockerCloseAction();
+  syncBlockerChrome();
 }
 
 function setBlockerFullscreen(fullscreen) {
   const dialog = $('#blockerDialog');
   if (!dialog) return;
-  dialog.classList.remove('is-expanded', 'is-dragging');
+  dialog.classList.remove('is-expanded', 'is-dragging', 'is-settling');
   dialog.classList.toggle('is-fullscreen', fullscreen);
   dialog.style.height = '';
   dialog.style.maxHeight = '';
   dialog.style.transform = '';
   if (!fullscreen) clearReviewFullscreenState();
   syncBlockerCloseAction();
+  syncBlockerChrome();
 }
 
 function exitBlockerFullscreen() {
@@ -1888,34 +1921,68 @@ function renderReviewPendingCard(pending) {
   });
 }
 
+function withReviewTransition(update, after) {
+  const dialog = $('#blockerDialog');
+  const reduce = typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const animate = dialog?.classList.contains('is-review-sheet') === true
+    && typeof document.startViewTransition === 'function'
+    && !reduce;
+  let ran = false;
+  const run = () => {
+    if (ran) return;
+    ran = true;
+    update();
+  };
+  if (!animate) {
+    run();
+    after?.();
+    return;
+  }
+  try {
+    const transition = document.startViewTransition(run);
+    transition.updateCallbackDone.then(() => after?.()).catch(() => {});
+    transition.finished.catch(() => {});
+  } catch {
+    run();
+    after?.();
+  }
+}
+
 function expandReview(pid) {
   const pending = findPending(pid);
   const ui = reviewUiFor(pid);
   if (!pending || !ui || !isReviewPending(pending)) return;
-  clearReviewFullscreenState();
-  ui.expanded = true;
-  ui.reasonExpanded = true;
-  state.reviewFullscreenPid = String(pid);
-  setBlockerFullscreen(true);
-  const dialog = $('#blockerDialog');
-  dialog?.classList.add('is-review-fullscreen');
-  $('#blockerLayer')?.classList.add('is-review-fullscreen');
-  ensureReviewAnnotations(pid, { render: false });
-  renderBlockerUi();
-  window.requestAnimationFrame(() => {
-    const card = findReviewCard(pid);
-    card?.querySelector('.arf-body--review')?.focus({ preventScroll: true });
-    syncReviewLayouts();
+  withReviewTransition(() => {
+    clearReviewFullscreenState();
+    ui.expanded = true;
+    ui.reasonExpanded = true;
+    state.reviewFullscreenPid = String(pid);
+    setBlockerFullscreen(true);
+    const dialog = $('#blockerDialog');
+    dialog?.classList.add('is-review-fullscreen');
+    $('#blockerLayer')?.classList.add('is-review-fullscreen');
+    ensureReviewAnnotations(pid, { render: false });
+    renderBlockerUi();
+  }, () => {
+    window.requestAnimationFrame(() => {
+      const card = findReviewCard(pid);
+      card?.querySelector('.arf-body--review')?.focus({ preventScroll: true });
+      syncReviewLayouts();
+    });
   });
 }
 
 function exitReviewFullscreen() {
-  const pid = state.reviewFullscreenPid;
-  exitBlockerFullscreen();
-  window.requestAnimationFrame(() => {
-    if (!pid) return;
-    const card = findReviewCard(pid);
-    card?.querySelector('[data-action="review-expand"]')?.focus({ preventScroll: true });
+  if (state.reviewFullscreenPid === '') return;
+  withReviewTransition(() => {
+    exitBlockerFullscreen();
+  }, () => {
+    window.requestAnimationFrame(() => {
+      const dialog = $('#blockerDialog');
+      const target = dialog?.querySelector('.blocker-review-expand');
+      if (target instanceof HTMLElement && !target.hidden) target.focus({ preventScroll: true });
+    });
   });
 }
 
@@ -2097,6 +2164,7 @@ function renderBlockerDialog() {
   if (!state.pending.length) {
     native.innerHTML = '';
     delete body._renderKey;
+    syncBlockerChrome();
     return;
   }
   let reviewFullscreen = false;
@@ -2107,7 +2175,10 @@ function renderBlockerDialog() {
     if (!reviewFullscreen) setBlockerFullscreen(false);
   }
   const key = blockerDialogRenderKey();
-  if (body._renderKey === key) return;
+  if (body._renderKey === key) {
+    syncBlockerChrome();
+    return;
+  }
   const cards = [];
   if (reviewFullscreen) {
     cards.push(renderReviewPendingCard(findPending(state.reviewFullscreenPid)));
@@ -2176,6 +2247,7 @@ function renderBlockerDialog() {
     }
   }
   syncReviewDecorations(native);
+  syncBlockerChrome();
   if ($all('.review-card--expanded', native).length > 0) {
     window.requestAnimationFrame(syncReviewLayouts);
   }
@@ -4768,6 +4840,17 @@ function wireSessionElements() {
     if (!blockerDialog) return;
     const dy = (event && Number.isFinite(event.clientY) ? event.clientY : drag.lastY) - drag.startY;
     const elapsed = Math.max(1, performance.now() - drag.startedAt);
+    if (drag.mode === 'exit') {
+      const exitDrag = drag.dragging && (dy > 72 || (dy > 24 && dy / elapsed > 0.5));
+      if (exitDrag && state.reviewFullscreenPid !== '') {
+        exitReviewFullscreen();
+      } else {
+        blockerDialog.classList.add('is-settling');
+        blockerDialog.style.transform = '';
+        window.setTimeout(() => blockerDialog.classList.remove('is-settling'), 240);
+      }
+      return;
+    }
     blockerDialog.style.transform = '';
     if (drag.mode === 'close') {
       if (drag.dragging && (dy > 96 || (dy > 36 && dy / elapsed > 0.4))) closeBlockerDialog();
@@ -4796,14 +4879,17 @@ function wireSessionElements() {
     if (!event.target.closest('.blocker-grab, .blocker-topbar')) return;
     const fullscreen = blockerDialog?.classList.contains('is-fullscreen') === true;
     const expanded = blockerDialog?.classList.contains('is-expanded') === true;
+    const reviewFullscreen = state.reviewFullscreenPid !== '';
     const height = blockerDialog?.getBoundingClientRect().height || 0;
+    blockerDialog.classList.remove('is-settling');
     blockerDrag = {
       pointerId: event.pointerId,
       startY: event.clientY,
       lastY: event.clientY,
       startedAt: performance.now(),
       dragging: false,
-      mode: fullscreen || expanded ? 'resize' : 'base',
+      reviewFullscreen,
+      mode: reviewFullscreen && fullscreen ? 'exit' : (fullscreen || expanded ? 'resize' : 'base'),
       startHeight: fullscreen ? blockerSheetHeight() : height,
     };
     try { blockerDialog?.setPointerCapture(event.pointerId); } catch { /* no-op */ }
@@ -4812,6 +4898,16 @@ function wireSessionElements() {
     if (!blockerDrag || event.pointerId !== blockerDrag.pointerId) return;
     blockerDrag.lastY = event.clientY;
     const dy = event.clientY - blockerDrag.startY;
+    if (blockerDrag.mode === 'exit') {
+      if (!blockerDrag.dragging && dy > 8) {
+        blockerDrag.dragging = true;
+        blockerDialog?.classList.add('is-dragging');
+      }
+      if (!blockerDrag.dragging) return;
+      if (event.cancelable) event.preventDefault();
+      if (blockerDialog) blockerDialog.style.transform = 'translateY(' + Math.max(0, dy) + 'px)';
+      return;
+    }
     if (blockerDrag.mode === 'base') {
       if (dy > 8) {
         blockerDrag.mode = 'close';

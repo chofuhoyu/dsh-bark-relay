@@ -1787,16 +1787,35 @@ try {
   await evaluate(`document.querySelectorAll('.toast-close').forEach((button) => button.click())`)
   await sleep(260)
 
-  // The relay renders review approvals with its own card and restores the
-  // fullscreen inspector from the explicit entry. Annotations stay lazy.
+  // The relay renders review approvals in one bottom sheet: the topbar owns
+  // the fullscreen entry, the body scrolls, and the action footer stays pinned.
   await evaluate(`(() => {
     window.__fixture.pending = ${JSON.stringify([reviewPending])};
     window.__sockets.at(-1).emit({ type: 'view', view: JSON.parse(JSON.stringify(window.__fixture)) });
   })()`)
   await sleep(320)
+  await evaluate(`(() => {
+    if (!window.__reviewTransitionWrapped && typeof document.startViewTransition === 'function') {
+      window.__reviewTransitionWrapped = true;
+      window.__reviewTransitions = 0;
+      const native = document.startViewTransition.bind(document);
+      document.startViewTransition = (callback) => {
+        window.__reviewTransitions += 1;
+        return native(callback);
+      };
+    }
+    return window.__reviewTransitions ?? null;
+  })()`)
+  assert.equal(await evaluate("typeof document.startViewTransition"), 'function',
+    'view transitions are available in the smoke browser')
   const reviewCompact = await evaluate(`(() => {
+    const dialog = document.querySelector('#blockerDialog');
     const body = document.querySelector('#blockerDialogBody');
     const card = body.querySelector('.review-card');
+    const topbar = dialog.querySelector('.blocker-topbar');
+    const expand = dialog.querySelector('.blocker-review-expand');
+    const exit = dialog.querySelector('.blocker-review-exit');
+    const footer = card?.querySelector('.arf-action-row');
     const geometry = (() => {
       const rect = card?.getBoundingClientRect();
       const bodyRect = body.getBoundingClientRect();
@@ -1837,10 +1856,16 @@ try {
     const layout = (() => {
       const frame = card?.querySelector('.arf-card');
       const frameStyle = frame ? getComputedStyle(frame) : null;
-      const expand = card?.querySelector('[data-action="review-expand"]');
-      const strip = card?.querySelector('.arf-strip');
       const verdict = card?.querySelector('.arf-verdict');
+      const title = dialog.querySelector('#blockerDialogTitle');
+      const kicker = dialog.querySelector('.blocker-topbar-kicker');
       const footnote = document.querySelector('.blocker-footnote');
+      const verdictText = card?.querySelector('.arf-verdict-text');
+      const verdictLabel = card?.querySelector('.arf-verdict-label');
+      const textarea = card?.querySelector('.arf-textarea');
+      const button = card?.querySelector('.arf-btn');
+      const bodyRect = body.getBoundingClientRect();
+      const footerRect = footer?.getBoundingClientRect();
       const footnoteLines = footnote ? (() => {
         const range = document.createRange();
         range.selectNodeContents(footnote);
@@ -1851,10 +1876,22 @@ try {
         frameRadius: frameStyle?.borderTopLeftRadius || '',
         frameBackground: frameStyle?.backgroundColor || '',
         frameShadow: frameStyle?.boxShadow || '',
-        expandInStrip: Boolean(expand && strip?.contains(expand)),
+        expandInTopbar: Boolean(expand && topbar?.contains(expand)),
         expandTop: expand?.getBoundingClientRect().top || 0,
         expandHeight: expand?.getBoundingClientRect().height || 0,
         verdictTop: verdict?.getBoundingClientRect().top || 0,
+        noStrip: !card?.querySelector('.arf-strip'),
+        topbarTitle: title?.textContent.trim() || '',
+        topbarKicker: kicker?.textContent.trim() || '',
+        titleFont: title ? parseFloat(getComputedStyle(title).fontSize) : 0,
+        verdictFont: verdictText ? parseFloat(getComputedStyle(verdictText).fontSize) : 0,
+        verdictLabelFont: verdictLabel ? parseFloat(getComputedStyle(verdictLabel).fontSize) : 0,
+        textareaFont: textarea ? parseFloat(getComputedStyle(textarea).fontSize) : 0,
+        buttonFont: button ? parseFloat(getComputedStyle(button).fontSize) : 0,
+        footerTop: footerRect?.top || 0,
+        footerBottom: footerRect?.bottom || 0,
+        bodyBottom: bodyRect.bottom,
+        footerBackground: footer ? getComputedStyle(footer).backgroundColor : '',
         footnoteText: footnote?.textContent.trim() || '',
         footnoteWhiteSpace: footnote ? getComputedStyle(footnote).whiteSpace : '',
         footnoteLines,
@@ -1867,7 +1904,10 @@ try {
       card: Boolean(card),
       pluginCard: Boolean(body.querySelector('.arf-root')),
       text: card?.innerText.replace(/\\s+/g, ' ').trim() || '',
-      expand: card?.querySelector('[data-action="review-expand"]')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+      expand: expand?.textContent.replace(/\\s+/g, ' ').trim() || '',
+      expandVisible: Boolean(expand && !expand.hidden && getComputedStyle(expand).display !== 'none'),
+      expandInCard: Boolean(card?.querySelector('[data-action="review-expand"]')),
+      exitVisible: Boolean(exit && !exit.hidden && getComputedStyle(exit).display !== 'none'),
       reason: card?.querySelector('[data-review-reason-text]')?.textContent || '',
       commandTitle: card?.querySelector('.arf-compact-command-code')?.getAttribute('title') || '',
       rail: Boolean(card?.querySelector('.arf-rail')),
@@ -1880,8 +1920,13 @@ try {
   assert.equal(reviewCompact.hidden, false)
   assert.equal(reviewCompact.card, true)
   assert.equal(reviewCompact.pluginCard, false, 'the relay review card must not execute the plugin bundle')
-  assert.match(reviewCompact.text, /等待你的决定/)
-  assert.match(reviewCompact.text, /Auto review 拒绝了此调用/)
+  assert.equal(reviewCompact.layout.noStrip, true, 'the duplicated yellow banner must be gone')
+  assert.equal(reviewCompact.expandInCard, false, 'the review card must not carry its own fullscreen button')
+  assert.equal(reviewCompact.expandVisible, true, 'the fullscreen entry must be visible in the top bar')
+  assert.equal(reviewCompact.exitVisible, false)
+  assert.equal(reviewCompact.layout.topbarTitle, '会话正在等待你的决定')
+  assert.equal(reviewCompact.layout.topbarKicker, '会话被阻塞')
+  assert.doesNotMatch(reviewCompact.text, /等待你的决定/)
   assert.match(reviewCompact.expand, /全屏检查/)
   assert.match(reviewCompact.reason, /构建中继并写入工作区外的产物目录/)
   assert.equal(reviewCompact.commandTitle, reviewCommand)
@@ -1901,6 +1946,8 @@ try {
     `the compact command exceeds the card: ${JSON.stringify(reviewCompact.geometry)}`)
   assert.ok(reviewCompact.geometry.nativeWidth <= reviewCompact.geometry.stackWidth + 1,
     `the native card column exceeds the detail stack: ${JSON.stringify(reviewCompact.geometry)}`)
+  assert.ok(reviewCompact.geometry.cardClientWidth >= reviewCompact.geometry.bodyClientWidth - 1,
+    `the review card should use the sheet's full width: ${JSON.stringify(reviewCompact.geometry)}`)
   assert.equal(reviewCompact.forward.exists, true, 'the review card must expose its forward checkbox')
   assert.equal(reviewCompact.forward.checked, true, 'forward must default checked with defaultForward')
   assert.equal(reviewCompact.forward.disabled, false)
@@ -1913,11 +1960,23 @@ try {
   assert.equal(reviewCompact.layout.frameBackground, 'rgba(0, 0, 0, 0)',
     'the review card must not paint another card inside the sheet')
   assert.equal(reviewCompact.layout.frameShadow, 'none', 'the review card must not shadow another card inside the sheet')
-  assert.equal(reviewCompact.layout.expandInStrip, true, 'the fullscreen entry must sit in the top strip')
+  assert.equal(reviewCompact.layout.expandInTopbar, true, 'the fullscreen entry must sit in the top bar')
   assert.ok(reviewCompact.layout.expandTop < reviewCompact.layout.verdictTop,
     `the fullscreen entry must be above the review opinion: ${JSON.stringify(reviewCompact.layout)}`)
-  assert.ok(reviewCompact.layout.expandHeight >= 32,
+  assert.ok(reviewCompact.layout.expandHeight >= 40,
     `the fullscreen entry is too small to tap: ${JSON.stringify(reviewCompact.layout)}`)
+  assert.ok(reviewCompact.layout.titleFont >= 22,
+    `the sheet title is too small: ${JSON.stringify(reviewCompact.layout)}`)
+  assert.ok(reviewCompact.layout.verdictFont >= 16,
+    `the review body is too small: ${JSON.stringify(reviewCompact.layout)}`)
+  assert.ok(reviewCompact.layout.verdictLabelFont >= 14,
+    `the review label is too small: ${JSON.stringify(reviewCompact.layout)}`)
+  assert.ok(reviewCompact.layout.textareaFont >= 16,
+    `the note field is too small: ${JSON.stringify(reviewCompact.layout)}`)
+  assert.ok(reviewCompact.layout.buttonFont >= 16,
+    `the action label is too small: ${JSON.stringify(reviewCompact.layout)}`)
+  assert.ok(Math.abs(reviewCompact.layout.footerBottom - reviewCompact.layout.bodyBottom) <= 2,
+    `the action footer is not pinned to the sheet bottom: ${JSON.stringify(reviewCompact.layout)}`)
   assert.equal(reviewCompact.layout.footnoteText, '关闭详情不会处理请求，会话会继续保持阻塞')
   assert.equal(reviewCompact.layout.footnoteWhiteSpace, 'nowrap')
   assert.ok(reviewCompact.layout.footnoteLines <= 1,
@@ -1935,8 +1994,10 @@ try {
   assert.equal(await evaluate(`document.querySelector('#blockerDialogBody [data-review-forward]')?.checked`), true,
     'clicking the forward checkbox again must check it')
 
-  await evaluate(`document.querySelector('#blockerDialogBody [data-action="review-expand"]').click()`)
-  await sleep(240)
+  await evaluate(`document.querySelector('#blockerDialog [data-action="review-expand"]').click()`)
+  await sleep(400)
+  assert.ok((await evaluate('window.__reviewTransitions')) >= 1,
+    'expanding the review sheet must run a view transition')
   const reviewExpanded = await evaluate(`(() => {
     const dialog = document.querySelector('#blockerDialog');
     const body = document.querySelector('#blockerDialogBody');
@@ -1944,15 +2005,34 @@ try {
     const codeRows = [...card.querySelectorAll('.arf-code-row')];
     const layer = document.querySelector('#blockerLayer').getBoundingClientRect();
     const rect = card.getBoundingClientRect();
+    const bodyRect = body.getBoundingClientRect();
+    const topbar = dialog.querySelector('.blocker-topbar');
+    const expand = dialog.querySelector('.blocker-review-expand');
+    const exit = dialog.querySelector('.blocker-review-exit');
+    const title = dialog.querySelector('#blockerDialogTitle');
+    const kicker = dialog.querySelector('.blocker-topbar-kicker');
+    const verdictText = card.querySelector('.arf-verdict-text');
+    const textarea = card.querySelector('.arf-textarea');
+    const button = card.querySelector('.arf-btn');
+    const code = card.querySelector('.arf-code-viewport');
     return {
       fullscreen: dialog.classList.contains('is-fullscreen'),
       reviewFullscreen: dialog.classList.contains('is-review-fullscreen'),
       layerReviewFullscreen: document.querySelector('#blockerLayer').classList.contains('is-review-fullscreen'),
-      topbarDisplay: getComputedStyle(dialog.querySelector('.blocker-topbar')).display,
+      topbarDisplay: getComputedStyle(topbar).display,
       expanded: card.classList.contains('review-card--expanded'),
       pluginCard: Boolean(card.querySelector('.arf-root')),
-      title: card.querySelector('.arf-window-title')?.textContent || '',
-      exit: card.querySelector('[data-action="review-exit-fullscreen"]')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+      windowHeader: Boolean(card.querySelector('.arf-window-header')),
+      title: title?.textContent.trim() || '',
+      kicker: kicker?.textContent.trim() || '',
+      expandHidden: expand?.hidden === true,
+      exitVisible: Boolean(exit && !exit.hidden && getComputedStyle(exit).display !== 'none'),
+      exit: exit?.textContent.replace(/\\s+/g, ' ').trim() || '',
+      titleFont: title ? parseFloat(getComputedStyle(title).fontSize) : 0,
+      codeFont: code ? parseFloat(getComputedStyle(code).fontSize) : 0,
+      verdictFont: verdictText ? parseFloat(getComputedStyle(verdictText).fontSize) : 0,
+      textareaFont: textarea ? parseFloat(getComputedStyle(textarea).fontSize) : 0,
+      buttonFont: button ? parseFloat(getComputedStyle(button).fontSize) : 0,
       reason: card.querySelector('[data-review-reason-text]')?.textContent || '',
       originalToggle: card.querySelector('[data-action="review-toggle-original"]')?.textContent || '',
       command: card.querySelector('.arf-code-lines')?.textContent || '',
@@ -1965,10 +2045,14 @@ try {
       railText: card.querySelector('.arf-rail')?.innerText.replace(/\\s+/g, ' ').trim() || '',
       width: rect.width,
       height: rect.height,
+      cardTop: rect.top,
+      cardBottom: rect.bottom,
+      bodyTop: bodyRect.top,
+      bodyBottom: bodyRect.bottom,
       layerWidth: layer.width,
       layerHeight: layer.height,
       dialogHeight: dialog.getBoundingClientRect().height,
-      bodyHeight: body.getBoundingClientRect().height,
+      bodyHeight: bodyRect.height,
       stackHeight: body.querySelector('.blocker-detail-stack')?.getBoundingClientRect().height || 0,
       nativeHeight: body.querySelector('#blockerNativeCards')?.getBoundingClientRect().height || 0,
       footnoteDisplay: getComputedStyle(dialog.querySelector('.blocker-footnote')).display,
@@ -1982,10 +2066,14 @@ try {
   assert.equal(reviewExpanded.fullscreen, true)
   assert.equal(reviewExpanded.reviewFullscreen, true)
   assert.equal(reviewExpanded.layerReviewFullscreen, true)
-  assert.equal(reviewExpanded.topbarDisplay, 'none', 'the review fullscreen header replaces the generic sheet header')
+  assert.notEqual(reviewExpanded.topbarDisplay, 'none', 'the review topbar stays visible in fullscreen')
   assert.equal(reviewExpanded.expanded, true)
   assert.equal(reviewExpanded.pluginCard, false)
+  assert.equal(reviewExpanded.windowHeader, false, 'the review card must not add a second header')
   assert.equal(reviewExpanded.title, '检查命令')
+  assert.equal(reviewExpanded.kicker, '等待你的决定')
+  assert.equal(reviewExpanded.expandHidden, true)
+  assert.equal(reviewExpanded.exitVisible, true)
   assert.match(reviewExpanded.exit, /退出全屏/)
   assert.match(reviewExpanded.reason, /构建中继并写入工作区外的产物目录/)
   assert.match(reviewExpanded.originalToggle, /查看原文/)
@@ -2002,8 +2090,17 @@ try {
   assert.match(reviewExpanded.railText, /构建中继/)
   assert.match(reviewExpanded.railText, /将构建产物写到/)
   assert.ok(reviewExpanded.width <= reviewExpanded.layerWidth + 1)
-  assert.ok(reviewExpanded.height >= reviewExpanded.layerHeight - 1, JSON.stringify(reviewExpanded))
+  assert.ok(Math.abs(reviewExpanded.cardTop - reviewExpanded.bodyTop) <= 2,
+    `the review card must fill the body top: ${JSON.stringify(reviewExpanded)}`)
+  assert.ok(Math.abs(reviewExpanded.cardBottom - reviewExpanded.bodyBottom) <= 2,
+    `the review card must fill the body bottom: ${JSON.stringify(reviewExpanded)}`)
   assert.ok(reviewExpanded.documentWidth <= reviewExpanded.innerWidth)
+  assert.ok(reviewExpanded.titleFont >= 22, `the fullscreen title is too small: ${reviewExpanded.titleFont}`)
+  assert.ok(reviewExpanded.codeFont >= 14, `the command text is too small: ${reviewExpanded.codeFont}`)
+  assert.ok(reviewExpanded.verdictFont >= 16, `the review body is too small: ${reviewExpanded.verdictFont}`)
+  assert.ok(reviewExpanded.textareaFont >= 16, `the note field is too small: ${reviewExpanded.textareaFont}`)
+  assert.ok(reviewExpanded.buttonFont >= 16, `the action label is too small: ${reviewExpanded.buttonFont}`)
+  assert.notEqual(reviewExpanded.footnoteDisplay, 'none', 'the short blocker note stays visible in fullscreen')
   assert.equal(reviewExpanded.forwardLabel, '一并转交评审意见和 2 条批注')
   assert.equal(reviewExpanded.bodyOverflow, 'auto')
 
@@ -2033,30 +2130,42 @@ try {
   assert.equal(reviewEdited.note, reviewNote)
   assert.equal(reviewEdited.reject, '拒绝并发送说明')
 
-  await evaluate(`document.querySelector('#blockerDialogBody [data-action="review-exit-fullscreen"]').click()`)
-  await sleep(80)
+  await evaluate(`document.querySelector('#blockerDialog [data-action="review-exit-fullscreen"]').click()`)
+  await sleep(400)
   const reviewExited = await evaluate(`(() => {
     const dialog = document.querySelector('#blockerDialog');
     const card = document.querySelector('#blockerDialogBody .review-card');
+    const expand = dialog.querySelector('.blocker-review-expand');
+    const exit = dialog.querySelector('.blocker-review-exit');
     return {
       fullscreen: dialog.classList.contains('is-fullscreen'),
       reviewFullscreen: dialog.classList.contains('is-review-fullscreen'),
       topbarDisplay: getComputedStyle(dialog.querySelector('.blocker-topbar')).display,
+      title: dialog.querySelector('#blockerDialogTitle')?.textContent.trim() || '',
+      kicker: dialog.querySelector('.blocker-topbar-kicker')?.textContent.trim() || '',
+      expandVisible: Boolean(expand && !expand.hidden && getComputedStyle(expand).display !== 'none'),
+      exitVisible: Boolean(exit && !exit.hidden && getComputedStyle(exit).display !== 'none'),
       expanded: card?.classList.contains('review-card--expanded') === true,
       note: card?.querySelector('textarea[data-review-note]')?.value || '',
       reason: card?.querySelector('[data-review-reason-text]')?.textContent || '',
       annotations: (window.__reviewAnnotations || []).length,
       focusedExpand: document.activeElement?.getAttribute?.('data-action') === 'review-expand',
+      transitions: window.__reviewTransitions || 0,
     };
   })()`)
   assert.equal(reviewExited.fullscreen, false)
   assert.equal(reviewExited.reviewFullscreen, false)
   assert.notEqual(reviewExited.topbarDisplay, 'none')
+  assert.equal(reviewExited.title, '会话正在等待你的决定')
+  assert.equal(reviewExited.kicker, '会话被阻塞')
+  assert.equal(reviewExited.expandVisible, true)
+  assert.equal(reviewExited.exitVisible, false)
   assert.equal(reviewExited.expanded, false)
   assert.equal(reviewExited.note, reviewNote)
   assert.match(reviewExited.reason, /builds the relay/)
   assert.equal(reviewExited.annotations, 1, 'exiting must not request annotations again')
   assert.equal(reviewExited.focusedExpand, true, 'exiting returns focus to the fullscreen entry')
+  assert.ok(reviewExited.transitions >= 2, 'exiting the fullscreen sheet must run a view transition')
 
   const reviewDrag = await evaluate(`(() => {
     const dialog = document.querySelector('#blockerDialog');
@@ -2067,25 +2176,97 @@ try {
       pointerId: 21, pointerType: 'touch', isPrimary: true,
       clientX: rect.left + rect.width / 2, clientY: y, bubbles: true, cancelable: true,
     }));
+    const footer = () => {
+      const row = dialog.querySelector('.review-card .arf-action-row').getBoundingClientRect();
+      const body = document.querySelector('#blockerDialogBody').getBoundingClientRect();
+      return { actionBottom: row.bottom, bodyBottom: body.bottom };
+    };
     fire(grab, 'pointerdown', start);
+    fire(dialog, 'pointermove', start - 120);
+    const mid = footer();
     fire(dialog, 'pointermove', 0);
     fire(dialog, 'pointerup', 0);
+    return { mid };
+  })()`)
+  assert.ok(reviewDrag.mid.actionBottom <= reviewDrag.mid.bodyBottom + 2
+    && reviewDrag.mid.actionBottom >= reviewDrag.mid.bodyBottom - 2,
+  `the action footer must stay pinned while the sheet is dragged: ${JSON.stringify(reviewDrag.mid)}`)
+  await sleep(400)
+  const reviewDragged = await evaluate(`(() => {
+    const dialog = document.querySelector('#blockerDialog');
     return {
       fullscreen: dialog.classList.contains('is-fullscreen'),
       reviewFullscreen: dialog.classList.contains('is-review-fullscreen'),
       expanded: document.querySelector('#blockerDialogBody .review-card')?.classList.contains('review-card--expanded') === true,
       annotations: (window.__reviewAnnotations || []).length,
+      transitions: window.__reviewTransitions || 0,
     };
   })()`)
-  assert.equal(reviewDrag.fullscreen, true)
-  assert.equal(reviewDrag.reviewFullscreen, true)
-  assert.equal(reviewDrag.expanded, true)
-  assert.equal(reviewDrag.annotations, 1, 'dragging to fullscreen must reuse the loaded annotations')
+  assert.equal(reviewDragged.fullscreen, true)
+  assert.equal(reviewDragged.reviewFullscreen, true)
+  assert.equal(reviewDragged.expanded, true)
+  assert.equal(reviewDragged.annotations, 1, 'dragging to fullscreen must reuse the loaded annotations')
+  assert.ok(reviewDragged.transitions >= 3, 'dragging to fullscreen must run a view transition')
 
+  // Pulling the fullscreen card down returns to the compact sheet with the same gesture.
+  const reviewExitDrag = await evaluate(`(() => {
+    const dialog = document.querySelector('#blockerDialog');
+    const grab = dialog.querySelector('.blocker-grab');
+    const rect = dialog.getBoundingClientRect();
+    const start = rect.top + 12;
+    const fire = (target, type, y) => target.dispatchEvent(new PointerEvent(type, {
+      pointerId: 22, pointerType: 'touch', isPrimary: true,
+      clientX: rect.left + rect.width / 2, clientY: y, bubbles: true, cancelable: true,
+    }));
+    fire(grab, 'pointerdown', start);
+    fire(dialog, 'pointermove', start + 120);
+    const midTransform = dialog.style.transform;
+    fire(dialog, 'pointerup', start + 120);
+    return { midTransform };
+  })()`)
+  assert.match(reviewExitDrag.midTransform, /translateY/,
+    'dragging down from fullscreen should move the sheet before releasing')
+  await sleep(400)
+  const reviewDismissed = await evaluate(`(() => {
+    const dialog = document.querySelector('#blockerDialog');
+    const card = document.querySelector('#blockerDialogBody .review-card');
+    return {
+      fullscreen: dialog.classList.contains('is-fullscreen'),
+      reviewFullscreen: dialog.classList.contains('is-review-fullscreen'),
+      expanded: card?.classList.contains('review-card--expanded') === true,
+      title: dialog.querySelector('#blockerDialogTitle')?.textContent.trim() || '',
+      kicker: dialog.querySelector('.blocker-topbar-kicker')?.textContent.trim() || '',
+      transitions: window.__reviewTransitions || 0,
+    };
+  })()`)
+  assert.equal(reviewDismissed.fullscreen, false)
+  assert.equal(reviewDismissed.reviewFullscreen, false)
+  assert.equal(reviewDismissed.expanded, false)
+  assert.equal(reviewDismissed.title, '会话正在等待你的决定')
+  assert.equal(reviewDismissed.kicker, '会话被阻塞')
+  assert.ok(reviewDismissed.transitions >= 4, 'pulling the fullscreen card down must run a view transition')
+
+  await evaluate(`document.querySelector('#blockerDialog [data-action="review-expand"]').click()`)
+  await sleep(400)
+  assert.equal(await evaluate(`document.querySelector('#blockerDialog').classList.contains('is-review-fullscreen')`), true,
+    'the topbar entry must reopen the fullscreen inspector')
   await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`)
-  await sleep(60)
-  assert.equal(await evaluate(`document.querySelector('#blockerDialog').classList.contains('is-fullscreen')`), false)
-  assert.equal(await evaluate(`document.activeElement?.getAttribute?.('data-action') === 'review-expand'`), true)
+  await sleep(400)
+  const reviewEscaped = await evaluate(`(() => {
+    const dialog = document.querySelector('#blockerDialog');
+    return {
+      fullscreen: dialog.classList.contains('is-fullscreen'),
+      title: dialog.querySelector('#blockerDialogTitle')?.textContent.trim() || '',
+      kicker: dialog.querySelector('.blocker-topbar-kicker')?.textContent.trim() || '',
+      focusedExpand: document.activeElement?.getAttribute?.('data-action') === 'review-expand',
+      transitions: window.__reviewTransitions || 0,
+    };
+  })()`)
+  assert.equal(reviewEscaped.fullscreen, false)
+  assert.equal(reviewEscaped.title, '会话正在等待你的决定')
+  assert.equal(reviewEscaped.kicker, '会话被阻塞')
+  assert.equal(reviewEscaped.focusedExpand, true)
+  assert.ok(reviewEscaped.transitions >= 6, 'exiting with Escape must run a view transition')
 
   await evaluate(`document.querySelector('#blockerDialogBody [data-action="review-reject"]').click()`)
   await sleep(500)
