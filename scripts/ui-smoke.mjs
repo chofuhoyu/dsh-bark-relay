@@ -204,10 +204,6 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
       res.end(await readFile(HTML)); return
     }
-    if (pathname === `/relay/${TOKEN}/review-card.js`) {
-      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(await readFile(process.env.REVIEW_CARD_BUNDLE || join(ROOT, 'missing-review-card.js'))); return
-    }
     if (pathname === `/relay/${TOKEN}/review/note`) {
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
       res.end(JSON.stringify({ ok: true })); return
@@ -406,6 +402,14 @@ try {
     id: 'approval-ui-1', kind: 'approval', toolName: 'bash',
     reason: 'Auto review 拒绝了此调用：命令会修改 GitHub 仓库描述，但未获得改写元数据的授权。',
     callId: 'c1', createdAt: Date.now(),
+    review: {
+      protocol: 1, kind: 'review', sessionId: 'session-ui-smoke', callId: 'c1', toolName: 'bash',
+      reason: { raw: 'Auto review denied tool "bash": edits the repository description', reviewer: 'edits the repository description' },
+      command: 'node --check session.js',
+      translation: { status: 'ok', text: '修改仓库描述', targetLanguage: 'zh-CN' },
+      annotations: { status: 'skipped', targetLanguage: 'zh-CN' },
+      config: { protocol: 1, annotate: true, resolvedTargetLanguage: 'zh-CN' },
+    },
   }
   await evaluate(`(() => {
     window.__fixture.pending = ${JSON.stringify([approvalPending])};
@@ -428,6 +432,7 @@ try {
       blur: getComputedStyle(dialog).backdropFilter || '',
       appInert: document.querySelector('#sessionApp').inert === true,
       focused: document.activeElement === dialog,
+      pluginCard: Boolean(document.querySelector('.arf-root')),
       text: body.innerText.replace(/\\s+/g, ' ').trim(),
       closeLabel: document.querySelector('.blocker-close')?.getAttribute('aria-label') || '',
       closeText: document.querySelector('.blocker-close')?.textContent.replace(/\\s+/g, ' ').trim() || '',
@@ -444,6 +449,7 @@ try {
   assert.equal(blockerDetail.blur, 'none')
   assert.equal(blockerDetail.appInert, true)
   assert.equal(blockerDetail.focused, true)
+  assert.equal(blockerDetail.pluginCard, false, 'review snapshots must render with the relay web card')
   assert.match(blockerDetail.text, /待审批 · APPROVAL/)
   assert.match(blockerDetail.text, /需要你的批准/)
   assert.match(blockerDetail.text, /Auto review 拒绝了此调用/)
@@ -645,6 +651,76 @@ try {
   assert.equal(mobileBlocker.closeDisplay, 'none')
   assert.equal(mobileBlocker.grabDisplay, 'block')
   await screenshot('mobile-blocker-detail.png')
+
+  // The half-height cap is soft: dragging the grabber up resizes the sheet,
+  // and dragging to the top of the viewport enters full-screen mode. The exit
+  // control returns to the half sheet without closing the request.
+  const expandedBlocker = await evaluate(`(() => {
+    const dialog = document.querySelector('#blockerDialog');
+    const grab = document.querySelector('.blocker-grab');
+    const rect = dialog.getBoundingClientRect();
+    const baseHeight = rect.height;
+    const start = rect.top + 8;
+    const fire = (target, type, y) => target.dispatchEvent(new PointerEvent(type, {
+      pointerId: 8, pointerType: 'touch', isPrimary: true,
+      clientX: rect.left + rect.width / 2, clientY: y, bubbles: true, cancelable: true,
+    }));
+    fire(grab, 'pointerdown', start);
+    fire(dialog, 'pointermove', start - 120);
+    const midway = dialog.getBoundingClientRect().height;
+    fire(dialog, 'pointerup', start - 120);
+    const expandedAfterDrag = dialog.classList.contains('is-expanded');
+    const dialogRect = dialog.getBoundingClientRect();
+    const secondStart = dialogRect.top + 8;
+    fire(grab, 'pointerdown', secondStart);
+    fire(dialog, 'pointermove', 0);
+    fire(dialog, 'pointerup', 0);
+    const layerHeight = document.querySelector('#blockerLayer').clientHeight;
+    const close = dialog.querySelector('.blocker-close');
+    return {
+      baseHeight, midway, expanded: expandedAfterDrag,
+      dialogHeight: dialogRect.height,
+      hidden: document.querySelector('#blockerLayer').hidden,
+      fullscreen: {
+        active: dialog.classList.contains('is-fullscreen'),
+        height: dialog.getBoundingClientRect().height,
+        layerHeight,
+        closeDisplay: close ? getComputedStyle(close).display : '',
+        closeLabel: close?.querySelector('.blocker-close-label')?.textContent.trim() || '',
+        closeAria: close?.getAttribute('aria-label') || '',
+      },
+    };
+  })()`)
+  assert.ok(expandedBlocker.midway > expandedBlocker.baseHeight + 100,
+    `the grabber should resize the sheet upward: ${JSON.stringify(expandedBlocker)}`)
+  assert.equal(expandedBlocker.expanded, true)
+  assert.ok(expandedBlocker.dialogHeight > expandedBlocker.baseHeight + 100)
+  assert.equal(expandedBlocker.fullscreen.active, true, 'dragging to the top should enter full-screen mode')
+  assert.ok(expandedBlocker.fullscreen.height >= expandedBlocker.fullscreen.layerHeight - 1,
+    `full-screen mode should fill the viewport: ${JSON.stringify(expandedBlocker.fullscreen)}`)
+  assert.notEqual(expandedBlocker.fullscreen.closeDisplay, 'none', 'full-screen mode must expose an exit control')
+  assert.match(expandedBlocker.fullscreen.closeLabel, /退出全屏/)
+  assert.match(expandedBlocker.fullscreen.closeAria, /退出全屏/)
+  assert.equal(expandedBlocker.hidden, false, 'moving between sheet sizes keeps the request open')
+  await screenshot('mobile-blocker-fullscreen.png')
+  const blockerExitedFullscreen = await evaluate(`(() => {
+    const dialog = document.querySelector('#blockerDialog');
+    const close = dialog.querySelector('.blocker-close');
+    close?.click();
+    return {
+      layerHidden: document.querySelector('#blockerLayer').hidden,
+      fullscreen: dialog.classList.contains('is-fullscreen'),
+      height: dialog.getBoundingClientRect().height,
+      label: close?.querySelector('.blocker-close-label')?.textContent.trim() || '',
+      display: close ? getComputedStyle(close).display : '',
+    };
+  })()`)
+  assert.equal(blockerExitedFullscreen.layerHidden, false, 'exiting full-screen keeps the request open')
+  assert.equal(blockerExitedFullscreen.fullscreen, false)
+  assert.ok(blockerExitedFullscreen.height <= expandedBlocker.baseHeight + 1)
+  assert.match(blockerExitedFullscreen.label, /收起/)
+  assert.equal(blockerExitedFullscreen.display, 'none')
+  await sleep(60)
   await evaluate(`(() => {
     const dialog = document.querySelector('#blockerDialog');
     const grab = document.querySelector('.blocker-grab');
@@ -1636,162 +1712,6 @@ try {
   assert.match(dragResult.midway, /translateY/)
   assert.match(dragResult.beforeUp, /translateY/)
   assert.equal(await evaluate(`document.querySelector('#statsLayer').hidden`), true)
-
-  // Optional cross-plugin check: point REVIEW_CARD_BUNDLE at an installed
-  // dsh-auto-review-feedback lib/client.js to verify the relay mounts the real
-  // card bundle for an approval snapshot.
-  if (process.env.REVIEW_CARD_BUNDLE) {
-  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false })
-  const reviewConfig = {
-    protocol: 1,
-    enabled: true,
-    noteEnabled: true,
-    noteForNonReviewApprovals: false,
-    noteMaxChars: 2000,
-    forwardMode: 'ask',
-    defaultForward: true,
-    maxForwardChars: 8000,
-    targetLanguage: 'ui',
-    resolvedTargetLanguage: 'zh-CN',
-    showOriginal: true,
-    translate: true,
-    translateForForward: true,
-    annotate: true,
-    annotationTimeoutMs: 15000,
-    maxAnnotations: 8,
-    translationProvider: 'llm',
-    translationTimeoutMs: 10000,
-    reviewerReasonPattern: '^Auto review denied tool "(?<tool>[^"]+)"(?:: (?<reason>[\\s\\S]+))?$',
-  }
-  const reviewPending = {
-    id: 'review-a1',
-    kind: 'approval',
-    toolName: 'bash',
-    callId: 'c1',
-    reason: 'Auto review 拒绝了此调用：Deletes the build directory',
-    createdAt: Date.now(),
-    review: {
-      protocol: 1,
-      kind: 'review',
-      sessionId: 'session-ui-smoke',
-      callId: 'c1',
-      toolName: 'bash',
-      reason: {
-        raw: 'Auto review denied tool "bash": Deletes the build directory',
-        displayReason: { en: 'Auto review denied this call: Deletes the build directory', zh: 'Auto review 拒绝了此调用：Deletes the build directory' },
-        reviewer: 'Deletes the build directory',
-      },
-      command: 'rm -rf build/',
-      translation: {
-        status: 'ok',
-        text: [
-          '删除构建目录，并强制更新远端 main。',
-          '这条发布命令还会清理已有产物，并把工作区重置到远端分支；',
-          '如果没有确认过这次发布范围，请先补充说明再放行。',
-          '以上操作超出当前对话中已经明确授权的范围。',
-        ].join('\n'),
-        targetLanguage: 'zh-CN',
-      },
-      annotations: {
-        status: 'ok',
-        annotations: [{ start: 0, end: 12, quote: 'rm -rf build/', title: '删除目录', note: '这会删除构建目录' }],
-        targetLanguage: 'zh-CN',
-      },
-      config: reviewConfig,
-    },
-  }
-  await evaluate(`(() => {
-    const base = JSON.parse(JSON.stringify(window.__fixture));
-    base.revision = (base.revision || 1) + 1;
-    base.pending = [${JSON.stringify(reviewPending)}];
-    const socket = window.__sockets.filter((item) => item.readyState === 1).at(-1);
-    socket.emit({ type: 'view', view: base });
-  })()`)
-  await sleep(2500)
-  const reviewCard = await evaluate(`(() => {
-    const card = document.querySelector('.arf-root');
-    const native = document.querySelector('#blockerNativeCards .pending-card.kind-approval');
-    return {
-      card: Boolean(card),
-      text: card ? card.textContent.replace(/\\s+/g, ' ').trim().slice(0, 600) : '',
-      native: Boolean(native),
-      blockerOpen: document.querySelector('#blockerLayer')?.hidden === false,
-    };
-  })()`)
-  assert.equal(reviewCard.card, true, 'auto-review-feedback card did not mount on the relay page')
-  assert.match(reviewCard.text, /删除构建目录/)
-  assert.equal(reviewCard.native, false, 'the native approval card should yield to the plugin card')
-  assert.equal(reviewCard.blockerOpen, true)
-  await screenshot('desktop-review-card.png')
-  const inspectEntry = await evaluate(`(() => {
-    const button = document.querySelector('[data-arf-expand]');
-    return { tag: button?.tagName || '', text: button?.textContent.replace(/\\s+/g, ' ').trim() || '' };
-  })()`)
-  assert.equal(inspectEntry.tag, 'BUTTON', 'the compact card must expose a real full-screen button')
-  assert.match(inspectEntry.text, /全屏检查/)
-  await evaluate(`document.querySelector('[data-arf-expand]').click()`)
-  await sleep(650)
-  const reviewFullscreen = await evaluate(`(() => {
-    const overlay = document.querySelector('[data-arf-overlay]');
-    const layer = overlay?.getBoundingClientRect();
-    const main = document.querySelector('.main-col')?.getBoundingClientRect();
-    const sidebar = document.querySelector('#sidebar')?.getBoundingClientRect();
-    const code = document.querySelector('.arf-stage');
-    const title = document.querySelector('.arf-window-title');
-    return {
-      hasOverlay: Boolean(overlay),
-      left: layer?.left, top: layer?.top, width: layer?.width, height: layer?.height,
-      mainLeft: main?.left, mainTop: main?.top, mainWidth: main?.width, mainHeight: main?.height,
-      sidebarRight: sidebar?.right,
-      codeBackground: code ? getComputedStyle(code).backgroundColor : '',
-      title: title?.textContent || '',
-    };
-  })()`)
-  assert.equal(reviewFullscreen.hasOverlay, true)
-  assert.ok(Math.abs(reviewFullscreen.left - reviewFullscreen.mainLeft) <= 1,
-    `full-screen review did not stay in the session column: ${JSON.stringify(reviewFullscreen)}`)
-  assert.ok(Math.abs(reviewFullscreen.width - reviewFullscreen.mainWidth) <= 1,
-    `full-screen review did not fill the session column: ${JSON.stringify(reviewFullscreen)}`)
-  assert.ok(reviewFullscreen.sidebarRight <= reviewFullscreen.left + 1,
-    `full-screen review covered the relay sidebar: ${JSON.stringify(reviewFullscreen)}`)
-  assert.equal(reviewFullscreen.codeBackground, 'rgb(246, 241, 230)',
-    `the shell code surface did not use the demo palette: ${JSON.stringify(reviewFullscreen)}`)
-  assert.match(reviewFullscreen.title, /检查命令/)
-  await screenshot('desktop-review-card-fullscreen.png')
-  await evaluate(`document.querySelector('.arf-window-exit')?.click()`)
-  await sleep(300)
-  assert.equal(await evaluate(`Boolean(document.querySelector('.arf-verdict-more'))`), true,
-    'the long reviewer reason should keep its expand control')
-  await evaluate(`document.querySelector('.arf-verdict-more').click()`)
-  await sleep(180)
-  const reviewExpanded = await evaluate(`(() => {
-    const dialog = document.querySelector('#blockerDialog');
-    const sheet = dialog.getBoundingClientRect();
-    const note = document.querySelector('.arf-textarea')?.getBoundingClientRect();
-    const allow = document.querySelector('.arf-btn-primary')?.getBoundingClientRect();
-    const reject = document.querySelector('.arf-btn-reject')?.getBoundingClientRect();
-    return {
-      reading: Boolean(document.querySelector('.arf-root--reading')),
-      sheetHeight: sheet.height,
-      viewportHeight: innerHeight,
-      noteVisible: Boolean(note && note.top >= 0 && note.bottom <= innerHeight),
-      allowVisible: Boolean(allow && allow.top >= 0 && allow.bottom <= innerHeight),
-      rejectVisible: Boolean(reject && reject.top >= 0 && reject.bottom <= innerHeight),
-    };
-  })()`)
-  assert.equal(reviewExpanded.reading, true)
-  assert.ok(reviewExpanded.sheetHeight > 450 && reviewExpanded.sheetHeight <= reviewExpanded.viewportHeight * 0.84 + 1,
-    `the review sheet should grow for the expanded reason: ${JSON.stringify(reviewExpanded)}`)
-  assert.equal(reviewExpanded.noteVisible, true, `the note field should remain reachable: ${JSON.stringify(reviewExpanded)}`)
-  assert.equal(reviewExpanded.allowVisible, true, `allow should remain reachable: ${JSON.stringify(reviewExpanded)}`)
-  assert.equal(reviewExpanded.rejectVisible, true, `reject should remain reachable: ${JSON.stringify(reviewExpanded)}`)
-  await screenshot('desktop-review-card-expanded.png')
-  await evaluate(`document.querySelector('.arf-btn-reject')?.click()`)
-  await sleep(500)
-  const reviewSent = await evaluate(`window.__sent || []`)
-  assert.ok(reviewSent.some(message => message.type === 'answer' && message.payload?.outcome === 'rejected'),
-    'the plugin card did not answer through the relay bridge')
-  }
 
   // A repeat visit must show the browser-cached history even when the session
   // WebSocket has not delivered a view yet.

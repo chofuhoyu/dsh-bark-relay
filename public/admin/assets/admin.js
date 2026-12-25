@@ -3,6 +3,8 @@
  * One router and one shell cover the session directory, sessions, and management.
  */
 
+import { initTheme, renderThemeSettings } from '/relay/assets/theme.js';
+
 const VIEW_META = {
   sessions: { title: '会话', kicker: 'SESSIONS', desc: '选择一台在线的 DSH 实例，进入工作区继续已有会话，或新建一个会话。' },
   newSession: { title: '新建会话', kicker: 'NEW SESSION', desc: '选择工作区、审查模式和模型，创建一个不携带当前上下文的新会话。' },
@@ -11,7 +13,7 @@ const VIEW_META = {
   links: { title: '会话链接', kicker: 'SESSION LINKS', desc: '管理发送到 Bark 通知中的会话链接。链接默认脱敏显示，可随时重置或停用。' },
   storage: { title: '实例存储', kicker: 'SESSION STORAGE', desc: '查看中继为每台 DSH 实例保存的会话快照与占用空间，并清理单个会话、单台实例或全部缓存。' },
   audit: { title: '审计日志', kicker: 'AUDIT TRAIL', desc: '追踪账号操作、实例接入与链接变更。事件详情以 JSON 记录，便于核对与排查。' },
-  settings: { title: '设置', kicker: 'SETTINGS', desc: '管理管理员名称、中继公开地址、临时上传时限，以及通行密钥与登录会话。' },
+  settings: { title: '设置', kicker: 'SETTINGS', desc: '管理外观主题、管理员名称、中继公开地址、临时上传时限，以及通行密钥与登录会话。' },
 };
 
 const VIEW_PATHS = {
@@ -4089,6 +4091,19 @@ function renderSettings() {
     </div>
 
     <div class="settings-grid settings-single">
+      <section class="panel settings-panel appearance-panel" aria-labelledby="appearanceTitle">
+        <div class="panel-head">
+          <div class="panel-heading">
+            <span class="panel-kicker">APPEARANCE</span>
+            <h2 class="panel-title" id="appearanceTitle">外观与主题色</h2>
+            <p class="panel-sub">默认跟随系统深色模式，并提供五套主题色。外观偏好保存在当前浏览器，不影响中继服务或其他设备。</p>
+          </div>
+        </div>
+        <div class="panel-body">${renderThemeSettings()}</div>
+      </section>
+    </div>
+
+    <div class="settings-grid settings-single">
       <section class="panel settings-panel" aria-labelledby="adminAccountTitle">
         <div class="panel-head">
           <div class="panel-heading">
@@ -4874,6 +4889,7 @@ function wireStaticChrome() {
 }
 
 function init() {
+  initTheme();
   wireStaticChrome();
   boot();
 }

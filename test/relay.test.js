@@ -506,17 +506,8 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.match(link.url, new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/relay/[A-Za-z0-9_-]+$`))
   const token = link.token
 
-  // The instance uploads the auto-review-feedback client bundle; the session
-  // page can load it from its own link and forward notes through the same
-  // validation the plugin uses locally.
-  const cardSource = 'window.__ModuleLoader__.load({ id: "dsh-auto-review-feedback", factory: () => ({ apply() {} }) })'
-  const cardPut = await plugin.request('review.card.put', { source: cardSource })
-  assert.equal(cardPut.ok, true)
-  assert.match(cardPut.hash, /^[0-9a-f]{64}$/)
-  response = await sessionApi(`/relay/${token}/review-card.js`)
-  assert.equal(response.status, 200)
-  assert.match(response.headers.get('content-type') ?? '', /javascript/)
-  assert.equal(await response.text(), cardSource)
+  // The session page renders the review snapshot with the relay's own web
+  // card while notes still forward through the plugin's validation.
   response = await sessionPost(`/relay/${token}/review/note`, {
     callId: 'call-review', note: '不要删 build/，改用 pnpm clean。', forward: true, locale: 'zh-CN',
   })

@@ -1388,21 +1388,27 @@ img { max-width: 100%; }
   from { opacity: 0; transform: translateY(24px); }
   to { opacity: 1; transform: translateY(0); }
 }
-.blocker-dialog:has(.arf-root--reading) { max-height: 84dvh; }
-.blocker-dialog:has(.arf-root) .blocker-footnote { display: none; }
-.blocker-dialog:has(.arf-root) .blocker-dialog-body { padding-top: 12px; padding-bottom: 12px; }
-.blocker-dialog .arf-card--compact > .arf-strip { display: none; }
+.blocker-dialog.is-expanded { max-height: none; }
+.blocker-dialog.is-fullscreen {
+  height: 100dvh; height: var(--app-height, 100dvh);
+  max-height: none;
+  border-radius: 0;
+}
 .blocker-grab {
   display: none; flex: 0 0 auto;
   width: 38px; height: 4px; margin: 8px auto 0;
   border-radius: 999px; background: rgba(23, 38, 31, 0.24);
-  touch-action: none; cursor: grab;
+  touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none;
 }
 .blocker-topbar {
   flex: 0 0 auto;
   padding-top: 0;
   border-bottom: 1px solid rgba(23, 38, 31, 0.1);
   background: transparent;
+  touch-action: none; user-select: none; -webkit-user-select: none;
+}
+.blocker-dialog.is-fullscreen .blocker-topbar-inner {
+  padding-top: max(12px, env(safe-area-inset-top, 0px));
 }
 .blocker-topbar-inner {
   display: flex; align-items: center; gap: 16px;
@@ -1453,13 +1459,7 @@ img { max-width: 100%; }
 #blockerNativeCards {
   display: grid; gap: 18px;
 }
-#blockerNativeCards:empty,
-.review-card-host:empty { display: none; }
-.review-card-host {
-  display: grid; gap: 18px;
-  width: 100%; min-width: 0;
-}
-.review-card-slot { width: 100%; min-width: 0; }
+#blockerNativeCards:empty { display: none; }
 @media (min-width: 721px) {
   .blocker-detail-stack { margin-top: auto; margin-bottom: auto; }
 }
@@ -1878,4 +1878,5 @@ html.keyboard-open .queue-text { -webkit-line-clamp: 1; }
   .blocker-dialog { width: 100%; border-radius: 24px 24px 0 0; }
   .blocker-grab { display: block; }
   .blocker-close { display: none; }
+  .blocker-dialog.is-fullscreen .blocker-close { display: inline-flex; }
 }

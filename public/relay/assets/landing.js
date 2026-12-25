@@ -1,5 +1,9 @@
 /* DSH Relay — public status page health check */
 
+import { initTheme } from '/relay/assets/theme.js';
+
+initTheme();
+
 const card = document.querySelector('#statusCard');
 if (card) {
   const label = document.querySelector('#healthLabel');

@@ -1,0 +1,1975 @@
+/* DSH Relay — appearance themes.
+   Light mode keeps the original palette; dark mode and the theme palettes
+   redefine the shared tokens plus the few components that still carried
+   literal surface colors. Loaded after the page stylesheets. */
+
+:root {
+  --forest-bg: var(--forest);
+  --red-bg: var(--red);
+  --surface-card: rgba(255, 252, 245, 0.86);
+  --surface-muted: #f1ecdf;
+  --surface-hover: #ede8dc;
+  --surface-table-head: rgba(236, 230, 217, 0.48);
+  --on-accent: #fffaf4;
+  --ok: #155d43;
+  --ok-soft: #e1f0e1;
+  --warn: #7c5b1f;
+  --warn-soft: #f5e8c9;
+  --info: #2f5087;
+  --info-soft: #e2eaf8;
+  --neutral: #5d6c64;
+  --neutral-soft: #ecebe4;
+  --sidebar-bg-1: #0d3128;
+  --sidebar-bg-2: #0a2821;
+  --sidebar-bg-3: #08231d;
+  --sidebar-ink: #f1eddf;
+  --sidebar-ink-soft: #b9cec2;
+  --sidebar-ink-strong: #fffaf0;
+  --sidebar-muted: #83a092;
+  --sidebar-muted-2: #94b0a2;
+  --sidebar-line: rgba(243, 237, 222, 0.12);
+  --sidebar-line-strong: rgba(243, 237, 222, 0.2);
+}
+
+:root[data-color-scheme="light"] {
+  color-scheme: light;
+}
+
+:root[data-color-scheme="dark"] {
+  color-scheme: dark;
+  --paper: #0c1612;
+  --paper-deep: #080f0c;
+  --paper-light: #111d18;
+  --paper-white: #17251f;
+  --paper-soft: #0f1a15;
+  --ink: #edf4ee;
+  --ink-soft: #b9c9bd;
+  --muted: #8ea396;
+  --line: #273831;
+  --line-strong: #3a5146;
+  --forest: #8fd8b6;
+  --forest-bg: #1b4a3a;
+  --forest-deep: #0a2a23;
+  --forest-soft: #3a8c6e;
+  --lime: #c8e184;
+  --lime-soft: #20301a;
+  --orange: #d8613a;
+  --orange-deep: #ffb08c;
+  --orange-soft: #3a231a;
+  --blue: #9bbcff;
+  --blue-soft: #1d2b44;
+  --amber: #e4b662;
+  --amber-soft: #332711;
+  --red: #ff9d92;
+  --red-soft: #3a1d1a;
+  --red-bg: #b94338;
+  --mint: #1f3a2d;
+  --shadow: 0 22px 50px -34px rgba(0, 0, 0, 0.72), 0 2px 8px rgba(0, 0, 0, 0.4);
+  --shadow-soft: 0 10px 30px -22px rgba(0, 0, 0, 0.6);
+  --surface-card: color-mix(in srgb, var(--paper-white) 92%, transparent);
+  --surface-muted: color-mix(in srgb, var(--ink) 7%, var(--paper-white));
+  --surface-hover: color-mix(in srgb, var(--ink) 9%, var(--paper));
+  --surface-table-head: color-mix(in srgb, var(--ink) 7%, transparent);
+  --ok: #7bd5ac;
+  --ok-soft: #143324;
+  --warn: #e4b662;
+  --warn-soft: #332711;
+  --info: #9bbcff;
+  --info-soft: #1c2a44;
+  --neutral: #a5b5ad;
+  --neutral-soft: #1c2823;
+}
+
+/* Shared surfaces */
+
+:where([data-color-scheme="dark"]) body { background: var(--paper); }
+:where([data-color-scheme="dark"]) .app-shell {
+  background:
+    radial-gradient(ellipse 45% 38% at 90% 0%, color-mix(in srgb, var(--forest-soft) 16%, transparent), transparent 70%),
+    var(--paper);
+}
+:where([data-color-scheme="dark"]) .topbar {
+  background: color-mix(in srgb, var(--paper) 88%, transparent);
+  border-bottom-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .topbar-menu,
+:where([data-color-scheme="dark"]) .topbar-icon {
+  background: var(--surface-card);
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .icon-btn:hover,
+:where([data-color-scheme="dark"]) .topbar-logout:hover,
+:where([data-color-scheme="dark"]) .search-clear:hover,
+:where([data-color-scheme="dark"]) .modal-close:hover,
+:where([data-color-scheme="dark"]) .reveal-btn:hover,
+:where([data-color-scheme="dark"]) .composer-tool:hover:not(:disabled),
+:where([data-color-scheme="dark"]) .notice-close:hover {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+}
+:where([data-color-scheme="dark"]) .panel,
+:where([data-color-scheme="dark"]) .stat-card,
+:where([data-color-scheme="dark"]) .summary-strip,
+:where([data-color-scheme="dark"]) .directory-panel,
+:where([data-color-scheme="dark"]) .auth-card,
+:where([data-color-scheme="dark"]) .instance-card,
+:where([data-color-scheme="dark"]) .passkey-row,
+:where([data-color-scheme="dark"]) .remote-session,
+:where([data-color-scheme="dark"]) .create-choice,
+:where([data-color-scheme="dark"]) .todo-card,
+:where([data-color-scheme="dark"]) .pending-tag,
+:where([data-color-scheme="dark"]) .pending-tool-name,
+:where([data-color-scheme="dark"]) .pending-reason,
+:where([data-color-scheme="dark"]) .pending-context,
+:where([data-color-scheme="dark"]) .question-block,
+:where([data-color-scheme="dark"]) .option-item,
+:where([data-color-scheme="dark"]) .question-custom input,
+:where([data-color-scheme="dark"]) .composer-card,
+:where([data-color-scheme="dark"]) .attachment-chip,
+:where([data-color-scheme="dark"]) .queue-item,
+:where([data-color-scheme="dark"]) .blocker-close,
+:where([data-color-scheme="dark"]) .audit-entry.is-open,
+:where([data-color-scheme="dark"]) .settings-note,
+:where([data-color-scheme="dark"]) .version-pill,
+:where([data-color-scheme="dark"]) .generation-badge,
+:where([data-color-scheme="dark"]) .sessions-summary,
+:where([data-color-scheme="dark"]) .instance-offline-chip,
+:where([data-color-scheme="dark"]) .create-actions {
+  background: var(--surface-card);
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .data-table th,
+:where([data-color-scheme="dark"]) .audit-column-head {
+  background: var(--surface-table-head);
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .data-table td,
+:where([data-color-scheme="dark"]) .audit-entry,
+:where([data-color-scheme="dark"]) .recent-item,
+:where([data-color-scheme="dark"]) .storage-session,
+:where([data-color-scheme="dark"]) .skeleton-page .skel-row {
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .data-table tbody tr:hover,
+:where([data-color-scheme="dark"]) .data-table tr.row-muted,
+:where([data-color-scheme="dark"]) .row-disabled,
+:where([data-color-scheme="dark"]) .create-choice.is-disabled,
+:where([data-color-scheme="dark"]) .create-choice.is-disabled:hover,
+:where([data-color-scheme="dark"]) .audit-entry.is-open,
+:where([data-color-scheme="dark"]) .session-item.is-current,
+:where([data-color-scheme="dark"]) .question-block.is-skipped {
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+
+/* Buttons, fields, status */
+
+:where([data-color-scheme="dark"]) .btn-primary,
+:where([data-color-scheme="dark"]) .ticket-btn-primary,
+:where([data-color-scheme="dark"]) .ticket-avatar,
+:where([data-color-scheme="dark"]) .auth-rule.is-ok::before,
+:where([data-color-scheme="dark"]) .filter-chip.is-active,
+:where([data-color-scheme="dark"]) .totp-state-icon,
+:where([data-color-scheme="dark"]) .modal-secret-icon,
+:where([data-color-scheme="dark"]) .totp-step-num,
+:where([data-color-scheme="dark"]) .instance-card-avatar,
+:where([data-color-scheme="dark"]) .create-choice.is-selected .create-choice-indicator,
+:where([data-color-scheme="dark"]) .submit-answer-btn,
+:where([data-color-scheme="dark"]) .lock-link {
+  background: var(--forest-bg);
+}
+:where([data-color-scheme="dark"]) .btn-ghost {
+  background: color-mix(in srgb, var(--paper-white) 16%, transparent);
+  border-color: var(--line-strong);
+}
+:where([data-color-scheme="dark"]) .btn-ghost:hover {
+  background: var(--paper-white);
+  border-color: var(--line-strong);
+}
+:where([data-color-scheme="dark"]) .btn-soft,
+:where([data-color-scheme="dark"]) .chip,
+:where([data-color-scheme="dark"]) .kbd,
+:where([data-color-scheme="dark"]) code.kbd,
+:where([data-color-scheme="dark"]) .token-mono,
+:where([data-color-scheme="dark"]) .settings-note,
+:where([data-color-scheme="dark"]) .auth-hint-box,
+:where([data-color-scheme="dark"]) .reset-url-box,
+:where([data-color-scheme="dark"]) .totp-secret-line,
+:where([data-color-scheme="dark"]) .one-time-note.info,
+:where([data-color-scheme="dark"]) .composer-hint kbd {
+  background: var(--surface-muted);
+}
+:where([data-color-scheme="dark"]) .btn-soft:hover {
+  background: var(--surface-hover);
+}
+:where([data-color-scheme="dark"]) .btn-danger {
+  background: var(--red-bg);
+}
+:where([data-color-scheme="dark"]) .btn-danger:hover {
+  background: color-mix(in srgb, var(--red-bg) 82%, black);
+}
+:where([data-color-scheme="dark"]) .btn-danger-soft,
+:where([data-color-scheme="dark"]) .btn-outline-danger {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 38%, transparent);
+}
+:where([data-color-scheme="dark"]) .btn-accent:hover,
+:where([data-color-scheme="dark"]) .send-btn:hover:not(:disabled),
+:where([data-color-scheme="dark"]) .landing-btn-accent:hover {
+  background: color-mix(in srgb, var(--orange) 84%, black);
+}
+:where([data-color-scheme="dark"]) .input,
+:where([data-color-scheme="dark"]) .auth-form .input {
+  background: var(--paper-white);
+  border-color: var(--line-strong);
+}
+:where([data-color-scheme="dark"]) .input::placeholder,
+:where([data-color-scheme="dark"]) .composer-input::placeholder {
+  color: var(--muted);
+}
+:where([data-color-scheme="dark"]) .input:hover {
+  border-color: color-mix(in srgb, var(--line-strong) 70%, var(--ink));
+}
+:where([data-color-scheme="dark"]) .input:focus,
+:where([data-color-scheme="dark"]) .name-edit-input:focus {
+  border-color: var(--forest);
+  background: var(--paper-white);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--forest) 20%, transparent);
+}
+:where([data-color-scheme="dark"]) .input:disabled,
+:where([data-color-scheme="dark"]) .create-choice.is-disabled {
+  background: var(--surface-muted);
+}
+:where([data-color-scheme="dark"]) .name-edit-input:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+:where([data-color-scheme="dark"]) select.input {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23b9c9bd' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+:where([data-color-scheme="dark"]) .form-alert {
+  background: var(--red-soft);
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 32%, transparent);
+}
+:where([data-color-scheme="dark"]) .form-alert.success {
+  background: var(--ok-soft);
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 32%, transparent);
+}
+:where([data-color-scheme="dark"]) .form-alert.info {
+  background: var(--info-soft);
+  color: var(--info);
+  border-color: color-mix(in srgb, var(--info) 32%, transparent);
+}
+:where([data-color-scheme="dark"]) .form-alert.warning {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 32%, transparent);
+}
+:where([data-color-scheme="dark"]) .status-pill.tone-online,
+:where([data-color-scheme="dark"]) .status-pill.tone-unused,
+:where([data-color-scheme="dark"]) .status-pill.tone-active {
+  color: var(--ok);
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 32%, transparent);
+}
+:where([data-color-scheme="dark"]) .status-pill.tone-offline,
+:where([data-color-scheme="dark"]) .status-pill.tone-used,
+:where([data-color-scheme="dark"]) .status-pill.tone-neutral {
+  color: var(--neutral);
+  background: var(--neutral-soft);
+  border-color: color-mix(in srgb, var(--neutral) 26%, transparent);
+}
+:where([data-color-scheme="dark"]) .status-pill.tone-revoked {
+  color: var(--red);
+  background: var(--red-soft);
+  border-color: color-mix(in srgb, var(--red) 32%, transparent);
+}
+:where([data-color-scheme="dark"]) .status-pill.tone-expired {
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn) 32%, transparent);
+}
+:where([data-color-scheme="dark"]) .status-pill.tone-info {
+  color: var(--info);
+  background: var(--info-soft);
+  border-color: color-mix(in srgb, var(--info) 32%, transparent);
+}
+:where([data-color-scheme="dark"]) .status-pill.tone-accent {
+  color: var(--orange-deep);
+  background: var(--orange-soft);
+  border-color: color-mix(in srgb, var(--orange) 32%, transparent);
+}
+:where([data-color-scheme="dark"]) .chip-warning {
+  background: var(--orange-soft);
+  border-color: color-mix(in srgb, var(--orange) 34%, transparent);
+  color: var(--orange-deep);
+}
+:where([data-color-scheme="dark"]) .live-pill {
+  background: var(--surface-card);
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .live-pill:hover {
+  background: var(--paper-white);
+  border-color: var(--line-strong);
+}
+:where([data-color-scheme="dark"]) .live-pill[data-state="connecting"] {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 34%, transparent);
+  background: var(--warn-soft);
+}
+:where([data-color-scheme="dark"]) .live-pill[data-state="reconnecting"] {
+  color: var(--orange-deep);
+  border-color: color-mix(in srgb, var(--orange) 34%, transparent);
+  background: var(--orange-soft);
+}
+:where([data-color-scheme="dark"]) .nav-link.active {
+  background: color-mix(in srgb, var(--lime) 16%, transparent);
+  color: var(--lime);
+  box-shadow: 0 10px 24px -16px rgba(0, 0, 0, 0.7);
+}
+:where([data-color-scheme="dark"]) .nav-link.active .nav-count {
+  background: color-mix(in srgb, var(--lime) 18%, transparent);
+  color: var(--lime);
+}
+:where([data-color-scheme="dark"]) .audit-actor.actor-admin .actor-dot {
+  background: var(--forest);
+}
+
+/* Auth */
+
+:where([data-color-scheme="dark"]) .auth-panel {
+  background:
+    radial-gradient(ellipse 86% 56% at 100% 100%, color-mix(in srgb, var(--lime) 8%, transparent), transparent 68%),
+    radial-gradient(ellipse 60% 50% at 0% 0%, color-mix(in srgb, var(--paper-light) 70%, transparent), transparent 70%),
+    var(--paper);
+}
+:where([data-color-scheme="dark"]) .auth-card {
+  background: var(--surface-card);
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .auth-ticket {
+  background: var(--surface-card);
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .ticket-approval,
+:where([data-color-scheme="dark"]) .ticket-message {
+  background: linear-gradient(155deg, var(--surface-card), var(--surface-muted));
+}
+:where([data-color-scheme="dark"]) .auth-rule::before {
+  border-color: var(--line-strong);
+}
+:where([data-color-scheme="dark"]) .auth-rule.is-bad {
+  color: var(--red);
+}
+:where([data-color-scheme="dark"]) .auth-panel::before {
+  border-color: color-mix(in srgb, var(--ink) 10%, transparent);
+  box-shadow: 0 0 0 42px color-mix(in srgb, var(--ink) 3%, transparent), 0 0 0 84px color-mix(in srgb, var(--ink) 2%, transparent);
+}
+
+/* Overview and management */
+
+:where([data-color-scheme="dark"]) .quick-card {
+  background: linear-gradient(145deg, color-mix(in srgb, var(--orange) 22%, var(--paper-white)), color-mix(in srgb, var(--orange) 10%, var(--paper-white)));
+  border-color: color-mix(in srgb, var(--orange) 36%, transparent);
+}
+:where([data-color-scheme="dark"]) .quick-card::after {
+  border-color: color-mix(in srgb, var(--orange) 28%, transparent);
+  box-shadow: 0 0 0 24px color-mix(in srgb, var(--orange) 8%, transparent), 0 0 0 48px color-mix(in srgb, var(--orange) 5%, transparent);
+}
+:where([data-color-scheme="dark"]) .quick-kicker,
+:where([data-color-scheme="dark"]) .quick-step b {
+  color: var(--orange-deep);
+}
+:where([data-color-scheme="dark"]) .quick-card > p,
+:where([data-color-scheme="dark"]) .quick-step,
+:where([data-color-scheme="dark"]) .directory-panel-copy p:last-child,
+:where([data-color-scheme="dark"]) .public-url-line a,
+:where([data-color-scheme="dark"]) .recent-meta,
+:where([data-color-scheme="dark"]) .side-state-action,
+:where([data-color-scheme="dark"]) .settings-note,
+:where([data-color-scheme="dark"]) .instance-card-copy span,
+:where([data-color-scheme="dark"]) .remote-session-copy span,
+:where([data-color-scheme="dark"]) .remote-presence,
+:where([data-color-scheme="dark"]) .create-card-desc,
+:where([data-color-scheme="dark"]) .create-choice-copy > span:not(.remote-workspace-path),
+:where([data-color-scheme="dark"]) .create-actions-copy {
+  color: var(--ink-soft);
+}
+:where([data-color-scheme="dark"]) .quick-step b {
+  background: color-mix(in srgb, var(--paper-white) 60%, transparent);
+}
+:where([data-color-scheme="dark"]) .memory-track,
+:where([data-color-scheme="dark"]) .skeleton,
+:where([data-color-scheme="dark"]) .instance-avatar,
+:where([data-color-scheme="dark"]) .remote-session-empty {
+  background: var(--surface-muted);
+}
+:where([data-color-scheme="dark"]) .memory-track {
+  background: var(--surface-muted);
+}
+:where([data-color-scheme="dark"]) .skeleton::after {
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--paper-white) 35%, transparent), transparent);
+}
+:where([data-color-scheme="dark"]) .empty-icon {
+  border-color: color-mix(in srgb, var(--lime) 32%, transparent);
+}
+:where([data-color-scheme="dark"]) .empty-icon.orange {
+  border-color: color-mix(in srgb, var(--orange) 32%, transparent);
+}
+:where([data-color-scheme="dark"]) .metric-value.ok,
+:where([data-color-scheme="dark"]) .remote-presence.is-online {
+  color: var(--ok);
+}
+:where([data-color-scheme="dark"]) .remote-presence.is-online i,
+:where([data-color-scheme="dark"]) .remote-session-dot.is-running {
+  background: var(--ok);
+}
+:where([data-color-scheme="dark"]) .remote-session-dot {
+  background: var(--line-strong);
+}
+:where([data-color-scheme="dark"]) .remote-workspace:hover,
+:where([data-color-scheme="dark"]) .instance-card:hover,
+:where([data-color-scheme="dark"]) .remote-session:hover,
+:where([data-color-scheme="dark"]) .create-choice:hover {
+  background: var(--paper-white);
+  border-color: var(--line-strong);
+}
+:where([data-color-scheme="dark"]) .instance-card.is-active {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--lime) 14%, var(--paper-white)) 0%, var(--paper-white) 100%);
+  border-color: color-mix(in srgb, var(--lime) 45%, transparent);
+}
+:where([data-color-scheme="dark"]) .instance-card:nth-child(3n+2) .instance-card-avatar {
+  background: var(--forest-soft);
+}
+:where([data-color-scheme="dark"]) .instance-card:nth-child(3n) .instance-card-avatar {
+  background: color-mix(in srgb, var(--orange) 55%, var(--forest-deep));
+}
+:where([data-color-scheme="dark"]) .directory-panel-head {
+  background:
+    radial-gradient(ellipse 55% 160% at 100% 0%, color-mix(in srgb, var(--lime) 10%, transparent), transparent 70%),
+    color-mix(in srgb, var(--ink) 3%, transparent);
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .create-selected-workspace {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--lime) 12%, var(--paper-white)) 0%, var(--paper-white) 100%);
+  border-color: color-mix(in srgb, var(--lime) 35%, transparent);
+}
+:where([data-color-scheme="dark"]) .create-choice.is-selected {
+  background: var(--lime-soft);
+  border-color: color-mix(in srgb, var(--lime) 45%, transparent);
+}
+:where([data-color-scheme="dark"]) .create-choice-indicator {
+  background: var(--paper-white);
+  border-color: var(--line-strong);
+}
+:where([data-color-scheme="dark"]) .create-workspace-icon {
+  background: color-mix(in srgb, var(--paper-white) 80%, transparent);
+}
+:where([data-color-scheme="dark"]) .create-model-badge {
+  background: var(--surface-muted);
+  color: var(--ink-soft);
+}
+:where([data-color-scheme="dark"]) .create-model-badge.tone-info {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+:where([data-color-scheme="dark"]) .create-model-badge.tone-success {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+:where([data-color-scheme="dark"]) .create-model-badge.tone-warning {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+:where([data-color-scheme="dark"]) .create-risk-note,
+:where([data-color-scheme="dark"]) .confirm-warning {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 32%, transparent);
+}
+:where([data-color-scheme="dark"]) .active-filter-chip {
+  background: var(--amber-soft);
+  border-color: color-mix(in srgb, var(--warn) 36%, transparent);
+  color: var(--warn);
+}
+:where([data-color-scheme="dark"]) .active-filter-chip button {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+}
+:where([data-color-scheme="dark"]) .audit-detail {
+  background: var(--surface-muted);
+}
+:where([data-color-scheme="dark"]) .totp-state-box {
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 30%, transparent);
+}
+:where([data-color-scheme="dark"]) .totp-state-box.is-off {
+  background: var(--surface-muted);
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .totp-state-box.is-off .totp-state-icon {
+  background: var(--surface-hover);
+  color: var(--ink-soft);
+}
+:where([data-color-scheme="dark"]) .qr-card {
+  background: var(--paper-white);
+}
+:where([data-color-scheme="dark"]) .qr-fallback {
+  background: var(--surface-muted);
+}
+:where([data-color-scheme="dark"]) .session-ua {
+  color: var(--muted);
+}
+:where([data-color-scheme="dark"]) .remote-workspace.is-active {
+  background: var(--lime-soft);
+  border-color: color-mix(in srgb, var(--lime) 42%, transparent);
+}
+:where([data-color-scheme="dark"]) .remote-workspace-icon {
+  background: color-mix(in srgb, var(--paper-white) 80%, transparent);
+}
+:where([data-color-scheme="dark"]) .one-time-note {
+  color: var(--orange-deep);
+}
+:where([data-color-scheme="dark"]) .one-time-note.info {
+  color: var(--ink-soft);
+}
+:where([data-color-scheme="dark"]) .modal-card {
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .btn-outline-danger:hover,
+:where([data-color-scheme="dark"]) .btn-danger-soft:hover {
+  background: var(--red-soft);
+}
+
+/* Session view */
+
+html:where([data-color-scheme="dark"]) {
+  background: var(--paper);
+}
+:where([data-color-scheme="dark"]) body.relay-body {
+  background:
+    radial-gradient(ellipse 44% 54% at 8% 0%, color-mix(in srgb, var(--lime) 8%, transparent), transparent 62%),
+    radial-gradient(ellipse 48% 58% at 95% 100%, color-mix(in srgb, var(--orange) 9%, transparent), transparent 64%),
+    var(--paper-deep);
+}
+:where([data-color-scheme="dark"]) .relay-app {
+  background:
+    radial-gradient(ellipse 65% 38% at 100% 0%, color-mix(in srgb, var(--lime) 8%, transparent), transparent 66%),
+    linear-gradient(180deg, var(--paper-light) 0%, var(--paper) 100%);
+  border-left-color: color-mix(in srgb, var(--ink) 6%, transparent);
+  border-right-color: var(--line);
+  box-shadow: 0 38px 100px -36px rgba(0, 0, 0, 0.68);
+}
+:where([data-color-scheme="dark"]) .relay-header {
+  background: color-mix(in srgb, var(--paper) 88%, transparent);
+  border-bottom-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .relay-status {
+  background: var(--surface-card);
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .relay-status[data-state="live"] {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 32%, transparent);
+  background: var(--ok-soft);
+}
+:where([data-color-scheme="dark"]) .relay-status[data-state="offline"] {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 32%, transparent);
+  background: var(--warn-soft);
+}
+:where([data-color-scheme="dark"]) .relay-status[data-state="reconnecting"] {
+  color: var(--orange-deep);
+  border-color: color-mix(in srgb, var(--orange) 32%, transparent);
+  background: var(--orange-soft);
+}
+:where([data-color-scheme="dark"]) .relay-status[data-state="connecting"] {
+  color: var(--neutral);
+}
+:where([data-color-scheme="dark"]) .relay-status[data-state="revoked"] {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 32%, transparent);
+  background: var(--red-soft);
+}
+:where([data-color-scheme="dark"]) .relay-status[data-state="live"] .status-dot {
+  background: var(--ok);
+}
+:where([data-color-scheme="dark"]) .relay-status[data-state="live"] .status-dot::after {
+  border-color: color-mix(in srgb, var(--ok) 48%, transparent);
+}
+:where([data-color-scheme="dark"]) .relay-status[data-state="offline"] .status-dot {
+  background: var(--warn);
+}
+:where([data-color-scheme="dark"]) .relay-status[data-state="revoked"] .status-dot {
+  background: var(--red);
+}
+:where([data-color-scheme="dark"]) .connection-strip {
+  background: linear-gradient(90deg, var(--orange-soft) 0%, color-mix(in srgb, var(--orange) 22%, var(--paper-white)) 100%);
+  border-bottom-color: color-mix(in srgb, var(--orange) 32%, transparent);
+  color: var(--orange-deep);
+}
+:where([data-color-scheme="dark"]) .connection-strip.is-syncing {
+  background: linear-gradient(90deg, var(--ok-soft) 0%, color-mix(in srgb, var(--ok) 18%, var(--paper-white)) 100%);
+  border-bottom-color: color-mix(in srgb, var(--ok) 30%, transparent);
+  color: var(--ok);
+}
+:where([data-color-scheme="dark"]) .offline-banner {
+  border-color: color-mix(in srgb, var(--warn) 34%, transparent);
+  background: linear-gradient(140deg, var(--warn-soft) 0%, color-mix(in srgb, var(--warn) 14%, var(--paper-white)) 100%);
+  color: var(--warn);
+  box-shadow: 0 12px 25px -22px rgba(0, 0, 0, 0.6);
+}
+:where([data-color-scheme="dark"]) .offline-icon {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: var(--warn);
+}
+:where([data-color-scheme="dark"]) .offline-banner p {
+  color: var(--warn);
+}
+:where([data-color-scheme="dark"]) .main-stage::before {
+  background-image: radial-gradient(color-mix(in srgb, var(--ink) 10%, transparent) 0.75px, transparent 0.75px);
+}
+:where([data-color-scheme="dark"]) .load-older-btn {
+  background: var(--surface-card);
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .load-older-btn:hover:not(:disabled) {
+  background: var(--paper-white);
+  border-color: var(--line-strong);
+}
+:where([data-color-scheme="dark"]) .history-error {
+  color: var(--red);
+}
+:where([data-color-scheme="dark"]) .skeleton-day,
+:where([data-color-scheme="dark"]) .skeleton-avatar {
+  background: var(--surface-muted);
+}
+:where([data-color-scheme="dark"]) .skeleton-lines {
+  background: var(--surface-muted);
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .skeleton-bubble.user .skeleton-lines {
+  background: var(--surface-hover);
+}
+:where([data-color-scheme="dark"]) .skeleton-lines i {
+  background: linear-gradient(90deg, var(--surface-muted) 0%, var(--surface-hover) 50%, var(--surface-muted) 100%);
+  background-size: 200% 100%;
+}
+:where([data-color-scheme="dark"]) .empty-thread-icon {
+  border-color: color-mix(in srgb, var(--lime) 30%, transparent);
+  box-shadow: 0 18px 34px -22px rgba(0, 0, 0, 0.55);
+}
+:where([data-color-scheme="dark"]) .empty-thread-icon.is-muted {
+  border-color: color-mix(in srgb, var(--amber) 30%, transparent);
+  color: var(--warn);
+}
+:where([data-color-scheme="dark"]) .day-divider::before,
+:where([data-color-scheme="dark"]) .day-divider::after {
+  background: linear-gradient(90deg, transparent, var(--line));
+}
+:where([data-color-scheme="dark"]) .day-divider::after {
+  background: linear-gradient(90deg, var(--line), transparent);
+}
+:where([data-color-scheme="dark"]) .day-divider span {
+  background: var(--surface-card);
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .msg-delivery.is-accepted,
+:where([data-color-scheme="dark"]) .msg-delivery.is-steering {
+  color: var(--ok);
+}
+:where([data-color-scheme="dark"]) .msg-delivery.is-queued {
+  color: var(--warn);
+}
+:where([data-color-scheme="dark"]) .msg-queue-steer {
+  background: var(--orange-soft);
+  border-color: color-mix(in srgb, var(--orange) 34%, transparent);
+  color: var(--orange-deep);
+}
+:where([data-color-scheme="dark"]) .msg-queue-steer:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--orange) 22%, var(--paper-white));
+}
+:where([data-color-scheme="dark"]) .bubble-assistant {
+  background: var(--surface-card);
+  border-color: var(--line);
+  box-shadow: 0 16px 34px -28px rgba(0, 0, 0, 0.6), 0 2px 5px rgba(0, 0, 0, 0.2);
+}
+:where([data-color-scheme="dark"]) .system-notice {
+  background: var(--surface-muted);
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .system-notice.is-error {
+  background: var(--red-soft);
+  border-color: color-mix(in srgb, var(--red) 30%, transparent);
+  color: var(--red);
+}
+:where([data-color-scheme="dark"]) .context-summary:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+:where([data-color-scheme="dark"]) .context-title,
+:where([data-color-scheme="dark"]) .context-source,
+:where([data-color-scheme="dark"]) .context-headline {
+  color: var(--muted);
+}
+:where([data-color-scheme="dark"]) .context-body {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  border-color: color-mix(in srgb, var(--ink) 9%, transparent);
+}
+:where([data-color-scheme="dark"]) .context-group-body .context-disclosure {
+  border-top-color: color-mix(in srgb, var(--ink) 8%, transparent);
+}
+:where([data-color-scheme="dark"]) .process-card {
+  background: var(--surface-card);
+  border-color: var(--line);
+  box-shadow: var(--shadow-soft);
+}
+:where([data-color-scheme="dark"]) .process-card.is-running {
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+}
+:where([data-color-scheme="dark"]) .process-card.is-blocked {
+  border-color: color-mix(in srgb, var(--orange) 45%, transparent);
+  background: color-mix(in srgb, var(--orange) 8%, var(--surface-card));
+}
+:where([data-color-scheme="dark"]) .process-card[open] {
+  background: var(--paper-white);
+  border-color: var(--line-strong);
+}
+:where([data-color-scheme="dark"]) .process-summary:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+:where([data-color-scheme="dark"]) .process-icon {
+  background: color-mix(in srgb, var(--lime) 14%, var(--paper-white));
+}
+:where([data-color-scheme="dark"]) .process-card.is-running .process-icon {
+  background: var(--amber-soft);
+  color: var(--warn);
+}
+:where([data-color-scheme="dark"]) .process-card.is-blocked .process-icon {
+  background: var(--orange-soft);
+  color: var(--orange-deep);
+}
+:where([data-color-scheme="dark"]) .process-body,
+:where([data-color-scheme="dark"]) .tool-body {
+  background: var(--surface-muted);
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .msg-row.is-blocker {
+  --blocker-border: color-mix(in srgb, var(--orange) 40%, transparent);
+  --blocker-soft: color-mix(in srgb, var(--orange) 12%, var(--paper-white));
+  --blocker-ink: var(--orange-deep);
+  --blocker-detail: var(--ink-soft);
+}
+:where([data-color-scheme="dark"]) .msg-row.is-blocker.kind-question {
+  --blocker-border: color-mix(in srgb, var(--lime) 40%, transparent);
+  --blocker-soft: color-mix(in srgb, var(--lime) 12%, var(--paper-white));
+  --blocker-ink: var(--forest);
+  --blocker-detail: var(--ink-soft);
+}
+:where([data-color-scheme="dark"]) .blocker-branch-line {
+  border-color: color-mix(in srgb, var(--orange) 42%, transparent);
+}
+:where([data-color-scheme="dark"]) .msg-row.is-blocker.kind-question .blocker-branch-line {
+  border-color: color-mix(in srgb, var(--forest) 40%, transparent);
+}
+:where([data-color-scheme="dark"]) .blocker-summary {
+  background: linear-gradient(155deg, color-mix(in srgb, var(--paper-white) 96%, transparent) 0%, var(--blocker-soft) 100%);
+  box-shadow: 0 14px 30px -27px rgba(0, 0, 0, 0.65);
+}
+:where([data-color-scheme="dark"]) .blocker-summary:hover {
+  box-shadow: 0 18px 36px -27px rgba(0, 0, 0, 0.6);
+}
+:where([data-color-scheme="dark"]) .msg-row.is-blocker.kind-question .blocker-summary-icon {
+  background: var(--forest-bg);
+  color: var(--lime);
+}
+:where([data-color-scheme="dark"]) .blocker-summary-top time,
+:where([data-color-scheme="dark"]) .msg-row.is-blocker.kind-question .blocker-summary-top time {
+  color: var(--muted);
+}
+:where([data-color-scheme="dark"]) .blocker-summary-tool {
+  border-color: var(--line);
+  background: var(--surface-card);
+  color: var(--ink-soft);
+}
+:where([data-color-scheme="dark"]) .md code {
+  border-color: var(--line);
+  background: var(--surface-muted);
+  color: var(--orange-deep);
+}
+:where([data-color-scheme="dark"]) .md a {
+  text-decoration-color: color-mix(in srgb, var(--forest) 38%, transparent);
+}
+:where([data-color-scheme="dark"]) .md-table-wrap {
+  background: var(--surface-card);
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .md-table-wrap tbody tr:nth-child(even) td {
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+:where([data-color-scheme="dark"]) .file-attachment,
+:where([data-color-scheme="dark"]) .file-attachment.is-local:hover {
+  background: var(--surface-muted);
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .file-attachment:hover {
+  background: var(--paper-white);
+  border-color: var(--line-strong);
+}
+:where([data-color-scheme="dark"]) .file-icon {
+  background: color-mix(in srgb, var(--lime) 14%, var(--paper-white));
+}
+:where([data-color-scheme="dark"]) .tool-card {
+  background: var(--surface-card);
+  border-color: var(--line);
+  box-shadow: var(--shadow-soft);
+}
+:where([data-color-scheme="dark"]) .tool-card.is-running {
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+}
+:where([data-color-scheme="dark"]) .tool-card.is-error {
+  border-color: color-mix(in srgb, var(--red) 45%, transparent);
+}
+:where([data-color-scheme="dark"]) .tool-card[open] {
+  background: var(--paper-white);
+  border-color: var(--line-strong);
+}
+:where([data-color-scheme="dark"]) .tool-summary:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+:where([data-color-scheme="dark"]) .tool-icon {
+  background: color-mix(in srgb, var(--lime) 14%, var(--paper-white));
+}
+:where([data-color-scheme="dark"]) .tool-card.is-running .tool-icon {
+  background: var(--amber-soft);
+  color: var(--warn);
+}
+:where([data-color-scheme="dark"]) .tool-card.is-error .tool-icon {
+  background: var(--red-soft);
+  color: var(--red);
+}
+:where([data-color-scheme="dark"]) .tool-status {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+:where([data-color-scheme="dark"]) .tool-status.is-running {
+  background: var(--amber-soft);
+  color: var(--warn);
+}
+:where([data-color-scheme="dark"]) .tool-status.is-error {
+  background: var(--red-soft);
+  color: var(--red);
+}
+:where([data-color-scheme="dark"]) .tool-pending {
+  color: var(--warn);
+}
+:where([data-color-scheme="dark"]) .scroll-bottom {
+  background: var(--surface-card);
+  border-color: var(--line-strong);
+}
+:where([data-color-scheme="dark"]) .scroll-bottom:hover {
+  background: var(--paper-white);
+}
+:where([data-color-scheme="dark"]) .bottom-dock {
+  background: linear-gradient(180deg, var(--paper-soft) 0%, var(--paper) 55%, var(--paper-deep) 100%);
+  border-top-color: var(--line);
+  box-shadow: 0 -16px 36px -32px rgba(0, 0, 0, 0.65);
+}
+:where([data-color-scheme="dark"]) .pending-card {
+  border-color: color-mix(in srgb, var(--orange) 45%, transparent);
+  background: linear-gradient(155deg, color-mix(in srgb, var(--orange) 18%, var(--paper-white)) 0%, color-mix(in srgb, var(--orange) 10%, var(--paper-white)) 100%);
+  box-shadow: 0 16px 34px -26px rgba(0, 0, 0, 0.65);
+}
+:where([data-color-scheme="dark"]) .pending-card.kind-question {
+  border-color: color-mix(in srgb, var(--lime) 42%, transparent);
+  background: linear-gradient(155deg, color-mix(in srgb, var(--lime) 14%, var(--paper-white)) 0%, color-mix(in srgb, var(--lime) 7%, var(--paper-white)) 100%);
+}
+:where([data-color-scheme="dark"]) .kind-question .pending-icon {
+  background: var(--forest-bg);
+  color: var(--lime);
+}
+:where([data-color-scheme="dark"]) .pending-kicker {
+  color: var(--orange-deep);
+}
+:where([data-color-scheme="dark"]) .kind-question .pending-kicker {
+  color: var(--forest);
+}
+:where([data-color-scheme="dark"]) .pending-kicker time,
+:where([data-color-scheme="dark"]) .kind-question .pending-kicker time {
+  color: var(--muted);
+}
+:where([data-color-scheme="dark"]) .pending-tag {
+  background: color-mix(in srgb, var(--paper-white) 20%, transparent);
+  border-color: color-mix(in srgb, var(--orange) 34%, transparent);
+  color: var(--orange-deep);
+}
+:where([data-color-scheme="dark"]) .kind-question .pending-tag {
+  color: var(--forest);
+  border-color: color-mix(in srgb, var(--lime) 34%, transparent);
+}
+:where([data-color-scheme="dark"]) .pending-subhead {
+  color: var(--ink-soft);
+}
+:where([data-color-scheme="dark"]) .pending-tool-name {
+  border-color: var(--line);
+  background: var(--surface-card);
+  color: var(--ink-soft);
+}
+:where([data-color-scheme="dark"]) .pending-reason {
+  border-color: var(--line);
+  background: var(--surface-card);
+  color: var(--ink-soft);
+}
+:where([data-color-scheme="dark"]) .pending-context {
+  border-color: var(--line);
+  background: var(--surface-card);
+}
+:where([data-color-scheme="dark"]) .pending-context summary {
+  color: var(--ink-soft);
+}
+:where([data-color-scheme="dark"]) .pending-context pre {
+  border-top-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .pending-dock {
+  border-color: color-mix(in srgb, var(--orange) 32%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--orange) 16%, var(--paper-white)) 0%, color-mix(in srgb, var(--orange) 22%, var(--paper)) 100%);
+  box-shadow: 0 20px 42px -30px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+:where([data-color-scheme="dark"]) .pending-card.kind-question .pending-dock {
+  border-color: color-mix(in srgb, var(--lime) 30%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--lime) 14%, var(--paper-white)) 0%, color-mix(in srgb, var(--lime) 18%, var(--paper)) 100%);
+  box-shadow: 0 20px 42px -30px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+:where([data-color-scheme="dark"]) .approval-allow {
+  background: linear-gradient(180deg, var(--forest-bg) 0%, var(--forest-deep) 100%);
+  color: #f8f4e6;
+  box-shadow: 0 12px 24px -16px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+:where([data-color-scheme="dark"]) .approval-allow:hover:not(:disabled) {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--forest-bg) 80%, var(--forest-soft)) 0%, var(--forest-deep) 100%);
+}
+:where([data-color-scheme="dark"]) .approval-reject {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--paper-white) 80%, transparent) 0%, var(--surface-muted) 100%);
+  border-color: color-mix(in srgb, var(--orange) 35%, transparent);
+  color: var(--orange-deep);
+}
+:where([data-color-scheme="dark"]) .approval-reject:hover:not(:disabled) {
+  background: var(--paper-white);
+  border-color: color-mix(in srgb, var(--orange) 55%, transparent);
+}
+:where([data-color-scheme="dark"]) .pending-hint,
+:where([data-color-scheme="dark"]) .pending-card.kind-question .pending-hint {
+  color: var(--muted);
+}
+:where([data-color-scheme="dark"]) .pending-error {
+  border-color: color-mix(in srgb, var(--red) 30%, transparent);
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+  color: var(--red);
+}
+:where([data-color-scheme="dark"]) .pending-status-line {
+  color: var(--ok);
+}
+:where([data-color-scheme="dark"]) .question-block {
+  border-color: color-mix(in srgb, var(--lime) 16%, transparent);
+}
+:where([data-color-scheme="dark"]) .question-block.is-skipped {
+  border-color: color-mix(in srgb, var(--lime) 34%, transparent);
+}
+:where([data-color-scheme="dark"]) .question-index {
+  background: var(--lime-soft);
+  color: var(--forest);
+}
+:where([data-color-scheme="dark"]) .question-tag,
+:where([data-color-scheme="dark"]) .question-detail,
+:where([data-color-scheme="dark"]) .question-progress {
+  color: var(--muted);
+}
+:where([data-color-scheme="dark"]) .question-progress.is-ready {
+  color: var(--ok);
+}
+:where([data-color-scheme="dark"]) .skip-btn {
+  border-color: color-mix(in srgb, var(--lime) 28%, transparent);
+  color: var(--ink-soft);
+}
+:where([data-color-scheme="dark"]) .skip-btn:hover:not(:disabled) {
+  background: var(--surface-card);
+  color: var(--forest);
+}
+:where([data-color-scheme="dark"]) .skip-btn.is-skipped {
+  background: var(--forest-bg);
+  border-color: var(--forest-bg);
+  color: #f9f6e8;
+}
+:where([data-color-scheme="dark"]) .option-item {
+  border-color: color-mix(in srgb, var(--lime) 18%, transparent);
+}
+:where([data-color-scheme="dark"]) .option-item:hover {
+  border-color: color-mix(in srgb, var(--lime) 44%, transparent);
+  background: var(--paper-white);
+}
+:where([data-color-scheme="dark"]) .option-item.is-selected {
+  border-color: var(--forest);
+  background: var(--paper-white);
+}
+:where([data-color-scheme="dark"]) .option-control {
+  border-color: var(--line-strong);
+  background: var(--paper-white);
+}
+:where([data-color-scheme="dark"]) .option-item input:checked + .option-control {
+  background: var(--forest-bg);
+  border-color: var(--forest-bg);
+}
+:where([data-color-scheme="dark"]) .question-custom input {
+  border-color: color-mix(in srgb, var(--lime) 22%, transparent);
+  background: var(--paper-white);
+}
+:where([data-color-scheme="dark"]) .question-custom input:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--lime) 44%, transparent);
+}
+:where([data-color-scheme="dark"]) .question-custom input:focus {
+  border-color: var(--forest);
+  background: var(--paper-white);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--forest) 20%, transparent);
+}
+:where([data-color-scheme="dark"]) .pending-submitted {
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+  color: var(--ok);
+}
+:where([data-color-scheme="dark"]) .composer-card {
+  border-color: var(--line-strong);
+  box-shadow: 0 20px 44px -28px rgba(0, 0, 0, 0.65), 0 2px 5px rgba(0, 0, 0, 0.2);
+}
+:where([data-color-scheme="dark"]) .composer-card:focus-within {
+  border-color: var(--forest);
+  box-shadow: 0 20px 44px -26px rgba(0, 0, 0, 0.65), 0 0 0 4px color-mix(in srgb, var(--forest) 18%, transparent);
+}
+:where([data-color-scheme="dark"]) .composer-card.is-locked {
+  background: var(--surface-muted);
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .composer-tool:hover:not(:disabled) {
+  color: var(--forest);
+}
+:where([data-color-scheme="dark"]) .send-btn:disabled {
+  background: var(--surface-muted);
+  color: var(--muted);
+}
+:where([data-color-scheme="dark"]) .composer-notice {
+  border-color: color-mix(in srgb, var(--warn) 32%, transparent);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+:where([data-color-scheme="dark"]) .composer-notice.is-info {
+  border-color: color-mix(in srgb, var(--ok) 32%, transparent);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+:where([data-color-scheme="dark"]) .composer-notice.is-error {
+  border-color: color-mix(in srgb, var(--red) 32%, transparent);
+  background: var(--red-soft);
+  color: var(--red);
+}
+:where([data-color-scheme="dark"]) .notice-action {
+  border-color: color-mix(in srgb, var(--forest) 34%, transparent);
+  background: var(--surface-card);
+}
+:where([data-color-scheme="dark"]) .attachment-chip {
+  background: var(--surface-muted);
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .attachment-chip.is-error {
+  border-color: color-mix(in srgb, var(--red) 32%, transparent);
+  background: var(--red-soft);
+}
+:where([data-color-scheme="dark"]) .attachment-chip.is-ready {
+  border-color: color-mix(in srgb, var(--ok) 32%, transparent);
+  background: var(--ok-soft);
+}
+:where([data-color-scheme="dark"]) .attachment-chip.is-uploading {
+  border-color: color-mix(in srgb, var(--warn) 32%, transparent);
+  background: var(--warn-soft);
+}
+:where([data-color-scheme="dark"]) .chip-thumb,
+:where([data-color-scheme="dark"]) .chip-remove:hover {
+  background: var(--surface-hover);
+}
+:where([data-color-scheme="dark"]) .chip-progress {
+  background: var(--surface-hover);
+}
+:where([data-color-scheme="dark"]) .todo-card {
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .todo-toggle:hover {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+:where([data-color-scheme="dark"]) .todo-list {
+  border-top-color: color-mix(in srgb, var(--ink) 8%, transparent);
+}
+:where([data-color-scheme="dark"]) .todo-dot {
+  border-color: var(--line-strong);
+}
+:where([data-color-scheme="dark"]) .todo-item.is-completed .todo-glyph {
+  color: var(--ok);
+}
+:where([data-color-scheme="dark"]) .todo-item.is-completed .todo-content {
+  text-decoration-color: color-mix(in srgb, var(--ink) 30%, transparent);
+}
+:where([data-color-scheme="dark"]) .queue-card {
+  border-color: color-mix(in srgb, var(--amber) 30%, transparent);
+  background: color-mix(in srgb, var(--amber) 8%, var(--paper-white));
+  box-shadow: 0 12px 26px -24px rgba(0, 0, 0, 0.6);
+}
+:where([data-color-scheme="dark"]) .queue-head,
+:where([data-color-scheme="dark"]) .queue-state {
+  color: var(--warn);
+}
+:where([data-color-scheme="dark"]) .queue-count {
+  background: color-mix(in srgb, var(--amber) 18%, transparent);
+  color: var(--warn);
+}
+:where([data-color-scheme="dark"]) .queue-item {
+  border-color: color-mix(in srgb, var(--amber) 20%, transparent);
+}
+:where([data-color-scheme="dark"]) .queue-item.is-steering {
+  border-color: color-mix(in srgb, var(--ok) 28%, transparent);
+  background: color-mix(in srgb, var(--ok) 10%, var(--paper-white));
+}
+:where([data-color-scheme="dark"]) .queue-icon {
+  color: var(--warn);
+}
+:where([data-color-scheme="dark"]) .queue-item.is-steering .queue-icon,
+:where([data-color-scheme="dark"]) .queue-state.is-steering {
+  color: var(--ok);
+}
+:where([data-color-scheme="dark"]) .queue-steer-btn {
+  border-color: color-mix(in srgb, var(--orange) 34%, transparent);
+  background: var(--orange-soft);
+  color: var(--orange-deep);
+}
+:where([data-color-scheme="dark"]) .queue-steer-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--orange) 22%, var(--paper-white));
+}
+:where([data-color-scheme="dark"]) .send-mode-options,
+:where([data-color-scheme="dark"]) .stats-pref-options {
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+:where([data-color-scheme="dark"]) .send-mode-btn.is-active,
+:where([data-color-scheme="dark"]) .stats-pref-btn.is-active {
+  background: var(--paper-white);
+  color: var(--forest);
+}
+:where([data-color-scheme="dark"]) .send-mode-btn.is-steer.is-active {
+  background: var(--orange-soft);
+  color: var(--orange-deep);
+}
+:where([data-color-scheme="dark"]) .session-stats {
+  color: var(--muted);
+}
+:where([data-color-scheme="dark"]) .session-stats:hover {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  color: var(--ink-soft);
+}
+:where([data-color-scheme="dark"]) .stat-group {
+  border-left-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .stat-arrow {
+  color: var(--forest-soft);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+:where([data-color-scheme="dark"]) .stat-arrow.has-more {
+  color: var(--orange-deep);
+  background: var(--orange-soft);
+}
+:where([data-color-scheme="dark"]) .context-ring-track {
+  stroke: color-mix(in srgb, var(--ink) 14%, transparent);
+}
+:where([data-color-scheme="dark"]) .stat-context {
+  color: var(--muted);
+}
+:where([data-color-scheme="dark"]) .stats-panel {
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--paper-soft) 92%, transparent);
+  box-shadow: 0 -22px 60px -26px rgba(0, 0, 0, 0.7);
+}
+:where([data-color-scheme="dark"]) .stats-sheet-grab span {
+  background: var(--line-strong);
+}
+:where([data-color-scheme="dark"]) .stats-section,
+:where([data-color-scheme="dark"]) .stats-pref {
+  background: var(--surface-muted);
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .stats-meter {
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+:where([data-color-scheme="dark"]) .stats-close:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+:where([data-color-scheme="dark"]) .stats-layer .stats-backdrop {
+  background: rgba(2, 8, 6, 0.55);
+}
+:where([data-color-scheme="dark"]) .blocker-dialog {
+  background:
+    radial-gradient(ellipse 55% 38% at 100% 0%, color-mix(in srgb, var(--orange) 14%, transparent), transparent 68%),
+    linear-gradient(155deg, var(--paper-soft) 0%, var(--paper) 100%);
+  border-color: var(--line);
+  box-shadow: 0 -24px 70px -36px rgba(0, 0, 0, 0.72);
+}
+:where([data-color-scheme="dark"]) .blocker-grab {
+  background: color-mix(in srgb, var(--ink) 24%, transparent);
+}
+:where([data-color-scheme="dark"]) .blocker-topbar {
+  border-bottom-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .blocker-close {
+  border-color: var(--line-strong);
+}
+:where([data-color-scheme="dark"]) .blocker-close:hover {
+  background: var(--paper-white);
+  border-color: var(--ink-soft);
+}
+:where([data-color-scheme="dark"]) .blocker-footnote {
+  border-top-color: var(--line);
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+:where([data-color-scheme="dark"]) .think-disclosure {
+  border-color: color-mix(in srgb, var(--ink) 10%, transparent);
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+:where([data-color-scheme="dark"]) .think-body {
+  border-top-color: color-mix(in srgb, var(--ink) 8%, transparent);
+}
+:where([data-color-scheme="dark"]) .lock-card {
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .lightbox-close {
+  border-color: var(--line-strong);
+  background: var(--surface-card);
+  color: var(--ink);
+}
+:where([data-color-scheme="dark"]) .lightbox-close:hover {
+  background: var(--paper-white);
+}
+:where([data-color-scheme="dark"]) .lightbox-backdrop,
+:where([data-color-scheme="dark"]) .lock-overlay {
+  background: rgba(2, 8, 6, 0.86);
+}
+:where([data-color-scheme="dark"]) .noscript-card {
+  background: var(--paper);
+}
+
+/* Public status and expired-link pages */
+
+:where([data-color-scheme="dark"]) body.landing-body {
+  background:
+    radial-gradient(ellipse 48% 46% at 4% 0%, color-mix(in srgb, var(--lime) 10%, transparent), transparent 64%),
+    radial-gradient(ellipse 44% 52% at 98% 96%, color-mix(in srgb, var(--orange) 10%, transparent), transparent 64%),
+    var(--paper);
+}
+:where([data-color-scheme="dark"]) .landing-body::before {
+  background-image:
+    linear-gradient(color-mix(in srgb, var(--ink) 7%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--ink) 7%, transparent) 1px, transparent 1px);
+}
+:where([data-color-scheme="dark"]) .landing-ambient {
+  border-color: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+:where([data-color-scheme="dark"]) .landing-ambient.one {
+  box-shadow: 0 0 0 54px color-mix(in srgb, var(--ink) 3%, transparent), 0 0 0 108px color-mix(in srgb, var(--ink) 2%, transparent);
+}
+:where([data-color-scheme="dark"]) .landing-ambient.two {
+  border-color: color-mix(in srgb, var(--orange) 18%, transparent);
+  box-shadow: 0 0 0 40px color-mix(in srgb, var(--orange) 5%, transparent), 0 0 0 80px color-mix(in srgb, var(--orange) 3%, transparent);
+}
+:where([data-color-scheme="dark"]) .landing-meta-pill,
+:where([data-color-scheme="dark"]) .landing-note,
+:where([data-color-scheme="dark"]) .landing-reasons li,
+:where([data-color-scheme="dark"]) .expired-visual {
+  background: var(--surface-card);
+  border-color: var(--line);
+}
+:where([data-color-scheme="dark"]) .landing-steps b {
+  background: color-mix(in srgb, var(--forest) 12%, transparent);
+}
+:where([data-color-scheme="dark"]) .landing-btn-ghost {
+  background: var(--surface-card);
+  border-color: var(--line-strong);
+}
+:where([data-color-scheme="dark"]) .landing-btn-ghost:hover {
+  background: var(--paper-white);
+  border-color: var(--ink-soft);
+}
+:where([data-color-scheme="dark"]) .landing-btn-primary {
+  background: var(--forest-bg);
+}
+:where([data-color-scheme="dark"]) .landing-btn-primary:hover {
+  background: var(--forest-deep);
+}
+:where([data-color-scheme="dark"]) .landing-footer {
+  border-top-color: var(--line);
+  color: var(--muted);
+}
+:where([data-color-scheme="dark"]) .landing-expired-card {
+  border-color: color-mix(in srgb, var(--orange) 35%, transparent);
+  background:
+    radial-gradient(ellipse 82% 58% at 100% 0%, color-mix(in srgb, var(--paper-white) 60%, transparent), transparent 62%),
+    radial-gradient(ellipse 80% 62% at 0% 100%, color-mix(in srgb, var(--orange) 14%, transparent), transparent 68%),
+    linear-gradient(155deg, color-mix(in srgb, var(--orange) 18%, var(--paper-white)) 0%, color-mix(in srgb, var(--orange) 10%, var(--paper-white)) 100%);
+  box-shadow: 0 32px 66px -38px rgba(0, 0, 0, 0.6);
+}
+:where([data-color-scheme="dark"]) .landing-expired-card::before {
+  border-color: color-mix(in srgb, var(--orange) 24%, transparent);
+  box-shadow: 0 0 0 34px color-mix(in srgb, var(--orange) 6%, transparent), 0 0 0 68px color-mix(in srgb, var(--orange) 4%, transparent);
+}
+:where([data-color-scheme="dark"]) .expired-code,
+:where([data-color-scheme="dark"]) .landing-expired-card > p,
+:where([data-color-scheme="dark"]) .expired-meta {
+  color: var(--ink-soft);
+}
+:where([data-color-scheme="dark"]) .expired-meta {
+  border-top-color: color-mix(in srgb, var(--orange) 20%, transparent);
+}
+:where([data-color-scheme="dark"]) .expired-meta b {
+  color: var(--orange-deep);
+}
+:where([data-color-scheme="dark"]) .landing-expired-card h2 {
+  color: var(--ink);
+}
+:where([data-color-scheme="dark"]) .noscript-card {
+  background: var(--paper);
+}
+
+/* Appearance controls */
+
+.theme-trigger { position: relative; }
+.theme-trigger-icon { display: inline-flex; align-items: center; justify-content: center; }
+.theme-icon-sun,
+.theme-icon-moon { display: none; }
+:root[data-color-scheme="light"] .theme-icon-sun { display: block; }
+:root[data-color-scheme="dark"] .theme-icon-moon { display: block; }
+.auth-panel-head .auth-secure { margin-left: auto; }
+.theme-trigger-auth {
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--paper-white) 55%, transparent);
+  color: var(--ink-soft);
+}
+.theme-trigger-auth:hover {
+  background: var(--paper-white);
+  color: var(--ink);
+}
+.theme-trigger-landing {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 33px;
+  padding: 4px 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--paper-white) 55%, transparent);
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+.theme-trigger-landing:hover {
+  background: var(--paper-white);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+.landing-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.theme-popover {
+  position: fixed;
+  z-index: 900;
+  width: min(304px, calc(100vw - 24px));
+  padding: 15px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--paper-white);
+  color: var(--ink);
+  box-shadow: 0 28px 64px -28px rgba(8, 25, 19, 0.55), 0 4px 14px -8px rgba(8, 25, 19, 0.28);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.theme-popover-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 13px;
+}
+.theme-popover-head > div { display: grid; gap: 2px; }
+.theme-popover-head strong { font-family: var(--font-display); font-size: 20px; font-weight: 600; letter-spacing: -0.02em; }
+.theme-popover-head span { color: var(--muted); font-size: 10.5px; }
+.theme-popover-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+}
+.theme-popover-close:hover { background: var(--surface-hover); color: var(--ink); }
+.theme-popover-body { display: grid; gap: 12px; }
+.theme-field { display: grid; gap: 6px; }
+.theme-field-label { color: var(--muted); font-family: var(--font-mono); font-size: 9px; font-weight: 600; letter-spacing: 0.11em; text-transform: uppercase; }
+.theme-popover-note,
+.theme-settings-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.65;
+}
+
+.theme-mode-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+.theme-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.theme-mode-btn:hover { background: var(--surface-hover); color: var(--ink); }
+.theme-mode-btn[aria-checked="true"] {
+  border-color: var(--forest);
+  background: color-mix(in srgb, var(--lime) 20%, transparent);
+  color: var(--forest);
+  font-weight: 650;
+}
+.theme-mode-btn svg { flex: 0 0 auto; }
+
+.theme-settings { display: grid; gap: 14px; }
+.theme-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+.theme-setting-copy {
+  display: grid;
+  gap: 3px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.theme-setting-copy strong { color: var(--ink); font-size: 13px; font-weight: 650; }
+.theme-setting-copy span { color: var(--muted); font-size: 11.5px; line-height: 1.65; }
+.theme-settings .theme-mode-row { flex: 0 0 auto; min-width: 258px; }
+
+@media (max-width: 560px) {
+  .theme-settings .theme-mode-row { width: 100%; min-width: 0; }
+  .theme-trigger-label { display: none; }
+}
+
+/* Theme color systems.
+   Light modes keep the warm paper surface and vary the brand/signal colors;
+   dark modes carry their own surfaces so each palette stays legible. */
+
+:root[data-theme-palette="evergreen"][data-color-scheme="light"] {
+  --forest: #123b31;
+  --forest-bg: #123b31;
+  --forest-deep: #0a2a23;
+  --forest-soft: #1d5042;
+  --lime: #c8e184;
+  --lime-soft: #e9f2cf;
+  --orange: #ee6b3d;
+  --orange-deep: #b84d26;
+  --orange-soft: #f9dfd2;
+  --blue: #3f70c8;
+  --blue-soft: #e2eaf8;
+  --amber: #bb8529;
+  --amber-soft: #f5e8c9;
+  --red: #b5473b;
+  --red-soft: #f6ddd7;
+  --red-bg: #b5473b;
+  --mint: #d7e8d6;
+}
+
+:root[data-theme-palette="tide"][data-color-scheme="light"] {
+  --forest: #0e4652;
+  --forest-bg: #0e4652;
+  --forest-deep: #072b33;
+  --forest-soft: #1a6471;
+  --lime: #a8e0d2;
+  --lime-soft: #e2f4ef;
+  --orange: #ef6f5b;
+  --orange-deep: #b84a3b;
+  --orange-soft: #fbe1dc;
+  --blue: #3d6fc4;
+  --blue-soft: #e0eaf8;
+  --amber: #b1812e;
+  --amber-soft: #f5ead0;
+  --red: #b3474e;
+  --red-soft: #f6dde0;
+  --red-bg: #b3474e;
+  --mint: #d6e9e5;
+}
+
+:root[data-theme-palette="amber"][data-color-scheme="light"] {
+  --forest: #4a2e17;
+  --forest-bg: #4a2e17;
+  --forest-deep: #2c1a0b;
+  --forest-soft: #6b4525;
+  --lime: #e6cf83;
+  --lime-soft: #f5edcf;
+  --orange: #e56a2c;
+  --orange-deep: #b44f1a;
+  --orange-soft: #f9dfcd;
+  --blue: #4a6cae;
+  --blue-soft: #e3e9f3;
+  --amber: #b0781f;
+  --amber-soft: #f5e8c4;
+  --red: #b44538;
+  --red-soft: #f6ddd4;
+  --red-bg: #b44538;
+  --mint: #ede4d2;
+}
+
+:root[data-theme-palette="dusk"][data-color-scheme="light"] {
+  --forest: #46234e;
+  --forest-bg: #46234e;
+  --forest-deep: #2b1230;
+  --forest-soft: #65386f;
+  --lime: #efc7a0;
+  --lime-soft: #f8e9d8;
+  --orange: #d85e7a;
+  --orange-deep: #a53c56;
+  --orange-soft: #f8dfe5;
+  --blue: #4a69b2;
+  --blue-soft: #e3e8f5;
+  --amber: #b07a3f;
+  --amber-soft: #f5e8d6;
+  --red: #b4435c;
+  --red-soft: #f6dde3;
+  --red-bg: #b4435c;
+  --mint: #eddbe8;
+}
+
+:root[data-theme-palette="graphite"][data-color-scheme="light"] {
+  --forest: #27343a;
+  --forest-bg: #27343a;
+  --forest-deep: #141c20;
+  --forest-soft: #3e5058;
+  --lime: #bfe3d6;
+  --lime-soft: #e4f3ee;
+  --orange: #e9684a;
+  --orange-deep: #b3432b;
+  --orange-soft: #f8dfd7;
+  --blue: #3f6bb5;
+  --blue-soft: #e0e8f4;
+  --amber: #a67c2d;
+  --amber-soft: #f2e7cc;
+  --red: #b0463c;
+  --red-soft: #f5ddd9;
+  --red-bg: #b0463c;
+  --mint: #d8e6e0;
+}
+
+:root[data-theme-palette="tide"][data-color-scheme="dark"] {
+  --paper: #071316;
+  --paper-deep: #050e10;
+  --paper-light: #0c1c1f;
+  --paper-white: #102428;
+  --paper-soft: #0a181b;
+  --ink: #e9f3f5;
+  --ink-soft: #adc2c8;
+  --muted: #7f979f;
+  --line: #22383e;
+  --line-strong: #34525a;
+  --forest: #82d6df;
+  --forest-bg: #0e4a55;
+  --forest-deep: #062a31;
+  --forest-soft: #2a7481;
+  --lime: #a8e0d2;
+  --lime-soft: #14312d;
+  --orange: #e26c5b;
+  --orange-deep: #ffaa9b;
+  --orange-soft: #35201d;
+  --blue: #8bb6ff;
+  --blue-soft: #1b2b44;
+  --amber: #e0b364;
+  --amber-soft: #302611;
+  --red: #ff9aa1;
+  --red-soft: #351d21;
+  --red-bg: #ad3f4b;
+  --mint: #1f3a3d;
+}
+
+:root[data-theme-palette="amber"][data-color-scheme="dark"] {
+  --paper: #150f09;
+  --paper-deep: #0f0a06;
+  --paper-light: #1c140c;
+  --paper-white: #241a10;
+  --paper-soft: #19120b;
+  --ink: #f6ede1;
+  --ink-soft: #cfbea8;
+  --muted: #a08c74;
+  --line: #3a2e21;
+  --line-strong: #544330;
+  --forest: #f0bd7b;
+  --forest-bg: #4b2c15;
+  --forest-deep: #2a180a;
+  --forest-soft: #875a30;
+  --lime: #e6cf83;
+  --lime-soft: #2f2814;
+  --orange: #d96a35;
+  --orange-deep: #ffb483;
+  --orange-soft: #38220f;
+  --blue: #94b4ff;
+  --blue-soft: #1f2b42;
+  --amber: #edc16b;
+  --amber-soft: #342710;
+  --red: #ff9d8e;
+  --red-soft: #381b16;
+  --red-bg: #b44535;
+  --mint: #3a3020;
+}
+
+:root[data-theme-palette="dusk"][data-color-scheme="dark"] {
+  --paper: #130d15;
+  --paper-deep: #0d0810;
+  --paper-light: #1a111d;
+  --paper-white: #221626;
+  --paper-soft: #170f19;
+  --ink: #f5ebf6;
+  --ink-soft: #cdbccf;
+  --muted: #9d88a1;
+  --line: #382b3d;
+  --line-strong: #514058;
+  --forest: #e3a7f0;
+  --forest-bg: #4a2851;
+  --forest-deep: #2a152f;
+  --forest-soft: #855d8e;
+  --lime: #f2cda8;
+  --lime-soft: #32261a;
+  --orange: #cf5580;
+  --orange-deep: #ff9fb8;
+  --orange-soft: #361d26;
+  --blue: #9aafff;
+  --blue-soft: #1f2742;
+  --amber: #e6bd7a;
+  --amber-soft: #322815;
+  --red: #ff94ab;
+  --red-soft: #371d25;
+  --red-bg: #a83855;
+  --mint: #3a273b;
+}
+
+:root[data-theme-palette="graphite"][data-color-scheme="dark"] {
+  --paper: #0e1213;
+  --paper-deep: #090c0d;
+  --paper-light: #141a1b;
+  --paper-white: #1a2123;
+  --paper-soft: #111617;
+  --ink: #eef2f3;
+  --ink-soft: #b8c2c5;
+  --muted: #8b9a9f;
+  --line: #283235;
+  --line-strong: #3b4a4f;
+  --forest: #a7d5e0;
+  --forest-bg: #24363c;
+  --forest-deep: #111c20;
+  --forest-soft: #4d6a73;
+  --lime: #bfe3d6;
+  --lime-soft: #1c2f2b;
+  --orange: #dd6447;
+  --orange-deep: #ffad99;
+  --orange-soft: #33201c;
+  --blue: #8fb4ff;
+  --blue-soft: #1b283d;
+  --amber: #e0b76a;
+  --amber-soft: #302811;
+  --red: #ff9a8f;
+  --red-soft: #351c1b;
+  --red-bg: #b2453c;
+  --mint: #24383a;
+}
+
+/* Sidebar tokens are shared by light and dark modes. */
+
+:root[data-theme-palette="evergreen"] {
+  --sidebar-bg-1: #0d3128;
+  --sidebar-bg-2: #0a2821;
+  --sidebar-bg-3: #08231d;
+  --sidebar-ink: #f1eddf;
+  --sidebar-ink-soft: #b9cec2;
+  --sidebar-ink-strong: #fffaf0;
+  --sidebar-muted: #83a092;
+  --sidebar-muted-2: #94b0a2;
+  --sidebar-line: rgba(243, 237, 222, 0.12);
+  --sidebar-line-strong: rgba(243, 237, 222, 0.2);
+}
+
+:root[data-theme-palette="tide"] {
+  --sidebar-bg-1: #0c2a32;
+  --sidebar-bg-2: #082026;
+  --sidebar-bg-3: #06171b;
+  --sidebar-ink: #eff5f5;
+  --sidebar-ink-soft: #b9d0d3;
+  --sidebar-ink-strong: #f7fdfd;
+  --sidebar-muted: #83a4a9;
+  --sidebar-muted-2: #94b6bb;
+  --sidebar-line: rgba(215, 238, 240, 0.13);
+  --sidebar-line-strong: rgba(215, 238, 240, 0.22);
+}
+
+:root[data-theme-palette="amber"] {
+  --sidebar-bg-1: #2c1c0d;
+  --sidebar-bg-2: #22150a;
+  --sidebar-bg-3: #180e06;
+  --sidebar-ink: #f4eadc;
+  --sidebar-ink-soft: #d6c2ab;
+  --sidebar-ink-strong: #fffaf2;
+  --sidebar-muted: #a58c72;
+  --sidebar-muted-2: #b39b82;
+  --sidebar-line: rgba(244, 234, 220, 0.13);
+  --sidebar-line-strong: rgba(244, 234, 220, 0.22);
+}
+
+:root[data-theme-palette="dusk"] {
+  --sidebar-bg-1: #2a1830;
+  --sidebar-bg-2: #201223;
+  --sidebar-bg-3: #160c19;
+  --sidebar-ink: #f4eaf6;
+  --sidebar-ink-soft: #d0bed4;
+  --sidebar-ink-strong: #fcf7fd;
+  --sidebar-muted: #a288a8;
+  --sidebar-muted-2: #b39ab9;
+  --sidebar-line: rgba(244, 234, 246, 0.13);
+  --sidebar-line-strong: rgba(244, 234, 246, 0.22);
+}
+
+:root[data-theme-palette="graphite"] {
+  --sidebar-bg-1: #152025;
+  --sidebar-bg-2: #0f171a;
+  --sidebar-bg-3: #0a1012;
+  --sidebar-ink: #eef3f3;
+  --sidebar-ink-soft: #bcc9cc;
+  --sidebar-ink-strong: #f8fcfc;
+  --sidebar-muted: #88999e;
+  --sidebar-muted-2: #98a9ae;
+  --sidebar-line: rgba(230, 240, 240, 0.13);
+  --sidebar-line-strong: rgba(230, 240, 240, 0.22);
+}
+
+/* Sidebar surfaces and text follow the selected palette. */
+
+.sidebar {
+  color: var(--sidebar-ink);
+  background:
+    radial-gradient(ellipse 90% 46% at 12% 0%, color-mix(in srgb, var(--lime) 12%, transparent), transparent 64%),
+    radial-gradient(ellipse 90% 46% at 100% 100%, color-mix(in srgb, var(--orange) 12%, transparent), transparent 68%),
+    linear-gradient(170deg, var(--sidebar-bg-1) 0%, var(--sidebar-bg-2) 52%, var(--sidebar-bg-3) 100%);
+}
+.sidebar::before {
+  background-image:
+    linear-gradient(color-mix(in srgb, var(--lime) 5%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--lime) 5%, transparent) 1px, transparent 1px);
+}
+.sidebar-brand strong { color: var(--sidebar-ink); }
+.sidebar-brand small,
+.sidebar-label,
+.sidebar-card-label,
+.sidebar-footnote,
+.side-flat-head,
+.side-flat-head span:last-child,
+.side-other-head,
+.side-online-count,
+.side-workspace-name,
+.side-workspace-name svg,
+.side-state,
+.side-state p,
+.side-session-copy span,
+.side-session > svg,
+.side-icon-btn,
+.side-workspace-add {
+  color: var(--sidebar-muted);
+}
+.sidebar-close { color: var(--sidebar-ink-soft); }
+.sidebar-close:hover { color: var(--sidebar-ink-strong); }
+.nav-link,
+.side-session,
+.side-all-link,
+.sidebar-version {
+  color: var(--sidebar-ink-soft);
+}
+.nav-link:hover,
+.side-session:hover,
+.side-all-link:hover,
+.side-session:hover > svg,
+.side-icon-btn:hover,
+.side-workspace-add:hover:not(:disabled) {
+  color: var(--sidebar-ink-strong);
+}
+.nav-count {
+  background: color-mix(in srgb, var(--sidebar-ink) 9%, transparent);
+  color: var(--sidebar-ink-soft);
+}
+.side-sessions {
+  border-color: var(--sidebar-line);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--sidebar-ink) 7%, transparent) 0%, color-mix(in srgb, var(--sidebar-ink) 3%, transparent) 100%);
+}
+.side-sessions-title { color: var(--sidebar-ink); }
+.side-sessions-title:hover { color: var(--sidebar-ink-strong); }
+.side-icon-btn:hover { border-color: var(--sidebar-line); }
+.side-instance-select {
+  border-color: var(--sidebar-line);
+  background-color: color-mix(in srgb, var(--sidebar-bg-3) 72%, transparent);
+  color: var(--sidebar-ink);
+}
+.side-instance-select:hover { border-color: var(--sidebar-line-strong); }
+.side-sessions-body { scrollbar-color: color-mix(in srgb, var(--sidebar-ink) 26%, transparent) transparent; }
+.side-state strong { color: var(--sidebar-ink); }
+.side-state-action { color: var(--sidebar-ink-soft); border-color: var(--sidebar-line-strong); }
+.side-state-action:hover { color: var(--sidebar-ink-strong); }
+.side-workspace-name { color: var(--sidebar-muted); }
+.side-session { color: var(--sidebar-ink-soft); }
+.side-session.is-current {
+  background: color-mix(in srgb, var(--lime) 16%, transparent);
+  border-color: color-mix(in srgb, var(--lime) 28%, transparent);
+  color: var(--sidebar-ink-strong);
+}
+.side-session-dot { background: color-mix(in srgb, var(--sidebar-ink) 35%, transparent); }
+.side-session-dot.is-running { background: var(--lime); box-shadow: 0 0 0 3px color-mix(in srgb, var(--lime) 15%, transparent); }
+.side-session-current {
+  background: color-mix(in srgb, var(--lime) 16%, transparent);
+  color: var(--lime);
+}
+.side-other-head,
+.side-flat-head { border-color: var(--sidebar-line); }
+.side-all-link { border-top-color: var(--sidebar-line); }
+.sidebar-relay-card {
+  border-color: var(--sidebar-line);
+  background: color-mix(in srgb, var(--sidebar-ink) 6%, transparent);
+}
+.sidebar-card-meta { border-top-color: var(--sidebar-line); }
+.sidebar-card-label { color: var(--sidebar-muted); }
+.sidebar-selfhost { color: var(--orange-deep); }
+.sidebar-radar i { border-color: color-mix(in srgb, var(--lime) 24%, transparent); }
+.sidebar-radar i:nth-child(2) { border-color: color-mix(in srgb, var(--lime) 32%, transparent); }
+.sidebar-radar i:nth-child(3) { background: var(--orange); box-shadow: 0 0 15px color-mix(in srgb, var(--orange) 60%, transparent); }
+
+/* Dark hero surfaces keep their light editorial copy while following the palette. */
+
+.overview-hero {
+  background:
+    radial-gradient(ellipse 68% 100% at 100% 0%, color-mix(in srgb, var(--lime) 20%, transparent), transparent 62%),
+    radial-gradient(ellipse 55% 72% at 68% 110%, color-mix(in srgb, var(--orange) 26%, transparent), transparent 68%),
+    linear-gradient(135deg, var(--forest-deep) 0%, color-mix(in srgb, var(--forest-bg) 65%, var(--forest-deep)) 52%, var(--forest-deep) 100%);
+}
+.create-key-panel {
+  background:
+    radial-gradient(ellipse 90% 60% at 100% 0%, color-mix(in srgb, var(--lime) 18%, transparent), transparent 62%),
+    radial-gradient(ellipse 80% 54% at 0% 100%, color-mix(in srgb, var(--orange) 20%, transparent), transparent 65%),
+    linear-gradient(155deg, color-mix(in srgb, var(--forest-bg) 85%, var(--forest-deep)) 0%, var(--forest-deep) 58%, var(--forest-deep) 100%);
+}
+.landing-signal-card {
+  background:
+    radial-gradient(ellipse 80% 52% at 100% 0%, color-mix(in srgb, var(--lime) 17%, transparent), transparent 64%),
+    radial-gradient(ellipse 82% 56% at 0% 100%, color-mix(in srgb, var(--orange) 18%, transparent), transparent 66%),
+    linear-gradient(155deg, color-mix(in srgb, var(--forest-bg) 82%, var(--forest-deep)) 0%, var(--forest-deep) 58%, var(--forest-deep) 100%);
+}
+.auth-art::before {
+  background:
+    radial-gradient(ellipse 72% 58% at 88% 12%, color-mix(in srgb, var(--lime) 19%, transparent), transparent 64%),
+    radial-gradient(ellipse 58% 48% at 4% 100%, color-mix(in srgb, var(--orange) 20%, transparent), transparent 65%),
+    linear-gradient(148deg, color-mix(in srgb, var(--forest-bg) 80%, var(--forest-deep)) 0%, color-mix(in srgb, var(--forest-bg) 85%, var(--forest-deep)) 48%, var(--forest-deep) 100%);
+}
+.boot-screen {
+  background:
+    radial-gradient(ellipse 60% 58% at 72% 22%, color-mix(in srgb, var(--lime) 14%, transparent), transparent 65%),
+    radial-gradient(ellipse 50% 60% at 18% 92%, color-mix(in srgb, var(--orange) 11%, transparent), transparent 65%),
+    var(--forest-deep);
+}
+
+/* Token-driven accents that used literal green tints before theming. */
+
+.file-icon,
+.process-icon,
+.tool-icon {
+  background: color-mix(in srgb, var(--lime) 14%, var(--paper-white));
+}
+.question-index {
+  background: var(--lime-soft);
+  color: var(--forest);
+}
+.nav-link.active .nav-count {
+  background: color-mix(in srgb, var(--forest) 12%, transparent);
+  color: var(--forest);
+}
+.quick-card {
+  background: linear-gradient(145deg, color-mix(in srgb, var(--orange) 22%, var(--paper-white)), color-mix(in srgb, var(--orange) 10%, var(--paper-white)));
+  border-color: color-mix(in srgb, var(--orange) 36%, transparent);
+}
+
+/* Palette picker */
+
+.theme-setting-block { display: grid; gap: 9px; }
+.theme-palette-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  max-width: 430px;
+}
+.theme-palette-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 6px 2px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.theme-palette-btn:hover { background: var(--surface-hover); color: var(--ink); }
+.theme-palette-btn[aria-checked="true"] {
+  border-color: var(--forest);
+  background: color-mix(in srgb, var(--lime) 16%, transparent);
+  color: var(--forest);
+  font-weight: 650;
+}
+.theme-swatch {
+  display: block;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: conic-gradient(var(--sw-1) 0 33%, var(--sw-2) 33% 66%, var(--sw-3) 66% 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18), 0 3px 8px -4px rgba(0, 0, 0, 0.4);
+}
+.theme-palette-btn[data-theme-palette-option="evergreen"] .theme-swatch { --sw-1: #123b31; --sw-2: #ee6b3d; --sw-3: #c8e184; }
+.theme-palette-btn[data-theme-palette-option="tide"] .theme-swatch { --sw-1: #0e4652; --sw-2: #ef6f5b; --sw-3: #a8e0d2; }
+.theme-palette-btn[data-theme-palette-option="amber"] .theme-swatch { --sw-1: #4a2e17; --sw-2: #e56a2c; --sw-3: #e6cf83; }
+.theme-palette-btn[data-theme-palette-option="dusk"] .theme-swatch { --sw-1: #46234e; --sw-2: #d85e7a; --sw-3: #efc7a0; }
+.theme-palette-btn[data-theme-palette-option="graphite"] .theme-swatch { --sw-1: #27343a; --sw-2: #e9684a; --sw-3: #bfe3d6; }
+.theme-palette-label { overflow: hidden; max-width: 100%; text-overflow: ellipsis; white-space: nowrap; }
