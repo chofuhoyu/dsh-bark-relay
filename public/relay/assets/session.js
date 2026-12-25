@@ -7,11 +7,13 @@ import { deriveStatsSummary, deriveStatsDetail } from './stats.js';
 import { appendPendingBlockers } from './blockers.js';
 import { renderMarkdown } from './markdown.js';
 import { createReviewCards } from './review-card.js';
+import { readSessionCache, writeSessionCache, removeSessionCache } from './local-cache.js';
 
 let API_BASE = ''
 let mounted = false
 let mountSeq = 0
 let sessionTemplate = ''
+let localCacheTimer = 0
 
 function createSessionState(token = '') {
   return {
@@ -2237,6 +2239,7 @@ function updateConnectivityUI() {
     else if (state.online === false) { pillState = 'offline'; pillLabel = 'DSH 离线'; }
   } else if (state.wsState === 'reconnecting') { pillState = 'reconnecting'; pillLabel = '重连中'; }
   else if (state.wsState === 'open' && state.awaitingSync && (state.hadDisconnect || state.viewLoaded)) { pillState = 'reconnecting'; pillLabel = '同步中'; }
+  else if (state.viewLoaded) { pillState = 'connecting'; pillLabel = '本地缓存'; }
   pill.dataset.state = pillState;
   pill.setAttribute('aria-label', `会话状态：${pillLabel}`);
   statusText.textContent = pillLabel;
@@ -2602,7 +2605,7 @@ function handleStreaming(streaming) {
   else if (scroller) { scroller.scrollTop = prevTop; updateScrollButton(); }
 }
 
-function handleView(view) {
+function handleView(view, { local = false } = {}) {
   if (!isObj(view) || state.locked) return;
   const scroller = $('#threadScroll');
   const wasLoaded = state.viewLoaded;
@@ -2675,6 +2678,7 @@ function handleView(view) {
     if (hasNewVisible) state.unseen = true;
     updateScrollButton();
   }
+  if (!local) scheduleLocalCacheWrite();
 }
 
 function loadOlderMessages() {
@@ -2742,6 +2746,7 @@ function handleHistory(message) {
     scroller.scrollTop = prevTop + growth;
   }
   updateScrollButton();
+  scheduleLocalCacheWrite();
   window.requestAnimationFrame(() => {
     if (hadFocus) {
       const button = $('#loadOlderBtn');
@@ -2993,6 +2998,8 @@ function lockSession(kind, reason = '') {
   state.locked = { kind: lockKind, reason: String(reason || '') };
   state.wsState = 'revoked';
   state.awaitingSync = false;
+  removeSessionCache(state.token);
+  if (localCacheTimer) { window.clearTimeout(localCacheTimer); localCacheTimer = 0; }
   state.sending = false;
   state.streaming = null;
   stopHeartbeat();
@@ -3887,6 +3894,9 @@ function wireDocumentEvents() {
     if (state.reconnectTimer) { window.clearTimeout(state.reconnectTimer); state.reconnectTimer = null; }
     openSocket();
   });
+  window.addEventListener('pagehide', () => {
+    if (mounted) flushLocalCache();
+  });
   window.addEventListener('orientationchange', () => {
     if (!mounted) return;
     window.setTimeout(scheduleViewportSync, 80);
@@ -3929,7 +3939,8 @@ function wireDocumentEvents() {
     }
   }, true);
   document.addEventListener('visibilitychange', () => {
-    if (!mounted || document.visibilityState !== 'visible') return;
+    if (!mounted) return;
+    if (document.visibilityState === 'hidden') { flushLocalCache(); return; }
     scheduleViewportSync();
     if (state.locked) return;
     // iOS restores background tabs with half-dead WebSockets whose readyState
@@ -4038,6 +4049,38 @@ function syncViewportHeight() {
   }
 }
 
+function localCacheView() {
+  return {
+    sessionId: state.sessionId,
+    title: state.title,
+    hasMore: state.hasMore,
+    messages: getCombinedMessages(),
+  };
+}
+
+function flushLocalCache() {
+  if (localCacheTimer) { window.clearTimeout(localCacheTimer); localCacheTimer = 0; }
+  if (!mounted || state.locked) return;
+  writeSessionCache(state.token, localCacheView(), state.displayMode);
+}
+
+function scheduleLocalCacheWrite() {
+  if (!mounted || state.locked) return;
+  if (localCacheTimer) window.clearTimeout(localCacheTimer);
+  localCacheTimer = window.setTimeout(() => {
+    localCacheTimer = 0;
+    if (mounted && !state.locked) writeSessionCache(state.token, localCacheView(), state.displayMode);
+  }, 350);
+}
+
+function hydrateLocalSession() {
+  const cached = readSessionCache(state.token);
+  if (!cached || cached.view.messages.length === 0) return false;
+  applyDisplayMode(cached.displayMode);
+  handleView(cached.view, { local: true });
+  return true;
+}
+
 /** Mount the session view for one token. Called by the app router. */
 export function mountSession(token) {
   if (!token) return;
@@ -4052,6 +4095,7 @@ export function mountSession(token) {
   API_BASE = '/relay/' + encodeURIComponent(String(token));
   syncViewportHeight();
   wireSessionElements();
+  hydrateLocalSession();
   updateHeader();
   updateConnectivityUI();
   openSocket();
@@ -4060,6 +4104,7 @@ export function mountSession(token) {
 /** Detach the session socket/timers so the user can move to another view. */
 export function unmountSession() {
   if (!mounted) return;
+  flushLocalCache();
   mounted = false;
   mountSeq += 1;
   const previous = state;
@@ -4070,6 +4115,7 @@ export function unmountSession() {
   if (previous.reconnectTimer) window.clearTimeout(previous.reconnectTimer);
   if (previous.heartbeatTimer) window.clearInterval(previous.heartbeatTimer);
   if (requestWatchdogTimer) { window.clearInterval(requestWatchdogTimer); requestWatchdogTimer = null; }
+  if (localCacheTimer) { window.clearTimeout(localCacheTimer); localCacheTimer = 0; }
   for (const att of previous.attachments) {
     if (att.status === 'uploading') { try { att.controller?.abort(); } catch { /* no-op */ } }
   }

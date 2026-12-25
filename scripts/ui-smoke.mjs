@@ -86,12 +86,14 @@ const fakeSocket = `(() => {
     constructor(url) {
       this.url = url; this.readyState = 0;
       this.isAdmin = String(url).includes('/admin/api/live');
+      const cachedOnly = window.localStorage.getItem('dsh-relay-ui-cache-only') === '1';
       if (!this.isAdmin) sockets.push(this);
       window.setTimeout(() => {
         if (this.readyState !== 0) return;
         this.readyState = 1; this.onopen?.({});
         if (this.isAdmin) return;
         this.emit({ type: 'welcome', protocol: 1, sessionId: fixture.sessionId, title: fixture.title, online: true, generation: 1, displayMode: window.__displayMode || 'compact', instanceId: 'inst-ui', instanceLabel: 'UI 实例' });
+        if (cachedOnly) return;
         this.emit({ type: 'view', view: clone(fixture) });
         this.emit({ type: 'streaming', streaming: null });
       }, 15);
@@ -1790,6 +1792,30 @@ try {
   assert.ok(reviewSent.some(message => message.type === 'answer' && message.payload?.outcome === 'rejected'),
     'the plugin card did not answer through the relay bridge')
   }
+
+  // A repeat visit must show the browser-cached history even when the session
+  // WebSocket has not delivered a view yet.
+  const cacheKey = `dsh-relay.session.v1:${TOKEN}`
+  let cachedHistory = null
+  for (let i = 0; i < 100; i += 1) {
+    cachedHistory = await evaluate(`localStorage.getItem(${JSON.stringify(cacheKey)})`)
+    if (cachedHistory) break
+    await sleep(50)
+  }
+  assert.ok(cachedHistory, 'the session history was not written to the browser cache')
+  assert.match(cachedHistory, /请帮我修复手机端的问题/)
+  await evaluate(`localStorage.setItem('dsh-relay-ui-cache-only', '1')`)
+  await send('Page.reload')
+  let restoredFromCache = false
+  for (let i = 0; i < 100; i += 1) {
+    restoredFromCache = await evaluate(`Boolean(document.querySelector('#messageList')?.innerText.includes('请帮我修复手机端的问题'))`)
+    if (restoredFromCache) break
+    await sleep(50)
+  }
+  assert.equal(restoredFromCache, true, 'cached history did not render before a live view arrived')
+  assert.equal(await evaluate("document.querySelector('#threadSkeleton')?.hidden"), true,
+    'the connecting skeleton must yield to cached history')
+  await evaluate(`localStorage.removeItem('dsh-relay-ui-cache-only')`)
 
   assert.deepEqual(pageErrors, [], 'browser reported runtime errors')
   console.log('ui smoke ok')

@@ -161,6 +161,8 @@ const state = {
 };
 
 const SESSION_NOTICE_KEY = 'dsh-relay-admin-notice';
+const SESSION_CACHE_PREFIX = 'dsh-relay.session.v1:';
+let embeddedBootConsumed = false;
 let auditFetchSeq = 0;
 let auditDebounce = null;
 let auditLiveDebounce = null;
@@ -172,6 +174,27 @@ let auditLiveDebounce = null;
 const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (ch) => ESC_MAP[ch]);
+}
+function clearStoredSessionCaches() {
+  try {
+    const storage = window.localStorage;
+    const keys = [];
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (key && key.startsWith(SESSION_CACHE_PREFIX)) keys.push(key);
+    }
+    for (const key of keys) storage.removeItem(key);
+  } catch { /* storage can be unavailable */ }
+}
+function takeEmbeddedBoot() {
+  if (embeddedBootConsumed) return null;
+  embeddedBootConsumed = true;
+  const element = document.getElementById('relayBoot');
+  if (!element) return null;
+  try {
+    const value = JSON.parse(element.textContent || '{}');
+    return value && typeof value === 'object' && Object.keys(value).length > 0 ? value : null;
+  } catch { return null; }
 }
 function icon(name, size = 18, className = '') {
   const body = ICONS[name] || ICONS.info;
@@ -523,6 +546,7 @@ function expireSession(notice = '登录已过期，请重新登录。') {
   state.expiring = true;
   state.authenticated = false;
   state.csrf = '';
+  clearStoredSessionCaches();
   try { sessionStorage.setItem(SESSION_NOTICE_KEY, notice); } catch { /* storage can be unavailable */ }
   disconnectLive();
   closeModal({ silent: true, restoreFocus: false, skipOnClose: true });
@@ -1017,6 +1041,31 @@ async function boot() {
   state.expiring = false;
   state.modal = null;
   try {
+    const embedded = takeEmbeddedBoot();
+    if (embedded) {
+      state.boot = embedded;
+      setAuthVersion(embedded.version);
+      if (embedded.setupRequired === true) {
+        renderSetup();
+        return;
+      }
+      if (embedded.authenticated === true && typeof embedded.csrf === 'string' && embedded.csrf !== '') {
+        const next = safeNextPath();
+        if (next) history.replaceState(null, '', next);
+        normalizeAppLocation();
+        enterAdmin({
+          csrf: embedded.csrf,
+          passkeyCount: embedded.passkeyCount,
+          username: embedded.username,
+          role: embedded.role,
+        });
+        return;
+      }
+      if (embedded.authenticated === false) {
+        renderLogin(readSessionNotice());
+        return;
+      }
+    }
     const info = await rawBootstrap();
     state.boot = info;
     setAuthVersion(info.version);
@@ -1268,7 +1317,12 @@ function updateSettingsBadges() {
 let sessionModulePromise = null;
 
 function getSessionModule() {
-  if (!sessionModulePromise) sessionModulePromise = import('/relay/assets/session.js');
+  if (!sessionModulePromise) {
+    const versioned = state.boot && state.boot.assets && typeof state.boot.assets.session === 'string'
+      ? state.boot.assets.session
+      : '';
+    sessionModulePromise = import(versioned || '/relay/assets/session.js');
+  }
   return sessionModulePromise;
 }
 
@@ -4435,6 +4489,7 @@ async function logoutFlow() {
   state.authenticated = false;
   state.expiring = true;
   state.csrf = '';
+  clearStoredSessionCaches();
   disconnectLive();
   state.sessionApi?.unmountSession?.();
   window.location.replace('/');

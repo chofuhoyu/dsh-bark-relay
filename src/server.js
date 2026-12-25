@@ -1,7 +1,9 @@
 import http from 'node:http'
-import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
-import { extname, join, resolve, sep } from 'node:path'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { dirname, extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createHash } from 'node:crypto'
+import { gzipSync } from 'node:zlib'
 import {
   generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse,
 } from '@simplewebauthn/server'
@@ -25,6 +27,17 @@ const PASSKEY_FLOW_TTL_MS = 5 * 60_000
 const PASSKEY_FLOW_LIMIT = 200
 const MAX_ADMIN_PASSKEYS = 20
 const APP_VIEW_PATHS = new Set(['/new', '/instances', '/keys', '/links', '/storage', '/audit', '/settings'])
+const SESSION_PRELOAD_PATHS = [
+  '/relay/assets/session.js',
+  '/relay/assets/local-cache.js',
+  '/relay/assets/viewport.js',
+  '/relay/assets/stats.js',
+  '/relay/assets/blockers.js',
+  '/relay/assets/markdown.js',
+  '/relay/assets/review-card.js',
+  '/relay/assets/vendor/marked.esm.js',
+  '/relay/assets/vendor/marked-cjk-friendly.esm.js',
+]
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -43,6 +56,26 @@ function logAccess(req, status, started) {
   }))
 }
 
+const compressionCache = new Map()
+
+function acceptsGzip(req) {
+  return /\bgzip\b/i.test(String(req.headers['accept-encoding'] ?? ''))
+}
+
+function encodePayload(req, payload, { cache = false } = {}) {
+  const body = Buffer.isBuffer(payload) ? payload : Buffer.from(payload)
+  if (!acceptsGzip(req) || body.length < 1024) return { body, encoding: null }
+  if (!cache) return { body: gzipSync(body), encoding: 'gzip' }
+  const key = createHash('sha256').update(body).digest('base64url')
+  let compressed = compressionCache.get(key)
+  if (!compressed) {
+    compressed = gzipSync(body)
+    if (compressionCache.size >= 200) compressionCache.delete(compressionCache.keys().next().value)
+    compressionCache.set(key, compressed)
+  }
+  return { body: compressed, encoding: 'gzip' }
+}
+
 function json(res, status, body, headers = {}) {
   if (res.writableEnded) return
   const payload = JSON.stringify(body)
@@ -53,14 +86,19 @@ function json(res, status, body, headers = {}) {
   res.end(payload)
 }
 
-function html(res, status, body, headers = {}) {
+function html(req, res, status, body, headers = {}) {
   if (res.writableEnded) return
-  res.writeHead(status, {
+  const encoded = encodePayload(req, body)
+  const responseHeaders = {
     'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
     'content-security-policy': "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws: wss:; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
-    'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', ...headers,
-  })
-  res.end(body)
+    'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY',
+    'content-length': encoded.body.length, vary: 'Accept-Encoding', ...headers,
+  }
+  if (encoded.encoding) responseHeaders['content-encoding'] = encoded.encoding
+  res.writeHead(status, responseHeaders)
+  if (req.method === 'HEAD') res.end()
+  else res.end(encoded.body)
 }
 
 function redirect(res, location, status = 302, headers = {}) {
@@ -191,8 +229,12 @@ export function createRelayServer(options) {
   const enrollAttempts = new Map()
   const passkeyFlows = new Map()
   const adminWss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 })
-  const browserWss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 })
-  const pluginWss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 })
+  const browserWss = new WebSocketServer({
+    noServer: true, maxPayload: 2 * 1024 * 1024, perMessageDeflate: { threshold: 1024 },
+  })
+  const pluginWss = new WebSocketServer({
+    noServer: true, maxPayload: 4 * 1024 * 1024, perMessageDeflate: { threshold: 1024 },
+  })
 
   function secureCookies() {
     try { return new URL(store.getSetting('public_url')).protocol === 'https:' } catch { return true }
@@ -259,6 +301,93 @@ export function createRelayServer(options) {
   const hub = new RelayHub({ store, getAdminOverview: adminOverview })
   if (hub.snapshotRuntime().onlinePlugins === undefined) {
     // Kept for clarity: online counts are computed from activeRooms below.
+  }
+
+  const assetVersions = new Map()
+
+  function assetVersion(full) {
+    const stat = statSync(full)
+    const cached = assetVersions.get(full)
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.version
+    const version = createHash('sha256').update(readFileSync(full)).digest('base64url').slice(0, 12)
+    assetVersions.set(full, { mtimeMs: stat.mtimeMs, size: stat.size, version })
+    return version
+  }
+
+  function assetFile(pathOnly) {
+    const full = resolve(publicDir, String(pathOnly).replace(/^\/+/, ''))
+    if (!full.startsWith(publicDir + sep) && full !== publicDir) return null
+    return full
+  }
+
+  function versionedAssetUrl(value) {
+    const pathOnly = String(value).split('?')[0]
+    if (!pathOnly.startsWith('/relay/assets/') && !pathOnly.startsWith('/admin/assets/')) return String(value)
+    const full = assetFile(pathOnly)
+    if (!full) return String(value)
+    try { return `${pathOnly}?v=${assetVersion(full)}` } catch { return String(value) }
+  }
+
+  function versionedSpecifier(fromFile, specifier) {
+    if (specifier.startsWith('./') || specifier.startsWith('../')) {
+      const target = resolve(dirname(fromFile), specifier)
+      if (!target.startsWith(publicDir + sep)) return specifier
+      try { return `${specifier}?v=${assetVersion(target)}` } catch { return specifier }
+    }
+    return versionedAssetUrl(specifier)
+  }
+
+  function rewriteModuleImports(source, fromFile) {
+    const withSpecifiers = source.replace(
+      /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(['"])(\.{1,2}\/[^'"]+)\2/g,
+      (whole, prefix, quote, specifier) => {
+        const versioned = versionedSpecifier(fromFile, specifier)
+        return versioned === specifier ? whole : `${prefix}${quote}${versioned}${quote}`
+      },
+    )
+    return withSpecifiers.replace(
+      /(['"])(\/(?:relay|admin)\/assets\/[^'"?]+)(?:\?[^'"]*)?\1/g,
+      (_whole, quote, pathOnly) => `${quote}${versionedAssetUrl(pathOnly)}${quote}`,
+    )
+  }
+
+  function versionHtmlAssets(source) {
+    return source.replace(
+      /(\b(?:href|src)=")(\/(?:admin|relay)\/assets\/[^"?#]+)(?:\?[^"#]*)?"/g,
+      (_whole, attribute, pathOnly) => `${attribute}${versionedAssetUrl(pathOnly)}"`,
+    )
+  }
+
+  function appShellHtml({ session, preloadSession = false } = {}) {
+    const boot = {
+      setupRequired: !store.hasAdminPasskeys(),
+      authenticated: Boolean(session),
+      passkeyCount: store.countAdminPasskeys(),
+      username: currentAdminUsername(),
+      publicUrl: hub.publicBase(),
+      version: VERSION,
+      assets: { session: versionedAssetUrl('/relay/assets/session.js') },
+    }
+    if (session) {
+      boot.csrf = session.csrf
+      boot.role = store.getAdminAccount()?.role ?? 'admin'
+    }
+    let body = readFileSync(join(publicDir, 'admin', 'index.html'), 'utf8')
+    body = versionHtmlAssets(body)
+    const bootJson = JSON.stringify(boot)
+      .replace(/</g, '\\u003c')
+      .replace(/\u2028/g, '\\u2028')
+      .replace(/\u2029/g, '\\u2029')
+    body = body.replace('<!--relay-boot-->', () => `<script id="relayBoot" type="application/json">${bootJson}</script>`)
+    const preloads = preloadSession
+      ? SESSION_PRELOAD_PATHS.map(path => `<link rel="modulepreload" href="${versionedAssetUrl(path)}">`).join('')
+      : ''
+    body = body.replace('<!--relay-preload-->', () => preloads)
+    return body
+  }
+
+  function serveApp(req, res, status = 200, options = {}) {
+    html(req, res, status, appShellHtml(options))
   }
 
   function storageOverview() {
@@ -975,7 +1104,7 @@ export function createRelayServer(options) {
     })
   }
 
-  function serveStatic(req, res, relPath, { cache = false } = {}) {
+  function serveStatic(req, res, relPath, { cache = false, version = '' } = {}) {
     const base = publicDir
     const full = resolve(base, relPath.replace(/^\/+/, ''))
     if (!full.startsWith(base + sep) && full !== base) { res.writeHead(404); res.end('Not found'); return }
@@ -983,13 +1112,24 @@ export function createRelayServer(options) {
       const stat = statSync(full)
       if (!stat.isFile()) throw new Error('not file')
       const mime = MIME[extname(full).toLowerCase()] ?? 'application/octet-stream'
-      res.writeHead(200, {
-        'content-type': mime, 'content-length': stat.size,
-        'cache-control': cache ? 'public, max-age=300' : 'no-cache',
+      const extension = extname(full).toLowerCase()
+      const currentVersion = assetVersion(full)
+      let payload = readFileSync(full)
+      if (extension === '.js' || extension === '.mjs') {
+        payload = Buffer.from(rewriteModuleImports(payload.toString('utf8'), full), 'utf8')
+      }
+      const encoded = encodePayload(req, payload, { cache })
+      const immutable = cache && typeof version === 'string' && version !== '' && version === currentVersion
+      const headers = {
+        'content-type': mime, 'content-length': encoded.body.length,
+        'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
         'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
-      })
+        vary: 'Accept-Encoding',
+      }
+      if (encoded.encoding) headers['content-encoding'] = encoded.encoding
+      res.writeHead(200, headers)
       if (req.method === 'HEAD') { res.end(); return }
-      createReadStream(full).pipe(res)
+      res.end(encoded.body)
     } catch {
       res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }); res.end('Not found')
     }
@@ -1000,22 +1140,23 @@ export function createRelayServer(options) {
     if (path === '/relay/_api/enroll') { await handleEnroll(req, res); return true }
     if (path === '/relay/' || path === '/relay') {
       const file = join(publicDir, 'relay', 'status.html')
-      if (existsSync(file)) html(res, 200, (await import('node:fs')).readFileSync(file, 'utf8'))
-      else html(res, 200, '<!doctype html><meta charset="utf-8"><title>DSH Relay</title><p>DSH relay is online.</p>')
+      if (existsSync(file)) html(req, res, 200, (await import('node:fs')).readFileSync(file, 'utf8'))
+      else html(req, res, 200, '<!doctype html><meta charset="utf-8"><title>DSH Relay</title><p>DSH relay is online.</p>')
       return true
     }
     if (path.startsWith('/relay/assets/')) {
-      // The session page's scripts/styles are unhashed and updated together;
-      // revalidate every load so a deployed keyboard/rendering fix is not
-      // hidden behind a five-minute stale bundle.
-      serveStatic(req, res, path.slice(1), { cache: false })
+      // Versioned URLs are content-addressed by the server and can be cached
+      // forever; an unversioned request (old page or direct fetch) still
+      // revalidates so a deployment cannot be hidden behind stale files.
+      serveStatic(req, res, path.slice(1), { cache: true, version: url.searchParams.get('v') ?? '' })
       return true
     }
     const match = /^\/relay\/([A-Za-z0-9_-]{16,128})(\/.*)?$/.exec(path)
     if (!match) return false
     const token = match[1]
     const rest = match[2] ?? ''
-    if (!adminSessionFromRequest(req)) {
+    const adminSession = adminSessionFromRequest(req)
+    if (!adminSession) {
       if (rest === '' && (req.method === 'GET' || req.method === 'HEAD')) {
         redirect(res, `/?next=${encodeURIComponent(path)}`, 302)
       } else {
@@ -1032,8 +1173,7 @@ export function createRelayServer(options) {
       // are rendered by the same authenticated application shell. The shell
       // is only HTML/CSS/JS; the client uses /meta and the WebSocket to learn
       // whether this token is still active, so keep the HTTP status accurate.
-      const appHtml = readFileSync(join(publicDir, 'admin', 'index.html'), 'utf8')
-      html(res, invalid ? (link ? 410 : 404) : 200, appHtml)
+      serveApp(req, res, invalid ? (link ? 410 : 404) : 200, { session: adminSession, preloadSession: true })
       return true
     }
     if (invalid) { json(res, 410, { code: 'revoked', message: 'This session link is no longer active.' }); return true }
@@ -1206,17 +1346,16 @@ export function createRelayServer(options) {
         // The login view is served by this same shell at `/`. Every other app
         // path, including a session deep link, is protected server-side by the
         // passkey-backed account session before any shell is sent.
-        const signedIn = Boolean(adminSessionFromRequest(req, { touch: false }))
-        if (!signedIn && url.pathname !== '/' && url.pathname !== '/admin/') {
+        const session = adminSessionFromRequest(req, { touch: false })
+        if (!session && url.pathname !== '/' && url.pathname !== '/admin/') {
           redirect(res, `/?next=${encodeURIComponent(url.pathname + url.search)}`, 302)
           return
         }
-        const appHtml = readFileSync(join(publicDir, 'admin', 'index.html'), 'utf8')
-        html(res, 200, appHtml)
+        serveApp(req, res, 200, { session })
         return
       }
       if (url.pathname.startsWith('/admin/assets/')) {
-        serveStatic(req, res, url.pathname.slice(1), { cache: false })
+        serveStatic(req, res, url.pathname.slice(1), { cache: true, version: url.searchParams.get('v') ?? '' })
         return
       }
       if (url.pathname === '/admin/favicon.svg') { serveStatic(req, res, 'admin/assets/favicon.svg', { cache: false }); return }
@@ -1226,11 +1365,12 @@ export function createRelayServer(options) {
         // Malformed or unknown token paths render the unified app's invalid
         // state too, after the same account check as every other app route.
         if (/^\/relay\/[A-Za-z0-9_-]+\/?$/.test(url.pathname) && (req.method === 'GET' || req.method === 'HEAD')) {
-          if (!adminSessionFromRequest(req, { touch: false })) {
+          const session = adminSessionFromRequest(req, { touch: false })
+          if (!session) {
             redirect(res, `/?next=${encodeURIComponent(url.pathname)}`, 302)
             return
           }
-          html(res, 404, readFileSync(join(publicDir, 'admin', 'index.html'), 'utf8'))
+          serveApp(req, res, 404, { session, preloadSession: true })
           return
         }
         json(res, 404, { code: 'not_found', message: 'Not found' })
