@@ -205,7 +205,6 @@ export class RelayHub {
     this.adminClients = new Set()
     this.uploads = new Map()
     this.browserResults = new Map()
-    this.reviewCards = new Map()
     this._adminTimer = null
     this._roomPrepare = new Map()
     this.snapshotTimers = new Map()
@@ -550,7 +549,6 @@ export class RelayHub {
     if (current?.ws !== ws) return
     this.flushSnapshots(state.instanceId)
     this.instances.delete(state.instanceId)
-    this.reviewCards.delete(state.instanceId)
     for (const pending of state.pending.values()) {
       clearTimeout(pending.timer)
       const error = new Error('DSH instance disconnected')
@@ -594,23 +592,11 @@ export class RelayHub {
       } else if (method === 'instance.unpairSelf') {
         const links = this.store.listLinks().filter(link => link.instance_id === state.instanceId && link.disabled_at === null)
         this.store.setInstanceStatus(state.instanceId, 'revoked')
-        this.reviewCards.delete(state.instanceId)
         for (const link of links) this.closeRoom(link.token, 4001, 'instance_revoked')
         result = { ok: true }
         await this.respond(ws, id, true, result)
         ws.close(4005, 'unpaired')
         return
-      } else if (method === 'review.card.put') {
-        const source = typeof params.source === 'string' ? params.source : ''
-        if (source === '' || source.length > 2_000_000) {
-          throw Object.assign(new Error('Review card source is missing or too large'), { code: 'bad_request' })
-        }
-        const hash = digest(source)
-        if (typeof params.hash === 'string' && params.hash !== '' && params.hash !== hash) {
-          throw Object.assign(new Error('Review card hash does not match its source'), { code: 'bad_request' })
-        }
-        this.reviewCards.set(state.instanceId, { source, hash, updatedAt: Date.now() })
-        result = { ok: true, hash }
       } else {
         throw Object.assign(new Error(`Unknown plugin method: ${method}`), { code: 'unknown_method' })
       }
@@ -622,11 +608,6 @@ export class RelayHub {
 
   respond(ws, id, ok, result, error) {
     safeSend(ws, { type: 'response', id, ok, ...(ok ? { result } : { error }) })
-  }
-
-  /** Installed auto-review-feedback client bundle for one instance, if any. */
-  getReviewCard(instanceId) {
-    return this.reviewCards.get(instanceId)
   }
 
   assertInstanceOwnsSession(instanceId, sessionId) {
