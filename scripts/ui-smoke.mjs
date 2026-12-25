@@ -78,6 +78,72 @@ const view = {
   pending: [], hasMore: false, oldestSeq: 1,
 }
 
+const reviewCommand = 'pnpm test && pnpm run build --filter dsh-relay --output /tmp/out'
+const reviewNote = '不要写工作区外，改用 /tmp/build'
+const reviewAnnotationView = {
+  status: 'ok',
+  targetLanguage: 'zh-CN',
+  annotations: [
+    {
+      start: reviewCommand.indexOf('pnpm run build'),
+      end: reviewCommand.indexOf('pnpm run build') + 'pnpm run build'.length,
+      quote: 'pnpm run build',
+      title: '构建中继',
+      note: '会执行中继服务的构建',
+    },
+    {
+      start: reviewCommand.indexOf('--output /tmp/out'),
+      end: reviewCommand.indexOf('--output /tmp/out') + '--output /tmp/out'.length,
+      quote: '--output /tmp/out',
+      title: '输出目录',
+      note: '将构建产物写到 `/tmp/out`',
+    },
+  ],
+}
+const reviewPending = {
+  id: 'approval-review-ui',
+  kind: 'approval',
+  toolName: 'bash',
+  reason: 'Auto review 拒绝了此调用：构建前需要确认输出目录',
+  callId: 'c-review',
+  createdAt: Date.now(),
+  review: {
+    protocol: 1,
+    kind: 'review',
+    sessionId: 'session-ui-smoke',
+    callId: 'c-review',
+    toolName: 'bash',
+    reason: {
+      raw: 'Auto review denied tool "bash": builds the relay and writes artifacts outside the workspace',
+      reviewer: 'builds the relay and writes artifacts outside the workspace',
+    },
+    command: reviewCommand,
+    translation: { status: 'ok', text: '构建中继并写入工作区外的产物目录', targetLanguage: 'zh-CN' },
+    annotations: { status: 'skipped', targetLanguage: 'zh-CN' },
+    config: {
+      protocol: 1,
+      enabled: true,
+      noteEnabled: true,
+      noteForNonReviewApprovals: false,
+      noteMaxChars: 2000,
+      forwardMode: 'ask',
+      defaultForward: false,
+      maxForwardChars: 4000,
+      targetLanguage: 'zh-CN',
+      resolvedTargetLanguage: 'zh-CN',
+      showOriginal: true,
+      translate: true,
+      translateForForward: true,
+      annotate: true,
+      annotationTimeoutMs: 15000,
+      maxAnnotations: 5,
+      translationProvider: 'llm',
+      translationTimeoutMs: 10000,
+      reviewerReasonPattern: '^Auto review denied tool "(?<tool>[^"]+)"(?:: (?<reason>[\\s\\S]+))?$',
+    },
+  },
+}
+
 const fakeSocket = `(() => {
   const fixture = window.__fixture = ${JSON.stringify(view)};
   const sockets = window.__sockets = [];
@@ -163,6 +229,19 @@ const fakeSocket = `(() => {
       (window.__prefs ||= []).push(payload);
       window.__displayMode = payload.displayMode;
       return new Response(JSON.stringify({ ok: true, displayMode: payload.displayMode }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (target.includes('/review/annotations')) {
+      (window.__reviewAnnotations ||= []).push(target);
+      const view = ${JSON.stringify(reviewAnnotationView)};
+      return new Promise((resolve) => window.setTimeout(() => resolve(json({ view })), 40));
+    }
+    if (target.includes('/review/note')) {
+      (window.__reviewNotes ||= []).push(JSON.parse(options.body || '{}'));
+      return json({ ok: true });
+    }
+    if (target.includes('/review/delivery')) {
+      window.__reviewDeliveryPolls = (window.__reviewDeliveryPolls || 0) + 1;
+      return json({ state: 'delivered' });
     }
     return realFetch(url, options);
   };
@@ -402,14 +481,6 @@ try {
     id: 'approval-ui-1', kind: 'approval', toolName: 'bash',
     reason: 'Auto review 拒绝了此调用：命令会修改 GitHub 仓库描述，但未获得改写元数据的授权。',
     callId: 'c1', createdAt: Date.now(),
-    review: {
-      protocol: 1, kind: 'review', sessionId: 'session-ui-smoke', callId: 'c1', toolName: 'bash',
-      reason: { raw: 'Auto review denied tool "bash": edits the repository description', reviewer: 'edits the repository description' },
-      command: 'node --check session.js',
-      translation: { status: 'ok', text: '修改仓库描述', targetLanguage: 'zh-CN' },
-      annotations: { status: 'skipped', targetLanguage: 'zh-CN' },
-      config: { protocol: 1, annotate: true, resolvedTargetLanguage: 'zh-CN' },
-    },
   }
   await evaluate(`(() => {
     window.__fixture.pending = ${JSON.stringify([approvalPending])};
@@ -449,7 +520,7 @@ try {
   assert.equal(blockerDetail.blur, 'none')
   assert.equal(blockerDetail.appInert, true)
   assert.equal(blockerDetail.focused, true)
-  assert.equal(blockerDetail.pluginCard, false, 'review snapshots must render with the relay web card')
+  assert.equal(blockerDetail.pluginCard, false, 'the relay must not load the auto-review-feedback browser bundle')
   assert.match(blockerDetail.text, /待审批 · APPROVAL/)
   assert.match(blockerDetail.text, /需要你的批准/)
   assert.match(blockerDetail.text, /Auto review 拒绝了此调用/)
@@ -1712,6 +1783,228 @@ try {
   assert.match(dragResult.midway, /translateY/)
   assert.match(dragResult.beforeUp, /translateY/)
   assert.equal(await evaluate(`document.querySelector('#statsLayer').hidden`), true)
+
+  await evaluate(`document.querySelectorAll('.toast-close').forEach((button) => button.click())`)
+  await sleep(260)
+
+  // The relay renders review approvals with its own card and restores the
+  // fullscreen inspector from the explicit entry. Annotations stay lazy.
+  await evaluate(`(() => {
+    window.__fixture.pending = ${JSON.stringify([reviewPending])};
+    window.__sockets.at(-1).emit({ type: 'view', view: JSON.parse(JSON.stringify(window.__fixture)) });
+  })()`)
+  await sleep(320)
+  const reviewCompact = await evaluate(`(() => {
+    const body = document.querySelector('#blockerDialogBody');
+    const card = body.querySelector('.review-card');
+    return {
+      hidden: document.querySelector('#blockerLayer').hidden,
+      card: Boolean(card),
+      pluginCard: Boolean(body.querySelector('.arf-root')),
+      text: card?.innerText.replace(/\\s+/g, ' ').trim() || '',
+      expand: card?.querySelector('[data-action="review-expand"]')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+      reason: card?.querySelector('[data-review-reason-text]')?.textContent || '',
+      commandTitle: card?.querySelector('.arf-compact-command-code')?.getAttribute('title') || '',
+      rail: Boolean(card?.querySelector('.arf-rail')),
+      annotations: (window.__reviewAnnotations || []).slice(),
+    };
+  })()`)
+  assert.equal(reviewCompact.hidden, false)
+  assert.equal(reviewCompact.card, true)
+  assert.equal(reviewCompact.pluginCard, false, 'the relay review card must not execute the plugin bundle')
+  assert.match(reviewCompact.text, /等待你的决定/)
+  assert.match(reviewCompact.text, /Auto review 拒绝了此调用/)
+  assert.match(reviewCompact.expand, /全屏检查/)
+  assert.match(reviewCompact.reason, /构建中继并写入工作区外的产物目录/)
+  assert.equal(reviewCompact.commandTitle, reviewCommand)
+  assert.equal(reviewCompact.rail, false, 'the compact card must not mount the command inspector')
+  assert.equal(reviewCompact.annotations.length, 0, 'annotations must wait for the fullscreen inspector')
+
+  await evaluate(`document.querySelector('#blockerDialogBody [data-action="review-expand"]').click()`)
+  await sleep(240)
+  const reviewExpanded = await evaluate(`(() => {
+    const dialog = document.querySelector('#blockerDialog');
+    const body = document.querySelector('#blockerDialogBody');
+    const card = body.querySelector('.review-card');
+    const codeRows = [...card.querySelectorAll('.arf-code-row')];
+    const layer = document.querySelector('#blockerLayer').getBoundingClientRect();
+    const rect = card.getBoundingClientRect();
+    return {
+      fullscreen: dialog.classList.contains('is-fullscreen'),
+      reviewFullscreen: dialog.classList.contains('is-review-fullscreen'),
+      layerReviewFullscreen: document.querySelector('#blockerLayer').classList.contains('is-review-fullscreen'),
+      topbarDisplay: getComputedStyle(dialog.querySelector('.blocker-topbar')).display,
+      expanded: card.classList.contains('review-card--expanded'),
+      pluginCard: Boolean(card.querySelector('.arf-root')),
+      title: card.querySelector('.arf-window-title')?.textContent || '',
+      exit: card.querySelector('[data-action="review-exit-fullscreen"]')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+      reason: card.querySelector('[data-review-reason-text]')?.textContent || '',
+      originalToggle: card.querySelector('[data-action="review-toggle-original"]')?.textContent || '',
+      command: card.querySelector('.arf-code-lines')?.textContent || '',
+      rows: codeRows.length,
+      indentedRows: codeRows.filter((row) => row.style.paddingLeft !== '').length,
+      annotations: (window.__reviewAnnotations || []).slice(),
+      annotationCards: card.querySelectorAll('.arf-note-card').length,
+      hits: card.querySelectorAll('.arf-hit').length,
+      pins: card.querySelectorAll('.arf-pin').length,
+      railText: card.querySelector('.arf-rail')?.innerText.replace(/\\s+/g, ' ').trim() || '',
+      width: rect.width,
+      height: rect.height,
+      layerWidth: layer.width,
+      layerHeight: layer.height,
+      dialogHeight: dialog.getBoundingClientRect().height,
+      bodyHeight: body.getBoundingClientRect().height,
+      stackHeight: body.querySelector('.blocker-detail-stack')?.getBoundingClientRect().height || 0,
+      nativeHeight: body.querySelector('#blockerNativeCards')?.getBoundingClientRect().height || 0,
+      footnoteDisplay: getComputedStyle(dialog.querySelector('.blocker-footnote')).display,
+      documentWidth: document.documentElement.scrollWidth,
+      innerWidth,
+      forwardLabel: card.querySelector('.arf-check')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+      bodyOverflow: getComputedStyle(card.querySelector('.arf-body--review')).overflowY,
+    };
+  })()`)
+  await screenshot('mobile-review-fullscreen.png')
+  assert.equal(reviewExpanded.fullscreen, true)
+  assert.equal(reviewExpanded.reviewFullscreen, true)
+  assert.equal(reviewExpanded.layerReviewFullscreen, true)
+  assert.equal(reviewExpanded.topbarDisplay, 'none', 'the review fullscreen header replaces the generic sheet header')
+  assert.equal(reviewExpanded.expanded, true)
+  assert.equal(reviewExpanded.pluginCard, false)
+  assert.equal(reviewExpanded.title, '检查命令')
+  assert.match(reviewExpanded.exit, /退出全屏/)
+  assert.match(reviewExpanded.reason, /构建中继并写入工作区外的产物目录/)
+  assert.match(reviewExpanded.originalToggle, /查看原文/)
+  assert.match(reviewExpanded.command, /pnpm test/)
+  assert.ok(reviewExpanded.rows >= 3, `the command chain should wrap at its connector: ${reviewExpanded.rows}`)
+  assert.ok(reviewExpanded.indentedRows > 0, 'option rows should use the shell layout indentation')
+  assert.equal(reviewExpanded.annotations.length, 1)
+  assert.match(reviewExpanded.annotations[0], /callId=c-review/)
+  assert.match(reviewExpanded.annotations[0], /locale=zh-CN/)
+  assert.equal(reviewExpanded.annotationCards, 2)
+  assert.ok(reviewExpanded.hits >= 2)
+  assert.ok(reviewExpanded.pins >= 2)
+  assert.match(reviewExpanded.railText, /评审批注/)
+  assert.match(reviewExpanded.railText, /构建中继/)
+  assert.match(reviewExpanded.railText, /将构建产物写到/)
+  assert.ok(reviewExpanded.width <= reviewExpanded.layerWidth + 1)
+  assert.ok(reviewExpanded.height >= reviewExpanded.layerHeight - 1, JSON.stringify(reviewExpanded))
+  assert.ok(reviewExpanded.documentWidth <= reviewExpanded.innerWidth)
+  assert.equal(reviewExpanded.forwardLabel, '一并转交评审意见和 2 条批注')
+  assert.equal(reviewExpanded.bodyOverflow, 'auto')
+
+  await evaluate(`(() => {
+    const card = document.querySelector('#blockerDialogBody .review-card');
+    const note = card.querySelector('textarea[data-review-note]');
+    note.focus();
+    note.value = ${JSON.stringify(reviewNote)};
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`)
+  await sleep(20)
+  await evaluate(`document.querySelector('#blockerDialogBody [data-action="review-toggle-original"]').click()`)
+  await sleep(40)
+  const reviewEdited = await evaluate(`(() => {
+    const card = document.querySelector('#blockerDialogBody .review-card');
+    return {
+      reason: card.querySelector('[data-review-reason-text]')?.textContent || '',
+      toggle: card.querySelector('[data-action="review-toggle-original"]')?.textContent || '',
+      counter: card.querySelector('[data-review-counter]')?.textContent || '',
+      note: card.querySelector('textarea[data-review-note]')?.value || '',
+      reject: card.querySelector('[data-review-reject-label]')?.textContent || '',
+    };
+  })()`)
+  assert.match(reviewEdited.reason, /builds the relay/)
+  assert.match(reviewEdited.toggle, /收起原文/)
+  assert.equal(reviewEdited.counter, `${reviewNote.length} / 2000`)
+  assert.equal(reviewEdited.note, reviewNote)
+  assert.equal(reviewEdited.reject, '拒绝并发送说明')
+
+  await evaluate(`document.querySelector('#blockerDialogBody [data-action="review-exit-fullscreen"]').click()`)
+  await sleep(80)
+  const reviewExited = await evaluate(`(() => {
+    const dialog = document.querySelector('#blockerDialog');
+    const card = document.querySelector('#blockerDialogBody .review-card');
+    return {
+      fullscreen: dialog.classList.contains('is-fullscreen'),
+      reviewFullscreen: dialog.classList.contains('is-review-fullscreen'),
+      topbarDisplay: getComputedStyle(dialog.querySelector('.blocker-topbar')).display,
+      expanded: card?.classList.contains('review-card--expanded') === true,
+      note: card?.querySelector('textarea[data-review-note]')?.value || '',
+      reason: card?.querySelector('[data-review-reason-text]')?.textContent || '',
+      annotations: (window.__reviewAnnotations || []).length,
+      focusedExpand: document.activeElement?.getAttribute?.('data-action') === 'review-expand',
+    };
+  })()`)
+  assert.equal(reviewExited.fullscreen, false)
+  assert.equal(reviewExited.reviewFullscreen, false)
+  assert.notEqual(reviewExited.topbarDisplay, 'none')
+  assert.equal(reviewExited.expanded, false)
+  assert.equal(reviewExited.note, reviewNote)
+  assert.match(reviewExited.reason, /builds the relay/)
+  assert.equal(reviewExited.annotations, 1, 'exiting must not request annotations again')
+  assert.equal(reviewExited.focusedExpand, true, 'exiting returns focus to the fullscreen entry')
+
+  const reviewDrag = await evaluate(`(() => {
+    const dialog = document.querySelector('#blockerDialog');
+    const grab = dialog.querySelector('.blocker-grab');
+    const rect = dialog.getBoundingClientRect();
+    const start = rect.top + 8;
+    const fire = (target, type, y) => target.dispatchEvent(new PointerEvent(type, {
+      pointerId: 21, pointerType: 'touch', isPrimary: true,
+      clientX: rect.left + rect.width / 2, clientY: y, bubbles: true, cancelable: true,
+    }));
+    fire(grab, 'pointerdown', start);
+    fire(dialog, 'pointermove', 0);
+    fire(dialog, 'pointerup', 0);
+    return {
+      fullscreen: dialog.classList.contains('is-fullscreen'),
+      reviewFullscreen: dialog.classList.contains('is-review-fullscreen'),
+      expanded: document.querySelector('#blockerDialogBody .review-card')?.classList.contains('review-card--expanded') === true,
+      annotations: (window.__reviewAnnotations || []).length,
+    };
+  })()`)
+  assert.equal(reviewDrag.fullscreen, true)
+  assert.equal(reviewDrag.reviewFullscreen, true)
+  assert.equal(reviewDrag.expanded, true)
+  assert.equal(reviewDrag.annotations, 1, 'dragging to fullscreen must reuse the loaded annotations')
+
+  await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`)
+  await sleep(60)
+  assert.equal(await evaluate(`document.querySelector('#blockerDialog').classList.contains('is-fullscreen')`), false)
+  assert.equal(await evaluate(`document.activeElement?.getAttribute?.('data-action') === 'review-expand'`), true)
+
+  await evaluate(`document.querySelector('#blockerDialogBody [data-action="review-reject"]').click()`)
+  await sleep(500)
+  const reviewRejected = await evaluate(`(() => {
+    const card = document.querySelector('#blockerDialogBody .review-card');
+    return {
+      notes: window.__reviewNotes || [],
+      answer: (window.__sent || []).filter((item) => item.type === 'answer').at(-1) || null,
+      deliveries: window.__reviewDeliveryPolls || 0,
+      status: card?.querySelector('.arf-status')?.textContent || '',
+      rejectDisabled: card?.querySelector('[data-action="review-reject"]')?.disabled === true,
+      allowDisabled: card?.querySelector('[data-action="review-allow"]')?.disabled === true,
+    };
+  })()`)
+  assert.equal(reviewRejected.notes.length, 1)
+  assert.deepEqual(reviewRejected.notes[0], {
+    callId: 'c-review',
+    note: reviewNote,
+    forward: false,
+    locale: 'zh-CN',
+  })
+  assert.equal(reviewRejected.answer?.pendingId, 'approval-review-ui')
+  assert.equal(reviewRejected.answer?.payload?.outcome, 'rejected')
+  assert.ok(reviewRejected.deliveries >= 1, 'rejection should watch the forwarded note')
+  assert.match(reviewRejected.status, /此审批已处理/)
+  assert.equal(reviewRejected.rejectDisabled, true)
+  assert.equal(reviewRejected.allowDisabled, true)
+
+  await evaluate(`(() => {
+    window.__fixture.pending = [];
+    window.__sockets.at(-1).emit({ type: 'view', view: JSON.parse(JSON.stringify(window.__fixture)) });
+  })()`)
+  await sleep(80)
+  assert.equal(await evaluate(`document.querySelector('#blockerLayer').hidden`), true)
 
   // A repeat visit must show the browser-cached history even when the session
   // WebSocket has not delivered a view yet.

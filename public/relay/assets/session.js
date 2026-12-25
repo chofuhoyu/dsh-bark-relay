@@ -7,6 +7,18 @@ import { deriveStatsSummary, deriveStatsDetail } from './stats.js';
 import { appendPendingBlockers } from './blockers.js';
 import { renderMarkdown } from './markdown.js';
 import { readSessionCache, writeSessionCache, removeSessionCache } from './local-cache.js';
+import {
+  approvalShortcutAction,
+  createReviewUi,
+  effectiveAnnotations,
+  isReviewSnapshot,
+  needsAnnotations,
+  normalizeAnnotationView,
+  renderReviewCard,
+  reviewKey,
+  reviewLocale,
+  syncReviewDecorations,
+} from './review-card.js';
 
 let API_BASE = ''
 let mounted = false
@@ -41,6 +53,8 @@ function createSessionState(token = '') {
     pending: [],
     pendingSignature: '',
     pendingUi: {},
+    reviewUi: {},
+    reviewFullscreenPid: '',
     pendingRequests: new Map(),
     answerWaiters: new Map(),
     running: false,
@@ -1307,6 +1321,37 @@ function ensurePendingUi() {
       }
     }
   }
+  ensureReviewUi();
+}
+
+function ensureReviewUi() {
+  const alive = new Set();
+  for (const pending of state.pending) {
+    if (pending.kind !== 'approval' || !isReviewSnapshot(pending.review)) continue;
+    const pid = String(pending.id);
+    alive.add(pid);
+    const review = pending.review;
+    let ui = state.reviewUi[pid];
+    if (!ui || ui.callId !== String(review.callId)) {
+      ui = createReviewUi(review);
+      ui.callId = String(review.callId);
+      state.reviewUi[pid] = ui;
+      continue;
+    }
+    const key = reviewKey(review);
+    if (ui.annotationsKey !== '' && ui.annotationsKey !== key) {
+      ui.annotations = null;
+      ui.annotationsKey = '';
+      ui.annotationsPending = false;
+    }
+  }
+  for (const key of Object.keys(state.reviewUi)) {
+    if (!alive.has(key)) delete state.reviewUi[key];
+  }
+  if (state.reviewFullscreenPid !== '' && !alive.has(state.reviewFullscreenPid)) {
+    clearReviewFullscreenState();
+    if (blockerIsFullscreen()) setBlockerFullscreen(false);
+  }
 }
 
 function setPending(pending) {
@@ -1506,6 +1551,7 @@ function blockerDialogRenderKey() {
   return JSON.stringify({
     pending: state.pending,
     interactive: canInteract(),
+    reviewFullscreenPid: state.reviewFullscreenPid,
     ui: state.pending.map((pending) => {
       const ui = state.pendingUi[String(pending.id)] || {};
       return {
@@ -1516,6 +1562,7 @@ function blockerDialogRenderKey() {
         skipped: ui.skipped instanceof Set ? [...ui.skipped] : [],
       };
     }),
+    review: state.reviewUi,
   });
 }
 
@@ -1545,6 +1592,7 @@ function resetBlockerSheet() {
     dialog.style.maxHeight = '';
     dialog.style.transform = '';
   }
+  clearReviewFullscreenState();
   syncBlockerCloseAction();
 }
 
@@ -1556,11 +1604,13 @@ function setBlockerFullscreen(fullscreen) {
   dialog.style.height = '';
   dialog.style.maxHeight = '';
   dialog.style.transform = '';
+  if (!fullscreen) clearReviewFullscreenState();
   syncBlockerCloseAction();
 }
 
 function exitBlockerFullscreen() {
   setBlockerFullscreen(false);
+  renderBlockerUi();
 }
 
 function blockerIsFullscreen() {
@@ -1577,6 +1627,424 @@ function applyBlockerHeight(height) {
   dialog.style.height = `${next}px`;
   syncBlockerCloseAction();
   return next;
+}
+
+function isReviewPending(pending) {
+  return pending?.kind === 'approval' && isReviewSnapshot(pending.review);
+}
+
+function reviewUiFor(pid) {
+  return state.reviewUi[String(pid)];
+}
+
+function clearReviewFullscreenState() {
+  const dialog = $('#blockerDialog');
+  const layer = $('#blockerLayer');
+  dialog?.classList.remove('is-review-fullscreen');
+  layer?.classList.remove('is-review-fullscreen');
+  state.reviewFullscreenPid = '';
+  for (const ui of Object.values(state.reviewUi)) {
+    ui.expanded = false;
+    ui.reasonExpanded = false;
+  }
+}
+
+function reviewPendingForFullscreen() {
+  return state.pending.length === 1 && isReviewPending(state.pending[0]) ? state.pending[0] : null;
+}
+
+function reviewCanForward(review) {
+  return review?.kind === 'review'
+    && typeof review.reason?.reviewer === 'string' && review.reason.reviewer !== ''
+    && review.config?.forwardMode !== 'never';
+}
+
+function reviewSendsWithNote(ui, review) {
+  const noteVisible = review?.config?.noteEnabled !== false;
+  return (noteVisible && ui.note.trim() !== '') || (reviewCanForward(review) && ui.forward === true);
+}
+
+function reviewBusyKind(ui, pendingUi) {
+  if (ui?.busy) return ui.busy;
+  if (!pendingUi?.submitting) return '';
+  if (pendingUi.choice === 'allowed-once') return 'allow';
+  if (pendingUi.choice === 'rejected') return 'reject';
+  return '';
+}
+
+function reviewEditable(ui, pendingUi, interactive) {
+  return Boolean(interactive) && !pendingUi?.submitting && !pendingUi?.submitted && !ui?.busy;
+}
+
+function findReviewCard(pid) {
+  return $all('#blockerDialogBody .review-card').find((card) => card.dataset.pendingId === String(pid)) || null;
+}
+
+function reviewAnnotationFromTarget(target) {
+  if (!(target instanceof Element)) return null;
+  const card = target.closest('.review-card');
+  if (!card) return null;
+  const hit = target.closest('[data-review-hit], [data-review-pin], [data-review-note]');
+  if (!hit) return null;
+  const raw = hit.dataset.reviewHit ?? hit.dataset.reviewPin ?? hit.dataset.reviewNote;
+  const index = Number(raw);
+  if (!Number.isFinite(index)) return null;
+  return { card, pid: card.dataset.pendingId || '', index };
+}
+
+function syncReviewAnnotationClasses(pid) {
+  const pending = findPending(pid);
+  const ui = reviewUiFor(pid);
+  const card = findReviewCard(pid);
+  if (!pending || !ui || !card || !isReviewPending(pending)) return;
+  const view = effectiveAnnotations(pending.review, ui);
+  const count = view.status === 'ok' ? view.annotations.length : 0;
+  const pinned = count === 0 ? 0 : Math.min(Math.max(0, Number(ui.pinned) || 0), count - 1);
+  for (const hit of $all('.arf-hit', card)) {
+    const index = Number(hit.dataset.reviewHit);
+    hit.classList.toggle('arf-hit--pinned', index === pinned);
+    hit.classList.toggle('arf-hit--hovered', index === ui.hover);
+  }
+  for (const note of $all('.arf-note-card', card)) {
+    const index = Number(note.dataset.reviewNote);
+    note.classList.toggle('arf-note-card--pinned', index === pinned);
+    note.classList.toggle('arf-note-card--hovered', index === ui.hover);
+    note.setAttribute('aria-pressed', index === pinned ? 'true' : 'false');
+  }
+  for (const pin of $all('.arf-pin', card)) {
+    const index = Number(pin.dataset.reviewPin);
+    pin.setAttribute('aria-pressed', index === pinned ? 'true' : 'false');
+  }
+  const inspector = card.querySelector('[data-review-inspector]');
+  if (inspector) {
+    inspector.dataset.arfPinned = String(pinned);
+    inspector.dataset.arfHover = ui.hover === null ? '' : String(ui.hover);
+  }
+}
+
+function setReviewHover(pid, index) {
+  const ui = reviewUiFor(pid);
+  if (!ui) return;
+  const next = Number.isFinite(index) ? index : null;
+  if (ui.hover === next) return;
+  ui.hover = next;
+  syncReviewAnnotationClasses(pid);
+}
+
+function scrollToReviewAnnotation(pid, index) {
+  const card = findReviewCard(pid);
+  if (!card) return;
+  const viewport = card.querySelector('.arf-code-viewport');
+  const target = card.querySelector(`.arf-hit[data-review-hit="${index}"], .arf-pin[data-review-pin="${index}"]`);
+  if (!viewport || !target) return;
+  const viewportRect = viewport.getBoundingClientRect();
+  const targetRect = target.getBoundingClientRect();
+  const top = viewport.scrollTop + (targetRect.top - viewportRect.top) - viewport.clientHeight / 2 + targetRect.height / 2;
+  const reduce = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  viewport.scrollTo({ top: Math.max(0, top), behavior: reduce ? 'auto' : 'smooth' });
+}
+
+function selectReviewAnnotation(pid, index) {
+  const pending = findPending(pid);
+  const ui = reviewUiFor(pid);
+  if (!pending || !ui || !isReviewPending(pending)) return;
+  const view = effectiveAnnotations(pending.review, ui);
+  if (view.status !== 'ok' || view.annotations.length === 0) return;
+  const count = view.annotations.length;
+  const target = ((Number(index) || 0) % count + count) % count;
+  ui.pinned = target;
+  ui.hover = null;
+  if (ui.rawMode === true) {
+    ui.rawMode = false;
+    renderBlockerUi();
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => scrollToReviewAnnotation(pid, target));
+    });
+    return;
+  }
+  syncReviewAnnotationClasses(pid);
+  scrollToReviewAnnotation(pid, target);
+}
+
+function syncReviewNoteUi(pid) {
+  const pending = findPending(pid);
+  const ui = reviewUiFor(pid);
+  const card = findReviewCard(pid);
+  if (!pending || !ui || !card || !isReviewPending(pending)) return;
+  const config = pending.review.config || {};
+  const max = Number(config.noteMaxChars) > 0 ? Number(config.noteMaxChars) : 2000;
+  const tooLong = ui.note.length > max;
+  const counter = card.querySelector('[data-review-counter]');
+  if (counter) {
+    counter.textContent = `${ui.note.length} / ${max}`;
+    counter.dataset.over = tooLong ? 'true' : 'false';
+  }
+  const noteError = card.querySelector('[data-review-note-error]');
+  if (noteError) {
+    noteError.hidden = !tooLong;
+    noteError.textContent = tooLong ? `说明超过 ${max} 字，请缩短后再提交` : '';
+  }
+  const pendingUi = state.pendingUi[pid] || {};
+  const editable = reviewEditable(ui, pendingUi, canInteract());
+  const reject = card.querySelector('[data-action="review-reject"]');
+  if (reject) reject.disabled = !editable || tooLong;
+  const label = card.querySelector('[data-review-reject-label]');
+  if (label) {
+    const busyKind = reviewBusyKind(ui, pendingUi);
+    label.textContent = busyKind === 'reject' ? '提交中…' : reviewSendsWithNote(ui, pending.review) ? '拒绝并发送说明' : '拒绝';
+  }
+}
+
+function ensureReviewAnnotations(pid, { render = true } = {}) {
+  const pending = findPending(pid);
+  const ui = reviewUiFor(pid);
+  if (!pending || !ui || !isReviewPending(pending)) return;
+  if (pending.review.config?.annotate === false) return;
+  if (!needsAnnotations(pending.review, ui)) return;
+  const key = reviewKey(pending.review);
+  const locale = reviewLocale(pending.review);
+  ui.annotationsKey = key;
+  ui.annotations = { status: 'loading', targetLanguage: locale };
+  ui.annotationsPending = true;
+  if (render) renderBlockerUi();
+  const callId = String(pending.review.callId);
+  const url = `${API_BASE}/review/annotations?callId=${encodeURIComponent(callId)}&locale=${encodeURIComponent(locale)}`;
+  fetchJson(url, { method: 'GET', headers: { Accept: 'application/json' } })
+    .then((data) => {
+      if (reviewUiFor(pid) !== ui || ui.annotationsKey !== key) return;
+      ui.annotations = normalizeAnnotationView(data?.view ?? data, locale);
+      ui.annotationsPending = false;
+      if (!isReviewPending(findPending(pid))) return;
+      renderBlockerUi();
+      window.requestAnimationFrame(syncReviewLayouts);
+    })
+    .catch(() => {
+      if (reviewUiFor(pid) !== ui || ui.annotationsKey !== key) return;
+      ui.annotations = { status: 'failed', targetLanguage: locale };
+      ui.annotationsPending = false;
+      if (!isReviewPending(findPending(pid))) return;
+      renderBlockerUi();
+    });
+}
+
+function syncReviewLayouts() {
+  let changed = false;
+  for (const pending of state.pending) {
+    if (!isReviewPending(pending)) continue;
+    const pid = String(pending.id);
+    const ui = reviewUiFor(pid);
+    if (!ui || !ui.expanded) continue;
+    const card = findReviewCard(pid);
+    const viewport = card?.querySelector('.arf-code-viewport');
+    if (!viewport) continue;
+    const width = viewport.clientWidth;
+    if (width > 0 && Math.abs(width - (Number(ui.codeWidth) || 0)) > 4) {
+      ui.codeWidth = width;
+      changed = true;
+    }
+  }
+  if (changed) renderBlockerUi();
+}
+
+function renderReviewPendingCard(pending) {
+  const pid = String(pending.id);
+  const ui = reviewUiFor(pid);
+  if (!ui) return renderApprovalCard(pending);
+  return renderReviewCard(pending, {
+    ui,
+    pendingUi: state.pendingUi[pid] || {},
+    interactive: canInteract(),
+  });
+}
+
+function expandReview(pid) {
+  const pending = findPending(pid);
+  const ui = reviewUiFor(pid);
+  if (!pending || !ui || !isReviewPending(pending)) return;
+  clearReviewFullscreenState();
+  ui.expanded = true;
+  ui.reasonExpanded = true;
+  state.reviewFullscreenPid = String(pid);
+  setBlockerFullscreen(true);
+  const dialog = $('#blockerDialog');
+  dialog?.classList.add('is-review-fullscreen');
+  $('#blockerLayer')?.classList.add('is-review-fullscreen');
+  ensureReviewAnnotations(pid, { render: false });
+  renderBlockerUi();
+  window.requestAnimationFrame(() => {
+    const card = findReviewCard(pid);
+    card?.querySelector('.arf-body--review')?.focus({ preventScroll: true });
+    syncReviewLayouts();
+  });
+}
+
+function exitReviewFullscreen() {
+  const pid = state.reviewFullscreenPid;
+  exitBlockerFullscreen();
+  window.requestAnimationFrame(() => {
+    if (!pid) return;
+    const card = findReviewCard(pid);
+    card?.querySelector('[data-action="review-expand"]')?.focus({ preventScroll: true });
+  });
+}
+
+function toggleReviewOriginal(pid) {
+  const ui = reviewUiFor(pid);
+  if (!ui) return;
+  ui.showOriginal = !ui.showOriginal;
+  ui.reasonExpanded = Boolean(ui.expanded);
+  renderBlockerUi();
+}
+
+function toggleReviewReason(pid) {
+  const ui = reviewUiFor(pid);
+  if (!ui) return;
+  ui.reasonExpanded = !ui.reasonExpanded;
+  renderBlockerUi();
+}
+
+function toggleReviewFocus(pid) {
+  const pending = findPending(pid);
+  const ui = reviewUiFor(pid);
+  if (!pending || !ui || !isReviewPending(pending)) return;
+  const view = effectiveAnnotations(pending.review, ui);
+  if (view.status !== 'ok' || view.annotations.length === 0) return;
+  ui.focusMode = !ui.focusMode;
+  renderBlockerUi();
+}
+
+function toggleReviewRaw(pid) {
+  const ui = reviewUiFor(pid);
+  if (!ui) return;
+  ui.rawMode = !ui.rawMode;
+  renderBlockerUi();
+}
+
+function toggleReviewExplain(pid) {
+  const ui = reviewUiFor(pid);
+  if (!ui) return;
+  ui.explainOperators = !ui.explainOperators;
+  renderBlockerUi();
+}
+
+function copyReviewCommand(pid) {
+  const pending = findPending(pid);
+  const command = typeof pending?.review?.command === 'string' ? pending.review.command : '';
+  if (command === '') return;
+  const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
+  if (!clipboard || typeof clipboard.writeText !== 'function') {
+    showToast('复制失败，请检查剪贴板权限', 'error');
+    return;
+  }
+  void clipboard.writeText(command).then(() => {
+    showToast('已复制原始命令', 'success');
+  }, () => {
+    showToast('复制失败，请检查剪贴板权限', 'error');
+  });
+}
+
+async function allowReviewApproval(pid) {
+  const pending = findPending(pid);
+  const ui = reviewUiFor(pid);
+  const pendingUi = state.pendingUi[pid];
+  if (!pending || !ui || !pendingUi || !isReviewPending(pending)) return;
+  if (!reviewEditable(ui, pendingUi, canInteract())) return;
+  ui.error = null;
+  try {
+    await dispatchApproval(pid, 'allowed-once');
+  } catch {
+    // dispatchApproval already reports the failure on pendingUi.
+  }
+}
+
+async function rejectReviewApproval(pid, withNote) {
+  const pending = findPending(pid);
+  const ui = reviewUiFor(pid);
+  const pendingUi = state.pendingUi[pid];
+  if (!pending || !ui || !pendingUi || !isReviewPending(pending)) return;
+  if (!reviewEditable(ui, pendingUi, canInteract())) return;
+  const config = pending.review.config || {};
+  const max = Number(config.noteMaxChars) > 0 ? Number(config.noteMaxChars) : 2000;
+  if (ui.note.length > max) return;
+  const noteVisible = config.noteEnabled !== false;
+  const noteText = withNote && noteVisible ? ui.note : '';
+  const forwardChoice = withNote && reviewCanForward(pending.review) && ui.forward === true;
+  const feedbackSent = noteText.trim() !== '' || forwardChoice;
+  ui.busy = 'reject';
+  ui.error = null;
+  renderBlockerUi();
+  if (feedbackSent) {
+    try {
+      const result = await fetchJson(`${API_BASE}/review/note`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          callId: String(pending.review.callId),
+          note: noteText,
+          forward: forwardChoice,
+          locale: reviewLocale(pending.review),
+        }),
+      });
+      if (result?.ok === false) {
+        throw Object.assign(new Error(result.message || '自动审查反馈未接受说明'), {
+          code: typeof result.code === 'string' ? result.code : 'review_feedback_failed',
+        });
+      }
+    } catch (error) {
+      if (isReviewPending(findPending(pid))) {
+        ui.error = {
+          code: typeof error?.code === 'string' ? error.code : 'network',
+          message: errorText(error, '提交失败，请稍后重试。'),
+        };
+        ui.busy = '';
+        renderBlockerUi();
+      } else {
+        ui.busy = '';
+      }
+      return;
+    }
+  }
+  ui.busy = '';
+  try {
+    await dispatchApproval(pid, 'rejected');
+  } catch {
+    return;
+  }
+  if (feedbackSent) {
+    showToast('已拒绝，说明已转交', 'success');
+    watchReviewDelivery(String(pending.review.callId));
+  }
+}
+
+function retryReviewApproval(pid) {
+  const ui = reviewUiFor(pid);
+  if (!ui) return;
+  ui.error = null;
+  void rejectReviewApproval(pid, true);
+}
+
+function watchReviewDelivery(callId) {
+  if (typeof window === 'undefined' || callId === '') return;
+  const deadline = Date.now() + 6000;
+  const tick = async () => {
+    try {
+      const data = await fetchJson(`${API_BASE}/review/delivery?callId=${encodeURIComponent(callId)}`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      });
+      const delivery = data?.state;
+      if (delivery === 'failed') {
+        showToast('拒绝成功，但说明转交失败；请查看 Host 日志', 'error');
+        return;
+      }
+      if (delivery === 'delivered') return;
+    } catch {
+      // The host may not have recorded the rejection yet; keep polling.
+    }
+    if (Date.now() >= deadline) return;
+    window.setTimeout(() => { void tick(); }, 300);
+  };
+  window.setTimeout(() => { void tick(); }, 300);
 }
 
 function ensureBlockerStructure(body) {
@@ -1600,17 +2068,86 @@ function renderBlockerDialog() {
     delete body._renderKey;
     return;
   }
+  let reviewFullscreen = false;
+  if (state.reviewFullscreenPid !== '') {
+    const pending = findPending(state.reviewFullscreenPid);
+    const ui = reviewUiFor(state.reviewFullscreenPid);
+    reviewFullscreen = Boolean(pending && ui && ui.expanded && isReviewPending(pending));
+    if (!reviewFullscreen) setBlockerFullscreen(false);
+  }
   const key = blockerDialogRenderKey();
   if (body._renderKey === key) return;
   const cards = [];
-  state.pending.forEach((pending, index) => {
-    if (pending.kind === 'approval') cards.push(renderApprovalCard(pending));
-    else if (pending.kind === 'question') cards.push(renderQuestionCard(pending, index));
-  });
+  if (reviewFullscreen) {
+    cards.push(renderReviewPendingCard(findPending(state.reviewFullscreenPid)));
+  } else {
+    state.pending.forEach((pending, index) => {
+      if (pending.kind === 'approval') {
+        if (isReviewPending(pending)) cards.push(renderReviewPendingCard(pending));
+        else cards.push(renderApprovalCard(pending));
+      } else if (pending.kind === 'question') {
+        cards.push(renderQuestionCard(pending, index));
+      }
+    });
+  }
+  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const focusInfo = active && body.contains(active)
+    ? {
+        action: active.dataset?.action || '',
+        pendingId: active.dataset?.pendingId || '',
+        reviewNote: active.hasAttribute?.('data-review-note') === true,
+        reviewForward: active.hasAttribute?.('data-review-forward') === true,
+        selectionStart: active instanceof HTMLTextAreaElement ? active.selectionStart : null,
+        selectionEnd: active instanceof HTMLTextAreaElement ? active.selectionEnd : null,
+      }
+    : null;
+  const scrollState = new Map();
+  for (const card of $all('.review-card', native)) {
+    const pid = card.dataset.pendingId || '';
+    if (pid === '') continue;
+    scrollState.set(pid, {
+      body: card.querySelector('.arf-body--review')?.scrollTop || 0,
+      code: card.querySelector('.arf-code-viewport')?.scrollTop || 0,
+      rail: card.querySelector('.arf-rail-list')?.scrollTop || 0,
+    });
+  }
   const previousScroll = body.scrollTop;
   native.innerHTML = cards.join('');
   body._renderKey = key;
   body.scrollTop = previousScroll;
+  for (const [pid, scroll] of scrollState) {
+    const card = $all('.review-card', native).find((item) => item.dataset.pendingId === pid);
+    if (!card) continue;
+    const cardBody = card.querySelector('.arf-body--review');
+    if (cardBody) cardBody.scrollTop = scroll.body;
+    const code = card.querySelector('.arf-code-viewport');
+    if (code) code.scrollTop = scroll.code;
+    const rail = card.querySelector('.arf-rail-list');
+    if (rail) rail.scrollTop = scroll.rail;
+  }
+  if (focusInfo) {
+    let target = null;
+    if (focusInfo.reviewNote) {
+      target = $all('[data-review-note]', native).find((el) => el.dataset.pendingId === focusInfo.pendingId) || null;
+    } else if (focusInfo.reviewForward) {
+      target = $all('[data-review-forward]', native).find((el) => el.dataset.pendingId === focusInfo.pendingId) || null;
+    } else if (focusInfo.action !== '') {
+      target = $all('[data-action]', native).find((el) => el.dataset.action === focusInfo.action
+        && (focusInfo.pendingId === '' || el.dataset.pendingId === focusInfo.pendingId)) || null;
+    }
+    if (target instanceof HTMLElement) {
+      target.focus({ preventScroll: true });
+      if (target instanceof HTMLTextAreaElement && focusInfo.selectionStart !== null) {
+        const start = Math.min(focusInfo.selectionStart, target.value.length);
+        const end = Math.min(focusInfo.selectionEnd ?? start, target.value.length);
+        try { target.setSelectionRange(start, end); } catch { /* no-op */ }
+      }
+    }
+  }
+  syncReviewDecorations(native);
+  if ($all('.review-card--expanded', native).length > 0) {
+    window.requestAnimationFrame(syncReviewLayouts);
+  }
 }
 
 function syncAppInert() {
@@ -3693,14 +4230,55 @@ function handleDocumentClick(event) {
       openBlockerDialog(actionEl.dataset.pendingId || '');
       break;
     case 'close-blocker':
-      if (blockerIsFullscreen()) exitBlockerFullscreen();
-      else closeBlockerDialog();
+      if (blockerIsFullscreen()) {
+        if (state.reviewFullscreenPid !== '') exitReviewFullscreen();
+        else exitBlockerFullscreen();
+      } else closeBlockerDialog();
       break;
     case 'open-lightbox':
       openLightbox(actionEl.dataset.src || '', actionEl.dataset.alt || '图片预览');
       break;
     case 'approval-respond':
       sendApproval(actionEl.dataset.pendingId || '', actionEl.dataset.outcome || '');
+      break;
+    case 'review-expand':
+      expandReview(actionEl.dataset.pendingId || '');
+      break;
+    case 'review-exit-fullscreen':
+      exitReviewFullscreen();
+      break;
+    case 'review-toggle-original':
+      toggleReviewOriginal(actionEl.dataset.pendingId || '');
+      break;
+    case 'review-toggle-reason':
+      toggleReviewReason(actionEl.dataset.pendingId || '');
+      break;
+    case 'review-focus':
+      toggleReviewFocus(actionEl.dataset.pendingId || '');
+      break;
+    case 'review-raw':
+      toggleReviewRaw(actionEl.dataset.pendingId || '');
+      break;
+    case 'review-explain':
+      toggleReviewExplain(actionEl.dataset.pendingId || '');
+      break;
+    case 'review-copy':
+      copyReviewCommand(actionEl.dataset.pendingId || '');
+      break;
+    case 'review-annotation':
+      selectReviewAnnotation(actionEl.dataset.pendingId || '', Number(actionEl.dataset.index || 0));
+      break;
+    case 'review-allow':
+      void allowReviewApproval(actionEl.dataset.pendingId || '');
+      break;
+    case 'review-reject':
+      void rejectReviewApproval(actionEl.dataset.pendingId || '', true);
+      break;
+    case 'review-retry':
+      retryReviewApproval(actionEl.dataset.pendingId || '');
+      break;
+    case 'review-reject-without-note':
+      void rejectReviewApproval(actionEl.dataset.pendingId || '', false);
       break;
     case 'submit-question':
       submitQuestion(actionEl.dataset.pendingId || '');
@@ -3756,12 +4334,28 @@ function handleDocumentInput(event) {
   }
   if (target instanceof HTMLInputElement && target.matches('[data-custom-input]')) {
     handleCustomInput(target);
+    return;
+  }
+  if (target instanceof HTMLTextAreaElement && target.hasAttribute('data-review-note')) {
+    const pid = target.dataset.pendingId || '';
+    const ui = reviewUiFor(pid);
+    if (!ui) return;
+    ui.note = target.value;
+    syncReviewNoteUi(pid);
   }
 }
 
 function handleDocumentChange(event) {
   if (!mounted) return;
   const target = event.target;
+  if (target instanceof HTMLInputElement && target.matches('[data-review-forward]')) {
+    const pid = target.dataset.pendingId || '';
+    const ui = reviewUiFor(pid);
+    if (!ui) return;
+    ui.forward = target.checked;
+    syncReviewNoteUi(pid);
+    return;
+  }
   if (target instanceof HTMLInputElement && target.matches('[data-question-option]')) {
     handleQuestionOptionChange(target);
     return;
@@ -3787,13 +4381,94 @@ function isTextEntry(target) {
     || (target instanceof HTMLInputElement && !['file', 'checkbox', 'radio', 'button', 'submit'].includes(target.type));
 }
 
+const REVIEW_KEY_OWNERS = 'a[href], area[href], button, summary, input, select, textarea, [contenteditable="true"], [contenteditable=""], [role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], [role="combobox"], [role="textbox"], [role="searchbox"], [role="slider"], [role="spinbutton"]';
+
+function handleReviewShortcut(event) {
+  if (!state.blockerOpen || event.key !== 'Enter' || event.defaultPrevented) return false;
+  const target = event.target instanceof Element ? event.target : null;
+  const card = target ? target.closest('.review-card') : null;
+  let pid = card?.dataset.pendingId || '';
+  if (pid === '') {
+    if (state.reviewFullscreenPid !== '') pid = state.reviewFullscreenPid;
+    else {
+      const reviews = state.pending.filter((pending) => isReviewPending(pending));
+      if (reviews.length !== 1) return false;
+      pid = String(reviews[0].id);
+    }
+  }
+  const pending = findPending(pid);
+  const ui = reviewUiFor(pid);
+  const pendingUi = state.pendingUi[pid];
+  if (!pending || !ui || !pendingUi || !isReviewPending(pending)) return false;
+  if (target && card === null && target.closest(REVIEW_KEY_OWNERS) !== null) return false;
+  if (!reviewEditable(ui, pendingUi, canInteract())) return false;
+  const action = approvalShortcutAction({
+    meta: event.metaKey,
+    control: event.ctrlKey,
+    alt: event.altKey,
+    shift: event.shiftKey,
+  });
+  if (action === null) return false;
+  if (event.repeat || event.isComposing || event.keyCode === 229) return false;
+  event.preventDefault();
+  event.stopPropagation();
+  if (action === 'allow') void allowReviewApproval(pid);
+  else void rejectReviewApproval(pid, true);
+  return true;
+}
+
+function handleReviewPointerOver(event) {
+  if (!mounted || !state.blockerOpen) return;
+  const annotation = reviewAnnotationFromTarget(event.target);
+  if (!annotation) return;
+  setReviewHover(annotation.pid, annotation.index);
+}
+
+function handleReviewPointerOut(event) {
+  if (!mounted || !state.blockerOpen) return;
+  const annotation = reviewAnnotationFromTarget(event.target);
+  if (!annotation) return;
+  const related = event.relatedTarget instanceof Element ? event.relatedTarget : null;
+  if (related && annotation.card.contains(related)) return;
+  setReviewHover(annotation.pid, null);
+}
+
+function handleReviewFocusIn(event) {
+  if (!mounted || !state.blockerOpen) return;
+  const annotation = reviewAnnotationFromTarget(event.target);
+  if (!annotation) return;
+  setReviewHover(annotation.pid, annotation.index);
+}
+
+function handleReviewFocusOut(event) {
+  if (!mounted || !state.blockerOpen) return;
+  const annotation = reviewAnnotationFromTarget(event.target);
+  if (!annotation) return;
+  const related = event.relatedTarget instanceof Element ? event.relatedTarget : null;
+  if (related && annotation.card.contains(related)) return;
+  setReviewHover(annotation.pid, null);
+}
+
 function handleDocumentKeydown(event) {
   if (!mounted) return;
   if (state.blockerOpen) {
+    const target = event.target instanceof Element ? event.target : null;
+    if (event.key === 'Escape' && !event.isComposing && target) {
+      const editable = target.closest('textarea, input, select, [contenteditable="true"], [contenteditable=""]');
+      if (editable && target.closest('.review-card')) {
+        event.preventDefault();
+        event.stopPropagation();
+        editable.blur();
+        return;
+      }
+    }
+    if (handleReviewShortcut(event)) return;
     if (event.key === 'Escape' && !event.isComposing) {
       event.preventDefault();
-      if (blockerIsFullscreen()) exitBlockerFullscreen();
-      else closeBlockerDialog();
+      if (blockerIsFullscreen()) {
+        if (state.reviewFullscreenPid !== '') exitReviewFullscreen();
+        else exitBlockerFullscreen();
+      } else closeBlockerDialog();
       return;
     }
     if (event.key === 'Tab') {
@@ -3893,8 +4568,17 @@ function wireSessionElements() {
     if (drag.mode !== 'resize') return;
     const height = blockerDialog.getBoundingClientRect().height;
     const available = blockerSheetHeight();
-    if (height >= available * BLOCKER_FULL_RATIO) setBlockerFullscreen(true);
-    else if (height <= available * 0.5 + 1) resetBlockerSheet();
+    if (height >= available * BLOCKER_FULL_RATIO) {
+      const review = reviewPendingForFullscreen();
+      if (review) expandReview(String(review.id));
+      else setBlockerFullscreen(true);
+    } else if (state.reviewFullscreenPid !== '') {
+      clearReviewFullscreenState();
+      if (height <= available * 0.5 + 1) resetBlockerSheet();
+      renderBlockerUi();
+    } else if (height <= available * 0.5 + 1) {
+      resetBlockerSheet();
+    }
   };
   blockerDialog?.addEventListener('pointerdown', (event) => {
     if (!mounted || !state.blockerOpen || state.locked || blockerDrag) return;
@@ -3958,6 +4642,10 @@ function wireDocumentEvents() {
   document.addEventListener('input', handleDocumentInput);
   document.addEventListener('keydown', handleDocumentKeydown);
   document.addEventListener('submit', handleDocumentSubmit);
+  document.addEventListener('pointerover', handleReviewPointerOver);
+  document.addEventListener('pointerout', handleReviewPointerOut);
+  document.addEventListener('focusin', handleReviewFocusIn);
+  document.addEventListener('focusout', handleReviewFocusOut);
   window.addEventListener('online', () => {
     if (!mounted || state.locked || state.ws) return;
     if (state.reconnectTimer) { window.clearTimeout(state.reconnectTimer); state.reconnectTimer = null; }
@@ -3973,6 +4661,12 @@ function wireDocumentEvents() {
     window.setTimeout(scheduleViewportSync, 520);
   });
   window.addEventListener('resize', scheduleViewportSync, { passive: true });
+  window.addEventListener('resize', () => {
+    if (!mounted) return;
+    syncReviewLayouts();
+    const blockerBody = $('#blockerDialogBody');
+    if (blockerBody) syncReviewDecorations(blockerBody);
+  }, { passive: true });
   let statsFitFrame = 0;
   window.addEventListener('resize', () => {
     if (!mounted || statsFitFrame) return;
