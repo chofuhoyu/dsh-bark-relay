@@ -9,10 +9,12 @@ import {
 } from '@simplewebauthn/server'
 import { WebSocketServer } from 'ws'
 import {
-  ensureDataDir, normalizeCode, randomToken, randomUUID, safeEqual,
+  ensureDataDir, normalizeCode, randomToken, safeEqual,
 } from './crypto.js'
 import { Store } from './db.js'
 import { DISPLAY_MODES, RelayHub } from './hub.js'
+import { generateInstanceId, isSessionToken, normalizeSessionToken } from './ids.js'
+import { redactAccessPath } from './access-log.js'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 const DEFAULT_PUBLIC_DIR = resolve(__dirname, '..', 'public')
@@ -51,7 +53,7 @@ function logAccess(req, status, started) {
   const forwarded = req.headers['x-forwarded-for']
   const ip = Array.isArray(forwarded) ? forwarded[0] : String(forwarded ?? req.socket.remoteAddress ?? '').split(',')[0].trim()
   console.log(JSON.stringify({
-    at: new Date().toISOString(), kind: 'access', method: req.method, path: req.url ?? '/',
+    at: new Date().toISOString(), kind: 'access', method: req.method, path: redactAccessPath(req.url ?? '/'),
     status, durationMs: Date.now() - started, ip, userAgent: String(req.headers['user-agent'] ?? '').slice(0, 180),
   }))
 }
@@ -291,7 +293,7 @@ export function createRelayServer(options) {
         cachedSessions: cache.sessions, cachedMessages: cache.messages, cachedBytes: cache.bytes,
       },
       instances, links,
-      activeRooms: runtime.activeRooms.map(room => ({ ...room, url: `${hub.publicBase()}/relay/${room.token}` })),
+      activeRooms: runtime.activeRooms.map(room => ({ ...room, url: `${hub.publicBase()}/s/${room.token}` })),
       uploads: runtime.uploads,
       admin: { passkeyCount: store.countAdminPasskeys(), username: currentAdminUsername() },
     }
@@ -537,7 +539,7 @@ export function createRelayServer(options) {
   async function registrationOptions(site, username) {
     if (!site) throw Object.assign(new Error('无法确定当前访问地址，无法创建通行密钥'), { code: 'invalid_public_url' })
     return await generateRegistrationOptions({
-      rpName: 'DSH Relay',
+      rpName: 'DSH Relay Server',
       rpID: site.rpID,
       userName: username,
       userDisplayName: username,
@@ -1088,7 +1090,7 @@ export function createRelayServer(options) {
       gate.count += 1; enrollAttempts.set(ip, gate)
       return json(res, 400, { code: 'invalid-public-key', message: 'publicKey must be an Ed25519 SPKI key' })
     }
-    const instanceId = `inst_${randomUUID()}`
+    const instanceId = generateInstanceId()
     const result = store.consumeEnrollmentKey(secret, {
       instanceId, publicKey, ip,
     })
@@ -1141,7 +1143,7 @@ export function createRelayServer(options) {
     if (path === '/relay/' || path === '/relay') {
       const file = join(publicDir, 'relay', 'status.html')
       if (existsSync(file)) html(req, res, 200, (await import('node:fs')).readFileSync(file, 'utf8'))
-      else html(req, res, 200, '<!doctype html><meta charset="utf-8"><title>DSH Relay</title><p>DSH relay is online.</p>')
+      else html(req, res, 200, '<!doctype html><meta charset="utf-8"><title>DSH Relay Server</title><p>DSH Relay Server is online.</p>')
       return true
     }
     if (path.startsWith('/relay/assets/')) {
@@ -1151,24 +1153,35 @@ export function createRelayServer(options) {
       serveStatic(req, res, path.slice(1), { cache: true, version: url.searchParams.get('v') ?? '' })
       return true
     }
-    const match = /^\/relay\/([A-Za-z0-9_-]{16,128})(\/.*)?$/.exec(path)
-    if (!match) return false
-    const token = match[1]
-    const rest = match[2] ?? ''
+    // Session deep links moved to `/s/<token>`. The old `/relay/<token>`
+    // page/API/socket routes are intentionally gone: only the public status
+    // page and the reserved `/relay/assets|_api|_plugin` endpoints stay here.
+    if (path !== '/s' && !path.startsWith('/s/')) return false
+    const match = path === '/s' ? null : /^\/s\/([^/]*)(\/.*)?$/.exec(path)
+    let rawToken = ''
+    if (match) {
+      try { rawToken = decodeURIComponent(match[1]) } catch { rawToken = '\u0000' }
+    }
+    const token = normalizeSessionToken(rawToken)
+    const canonical = isSessionToken(token)
+    const rest = (match?.[2] ?? '').replace(/\/+$/, '')
     const adminSession = adminSessionFromRequest(req)
     if (!adminSession) {
       if (rest === '' && (req.method === 'GET' || req.method === 'HEAD')) {
-        redirect(res, `/?next=${encodeURIComponent(path)}`, 302)
+        redirect(res, `/?next=${encodeURIComponent(path + url.search)}`, 302)
       } else {
         json(res, 401, { code: 'unauthorized', message: '请先使用管理员账号的通行密钥登录' })
       }
       return true
     }
-    const link = store.getLinkByToken(token)
+    const link = canonical ? store.getLinkByToken(token) : undefined
     const instance = link ? store.getInstance(link.instance_id) : undefined
     const invalid = !link || link.disabled_at !== null || !instance || instance.status !== 'active'
     if (rest === '') {
-      if (req.method !== 'GET' && req.method !== 'HEAD') return false
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        json(res, 405, { code: 'method_not_allowed', message: 'Method not allowed' })
+        return true
+      }
       // The session view, its invalid-link state, and every management view
       // are rendered by the same authenticated application shell. The shell
       // is only HTML/CSS/JS; the client uses /meta and the WebSocket to learn
@@ -1176,6 +1189,7 @@ export function createRelayServer(options) {
       serveApp(req, res, invalid ? (link ? 410 : 404) : 200, { session: adminSession, preloadSession: true })
       return true
     }
+    if (!canonical) { json(res, 404, { code: 'invalid_token', message: 'This session link is invalid.' }); return true }
     if (invalid) { json(res, 410, { code: 'revoked', message: 'This session link is no longer active.' }); return true }
     if (rest === '/review/note' && req.method === 'POST') {
       if (!checkOrigin(req)) { json(res, 403, { code: 'origin', message: '来源校验失败' }); return true }
@@ -1323,7 +1337,7 @@ export function createRelayServer(options) {
     res.on('finish', () => logAccess(req, res.statusCode, started))
     try {
       if (url.pathname === '/healthz') {
-        json(res, 200, { ok: true, service: 'dsh-bark-relay' })
+        json(res, 200, { ok: true, service: 'dsh-relay-server' })
         return
       }
       const isAppShell = url.pathname === '/' || url.pathname === '/admin' || url.pathname === '/admin/' || APP_VIEW_PATHS.has(url.pathname)
@@ -1347,10 +1361,11 @@ export function createRelayServer(options) {
       }
       if (url.pathname === '/admin/favicon.svg') { serveStatic(req, res, 'admin/assets/favicon.svg', { cache: false }); return }
       if (url.pathname.startsWith('/admin/api/')) { await handleAdminApi(req, res, url); return }
-      if (url.pathname.startsWith('/relay/')) {
+      if (url.pathname.startsWith('/relay/') || url.pathname === '/s' || url.pathname.startsWith('/s/')) {
         if (await handleRelayHttp(req, res, url)) return
-        // Malformed or unknown token paths render the unified app's invalid
-        // state too, after the same account check as every other app route.
+        // A legacy `/relay/<token>` bookmark is no longer a session route. It
+        // still goes through the same account check and renders the unified
+        // shell with a 404 status, never the session it used to point at.
         if (/^\/relay\/[A-Za-z0-9_-]+\/?$/.test(url.pathname) && (req.method === 'GET' || req.method === 'HEAD')) {
           const session = adminSessionFromRequest(req, { touch: false })
           if (!session) {
@@ -1377,7 +1392,6 @@ export function createRelayServer(options) {
 
   server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url ?? '/', 'http://relay.local')
-    let pathMatch
     if (url.pathname === '/relay/_plugin/ws') {
       pluginWss.handleUpgrade(req, socket, head, (ws) => hub.handlePluginConnection(ws, req))
       return
@@ -1393,13 +1407,20 @@ export function createRelayServer(options) {
       })
       return
     }
-    pathMatch = /^\/relay\/([A-Za-z0-9_-]{16,128})\/ws$/.exec(url.pathname)
-    if (pathMatch) {
+    if (url.pathname.startsWith('/s/')) {
       if (!adminSessionFromRequest(req)) {
         socketUpgradeError(socket, 401, 'Unauthorized')
         return
       }
-      const token = pathMatch[1]
+      const match = /^\/s\/([^/]+)\/ws$/.exec(url.pathname)
+      let token = ''
+      if (match) {
+        try { token = normalizeSessionToken(decodeURIComponent(match[1])) } catch { token = '' }
+      }
+      if (!match || !isSessionToken(token)) {
+        socketUpgradeError(socket, 404, 'Not Found')
+        return
+      }
       const link = store.getLinkByToken(token)
       const instance = link ? store.getInstance(link.instance_id) : undefined
       if (!link || link.disabled_at !== null || !instance || instance.status !== 'active') {

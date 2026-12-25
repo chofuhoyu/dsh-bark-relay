@@ -122,7 +122,7 @@ test('cached session snapshots serve fast views and offline history, and clear p
     if (message.type === 'challenge') {
       plugin.send(JSON.stringify({
         type: 'auth', instanceId: enrolled.instanceId,
-        signature: signInstanceChallenge(keyPair.privateKey, `dsh-bark-relay:1:${message.challenge}`),
+        signature: signInstanceChallenge(keyPair.privateKey, `dsh-relay:1:${message.challenge}`),
         pluginVersion: '0.7.0', dshVersion: 'test',
       }))
     } else if (message.type === 'request') {
@@ -144,7 +144,7 @@ test('cached session snapshots serve fast views and offline history, and clear p
   }, adminCookie, adminCsrf)
   const token = opened.token
 
-  let browser = connectRaw(`ws://127.0.0.1:${port}/relay/${token}/ws`, { headers: { cookie: adminCookie } })
+  let browser = connectRaw(`ws://127.0.0.1:${port}/s/${token}/ws`, { headers: { cookie: adminCookie } })
   let welcome = await browser.next()
   assert.equal(welcome.type, 'welcome')
   assert.equal(welcome.online, true)
@@ -161,7 +161,7 @@ test('cached session snapshots serve fast views and offline history, and clear p
   plugin.close()
   await waitFor(() => !app.hub.instanceOnline(enrolled.instanceId), 'plugin offline')
 
-  browser = connectRaw(`ws://127.0.0.1:${port}/relay/${token}/ws`, { headers: { cookie: adminCookie } })
+  browser = connectRaw(`ws://127.0.0.1:${port}/s/${token}/ws`, { headers: { cookie: adminCookie } })
   welcome = await browser.next()
   assert.equal(welcome.type, 'welcome')
   assert.equal(welcome.online, false)
@@ -202,7 +202,7 @@ test('cached session snapshots serve fast views and offline history, and clear p
   assert.ok(app.store.getLinkByPair(enrolled.instanceId, 'cached-session'), 'clearing cache must keep the session link')
 
   // Once the cache is gone, an offline page has no synthetic view to show.
-  const clearedBrowser = connectRaw(`ws://127.0.0.1:${port}/relay/${token}/ws`, { headers: { cookie: adminCookie } })
+  const clearedBrowser = connectRaw(`ws://127.0.0.1:${port}/s/${token}/ws`, { headers: { cookie: adminCookie } })
   await clearedBrowser.until('welcome')
   await clearedBrowser.until('presence')
   clearedBrowser.send({ type: 'ping' })

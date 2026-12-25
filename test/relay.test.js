@@ -67,7 +67,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
 
   let res = await api('/healthz')
   assert.equal(res.status, 200)
-  assert.deepEqual(await res.json(), { ok: true, service: 'dsh-bark-relay' })
+  assert.deepEqual(await res.json(), { ok: true, service: 'dsh-relay-server' })
   res = await api('/relay/assets/viewport.js')
   assert.equal(res.status, 200)
   assert.equal(res.headers.get('cache-control'), 'no-cache')
@@ -83,6 +83,9 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   res = await api('/admin/assets/app.css')
   assert.equal(res.status, 200)
   assert.match(await res.text(), /session-active/)
+  res = await api('/relay/')
+  assert.equal(res.status, 200)
+  assert.equal(res.headers.get('referrer-policy'), 'no-referrer')
 
   // One shell serves login, management, and session routes; every protected
   // route is refused on the server without the passkey-backed account session.
@@ -295,7 +298,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   } finally { rmSync(legacyDir, { recursive: true, force: true }) }
 
   const createdKey = await adminPost('/admin/api/keys', { label: 'Test workstation', ttlMinutes: 15 })
-  assert.match(createdKey.key.secret, /^dshk_/)
+  assert.match(createdKey.key.secret, /^dsh_relay_/)
 
   // Unauthenticated and replayed enrollment keys are rejected.
   const keyPair = generateInstanceKeyPair()
@@ -313,12 +316,12 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(response.status, 404)
   assert.equal((await response.json()).code, 'not_found')
 
-  response = await jsonPost('/relay/_api/enroll', { code: 'dshk_not-a-real-key', label: 'X', publicKey: keyPair.publicKey })
+  response = await jsonPost('/relay/_api/enroll', { code: 'dsh_relay_not-a-real-key', label: 'X', publicKey: keyPair.publicKey })
   assert.equal(response.status, 401)
   response = await jsonPost('/relay/_api/enroll', { code: createdKey.key.secret, label: 'ignored', publicKey: keyPair.publicKey, pluginVersion: '0.3.0' })
   assert.equal(response.status, 200)
   const enrolled = await response.json()
-  assert.match(enrolled.instanceId, /^inst_/)
+  assert.match(enrolled.instanceId, /^[0-9A-HJKMNP-TV-Z]{26}$/)
   assert.equal(enrolled.label, 'Test workstation', 'the enrollment key label names the instance')
   response = await jsonPost('/relay/_api/enroll', { code: createdKey.key.secret, label: 'Again', publicKey: keyPair.publicKey })
   assert.equal(response.status, 401)
@@ -396,7 +399,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   pluginWss.on('message', async (raw) => {
     const message = JSON.parse(raw.toString())
     if (message.type === 'challenge') {
-      const signature = signInstanceChallenge(keyPair.privateKey, `dsh-bark-relay:1:${message.challenge}`)
+      const signature = signInstanceChallenge(keyPair.privateKey, `dsh-relay:1:${message.challenge}`)
       pluginWss.send(JSON.stringify({ type: 'auth', instanceId: enrolled.instanceId, signature, pluginVersion: '0.3.0', dshVersion: 'test' }))
     } else if (message.type === 'ready') {
       pluginQueue.push(message)
@@ -503,12 +506,15 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
 
   // Issue a link through the authenticated plugin connection.
   const link = await plugin.request('link.ensure', { sessionId: 'session-demo', title: '测试会话' })
-  assert.match(link.url, new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/relay/[A-Za-z0-9_-]+$`))
+  assert.match(link.url, new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/s/[0-9A-HJKMNP-TV-Z]{26}$`))
   const token = link.token
+  assert.match(token, /^[0-9A-HJKMNP-TV-Z]{26}$/)
+  assert.match(token[0], /^[0-7]$/)
+  assert.equal(link.url, `${base}/s/${token}`)
 
   // The session page renders the review snapshot with the relay's own web
   // card while notes still forward through the plugin's validation.
-  response = await sessionPost(`/relay/${token}/review/note`, {
+  response = await sessionPost(`/s/${token}/review/note`, {
     callId: 'call-review', note: '不要删 build/，改用 pnpm clean。', forward: true, locale: 'zh-CN',
   })
   assert.equal(response.status, 200)
@@ -518,15 +524,15 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(reviewNoteCall.params.callId, 'call-review')
   assert.equal(reviewNoteCall.params.note, '不要删 build/，改用 pnpm clean。')
   assert.equal(reviewNoteCall.params.forward, true)
-  response = await sessionPost(`/relay/${token}/review/note`, {
+  response = await sessionPost(`/s/${token}/review/note`, {
     callId: 'call-review', note: 'too long', forward: false,
   })
   assert.equal(response.status, 400)
   assert.equal((await response.json()).code, 'note-too-long')
-  response = await sessionApi(`/relay/${token}/review/delivery?callId=call-review`)
+  response = await sessionApi(`/s/${token}/review/delivery?callId=call-review`)
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), { state: 'delivered' })
-  response = await sessionApi(`/relay/${token}/review/annotations?callId=call-review&locale=zh-CN`)
+  response = await sessionApi(`/s/${token}/review/annotations?callId=call-review&locale=zh-CN`)
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), {
     view: {
@@ -540,13 +546,13 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(annotationsCall.params.callId, 'call-review')
   assert.equal(annotationsCall.params.locale, 'zh-CN')
 
-  res = await api(`/relay/${token}/meta`)
+  res = await api(`/s/${token}/meta`)
   assert.equal(res.status, 401, 'session metadata requires a logged-in account')
-  res = await api(`/relay/${token}`, { redirect: 'manual' })
+  res = await api(`/s/${token}`, { redirect: 'manual' })
   assert.equal(res.status, 302)
-  assert.match(res.headers.get('location') ?? '', /^\/\?next=%2Frelay%2F/)
+  assert.match(res.headers.get('location') ?? '', /^\/\?next=%2Fs%2F/)
   await new Promise((resolve, reject) => {
-    const unauthorized = new WebSocket(`ws://127.0.0.1:${port}/relay/${token}/ws`)
+    const unauthorized = new WebSocket(`ws://127.0.0.1:${port}/s/${token}/ws`)
     unauthorized.once('open', () => reject(new Error('unauthenticated session socket opened')))
     unauthorized.once('unexpected-response', (_request, response) => {
       assert.equal(response.statusCode, 401)
@@ -555,8 +561,9 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
     })
     unauthorized.once('error', () => resolve())
   })
-  response = await sessionApi(`/relay/${token}`)
+  response = await sessionApi(`/s/${token}`)
   assert.equal(response.status, 200)
+  assert.equal(response.headers.get('referrer-policy'), 'no-referrer')
   const sessionShell = await response.text()
   assert.match(sessionShell, /id="sessionApp"/)
   assert.match(sessionShell, /id="sideSessions"/)
@@ -572,6 +579,42 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.match(sessionBoot.assets.session, /^\/relay\/assets\/session\.js\?v=/)
   assert.match(sessionShell, /rel="modulepreload" href="\/relay\/assets\/session\.js\?v=[^"]+"/)
   assert.match(sessionShell, /href="\/admin\/assets\/admin\.css\?v=/)
+
+  // Token lookup is normalized (case and Crockford confusables) on every
+  // session route, while malformed values keep the invalid state.
+  const normalizedVariant = token.toLowerCase().replace(/0/g, 'o').replace(/1/g, 'i')
+  response = await sessionApi(`/s/${normalizedVariant}/meta`)
+  assert.equal(response.status, 200, 'normalized token resolves the same session metadata')
+  response = await sessionApi(`/s/${normalizedVariant}`)
+  assert.equal(response.status, 200, 'normalized token resolves the same session page')
+  response = await sessionApi('/s/not-a-token')
+  assert.equal(response.status, 404)
+  assert.match(await response.text(), /id="lockOverlay"/)
+  response = await sessionApi('/s/not-a-token/meta')
+  assert.equal(response.status, 404)
+  assert.equal((await response.json()).code, 'invalid_token')
+  response = await sessionApi(`/s/${'0'.repeat(26)}`)
+  assert.equal(response.status, 404, 'unknown canonical tokens render the invalid state')
+  response = await sessionApi(`/s/${'0'.repeat(26)}/meta`)
+  assert.equal(response.status, 410, 'unknown canonical tokens stay invalid on subroutes')
+
+  // The former `/relay/<token>` page/API/socket routes no longer resolve to a
+  // session. The legacy page falls back to the unified shell with a 404.
+  response = await api(`/relay/${token}`, { headers: { cookie: adminCookie }, redirect: 'manual' })
+  assert.equal(response.status, 404, 'legacy /relay/<token> page must not serve a session')
+  response = await sessionApi(`/relay/${token}/meta`)
+  assert.equal(response.status, 404, 'legacy /relay/<token> API must not resolve')
+  await new Promise((resolve, reject) => {
+    const legacy = new WebSocket(`ws://127.0.0.1:${port}/relay/${token}/ws`, { headers: { cookie: adminCookie } })
+    legacy.once('open', () => reject(new Error('legacy session socket opened')))
+    legacy.once('unexpected-response', (_request, wsResponse) => {
+      assert.equal(wsResponse.statusCode, 404)
+      wsResponse.resume()
+      resolve()
+    })
+    legacy.once('error', () => resolve())
+  })
+
   response = await sessionApi('/instances')
   assert.equal(response.status, 200, 'management routes share the authenticated shell')
   assert.match(await response.text(), /id="sessionView"/)
@@ -615,7 +658,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(opened.token, token)
   const createdRemote = await adminPost('/admin/api/remote/create', { instanceId: enrolled.instanceId, workspaceId: 'ws-main' })
   assert.equal(createdRemote.sessionId, 'session-created')
-  assert.match(createdRemote.url, /\/relay\/[A-Za-z0-9_-]+$/)
+  assert.match(createdRemote.url, /\/s\/[0-9A-HJKMNP-TV-Z]{26}$/)
   assert.notEqual(createdRemote.token, token)
   assert.ok(app.store.getLinkByPair(enrolled.instanceId, 'session-created'))
   assert.ok(pluginCalls.some(call => call.method === 'session.create' && call.params.workspaceId === 'ws-main'))
@@ -623,7 +666,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.ok(app.store.listAudit({ type: 'session.created', limit: 10 }).some(event => event.sessionId === 'session-created'))
 
   // Session creation can carry a permission preset and a complete model
-  // selection; the relay normalizes the request and forwards it to dsh-bark.
+  // selection; the relay normalizes the request and forwards it to dsh-relay.
   const createdConfigured = await adminPost('/admin/api/remote/create', {
     instanceId: enrolled.instanceId,
     workspaceId: 'ws-empty',
@@ -670,7 +713,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(response.status, 200)
   assert.match(await response.text(), /id="sideSessions"/)
 
-  // A dsh-bark instance that predates the create options is still accepted:
+  // A dsh-relay instance that predates the create options is still accepted:
   // legacy catalog responses simply expose no advanced creation controls.
   const legacyCatalog = { workspaces: [], otherSessions: [] }
   assert.equal((await import('../src/hub.js')).normalizeRemoteCatalog(legacyCatalog).createOptions, null)
@@ -688,10 +731,10 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(outdatedBody.code, 'plugin_outdated')
   pluginTooOld = false
   // The new session link exists before any notification; opening it attaches through the same plugin.
-  response = await sessionApi(`/relay/${createdRemote.token}/meta`)
+  response = await sessionApi(`/s/${createdRemote.token}/meta`)
   assert.equal(response.status, 200)
 
-  const browser = connectRaw(`ws://127.0.0.1:${port}/relay/${token}/ws`, { headers: { cookie: adminCookie } })
+  const browser = connectRaw(`ws://127.0.0.1:${port}/s/${token}/ws`, { headers: { cookie: adminCookie } })
   t.after(() => { try { browser.ws.close() } catch {} })
   const welcome = await browser.next()
   assert.equal(welcome.type, 'welcome')
@@ -708,12 +751,12 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   await waitFor(() => pluginCalls.some(call => call.method === 'session.attach'), 'session.attach')
 
   // The work-steps display level is global and persisted in the relay.
-  response = await sessionPost(`/relay/${token}/preferences`, { displayMode: 'verbose' })
+  response = await sessionPost(`/s/${token}/preferences`, { displayMode: 'verbose' })
   assert.equal(response.status, 200)
   assert.equal((await response.json()).displayMode, 'verbose')
   assert.deepEqual(await browser.next(), { type: 'settings', settings: { displayMode: 'verbose' } })
   assert.equal((await adminGet('/admin/api/settings')).settings.transcript_view, 'verbose')
-  response = await sessionPost(`/relay/${token}/preferences`, { displayMode: 'nope' })
+  response = await sessionPost(`/s/${token}/preferences`, { displayMode: 'nope' })
   assert.equal(response.status, 422)
 
   // Answer submission is scoped to the browser's link/session.
@@ -769,12 +812,12 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(pluginCalls.filter(call => call.method === 'session.queue.steer').length, 1)
 
   // Upload via raw chunks and send with the returned backend upload ID.
-  response = await sessionPost(`/relay/${token}/uploads/init`, { name: 'note.txt', size: 5, kind: 'file', mediaType: 'text/plain' })
+  response = await sessionPost(`/s/${token}/uploads/init`, { name: 'note.txt', size: 5, kind: 'file', mediaType: 'text/plain' })
   assert.equal(response.status, 200)
   const uploadInit = await response.json()
-  response = await sessionApi(`/relay/${token}/uploads/${uploadInit.id}?offset=0`, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: Buffer.from('hello') })
+  response = await sessionApi(`/s/${token}/uploads/${uploadInit.id}?offset=0`, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: Buffer.from('hello') })
   assert.equal(response.status, 200)
-  response = await sessionPost(`/relay/${token}/uploads/${uploadInit.id}/finish`, {})
+  response = await sessionPost(`/s/${token}/uploads/${uploadInit.id}/finish`, {})
   assert.equal(response.status, 200)
   assert.equal((await response.json()).id, uploadInit.id)
   browser.send({ type: 'send', requestId: 'req-message-2', text: '', uploadIds: [uploadInit.id] })
@@ -785,13 +828,13 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(attachmentMessage.params.attachments[0].receiptId, 'receipt-1')
 
   // Download is also scoped through the session link.
-  response = await sessionApi(`/relay/${token}/attachments/${encodeURIComponent('sha256:demo')}?kind=file`)
+  response = await sessionApi(`/s/${token}/attachments/${encodeURIComponent('sha256:demo')}?kind=file`)
   assert.equal(response.status, 200)
   assert.equal(await response.text(), 'hello')
   assert.match(response.headers.get('content-disposition') ?? '', /attachment/)
 
   // Live view notifications are broadcast to all browsers on the link.
-  const browser2 = connectRaw(`ws://127.0.0.1:${port}/relay/${token}/ws`, { headers: { cookie: adminCookie } })
+  const browser2 = connectRaw(`ws://127.0.0.1:${port}/s/${token}/ws`, { headers: { cookie: adminCookie } })
   t.after(() => { try { browser2.ws.close() } catch {} })
   await browser2.next()
   let secondInitial = await browser2.next()
@@ -818,29 +861,33 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   overview = await adminGet('/admin/api/overview')
   assert.ok(overview.counts.browserConnections >= 2)
   assert.ok(overview.counts.sessionsOnline >= 1)
+  assert.ok(overview.activeRooms.length >= 1)
+  assert.ok(overview.activeRooms.every(room => room.url === `${base}/s/${room.token}`))
   assert.equal(normalized.links.length, 1)
 
   // Reset invalidates the old token immediately, closes pages, and keeps the mapping.
   const firstCount = pluginCalls.filter(call => call.method === 'session.attach').length
   const rotated = await plugin.request('link.rotate', { sessionId: 'session-demo', title: '新标题' })
   assert.notEqual(rotated.token, token)
+  assert.match(rotated.token, /^[0-9A-HJKMNP-TV-Z]{26}$/)
   assert.equal(rotated.generation, 2)
   await waitFor(() => browser.ws.readyState === WebSocket.CLOSED, 'old browser socket closed')
-  response = await sessionApi(`/relay/${token}/meta`)
+  response = await sessionApi(`/s/${token}/meta`)
   assert.equal(response.status, 410)
-  response = await sessionApi(`/relay/${rotated.token}/meta`)
+  response = await sessionApi(`/s/${rotated.token}/meta`)
   assert.equal(response.status, 200)
   assert.ok(firstCount >= 1)
 
   // Admin link reset/disable and session revocation endpoints.
   const reset = await adminPost('/admin/api/links/reset', { token: rotated.token })
-  assert.match(reset.url, /\/relay\//)
+  assert.match(reset.url, /\/s\//)
+  assert.match(reset.link.token, /^[0-9A-HJKMNP-TV-Z]{26}$/)
   assert.notEqual(reset.url, rotated.url)
   const disabled = await adminPost('/admin/api/links/disable', { token: reset.link.token })
   assert.equal(disabled.ok, true)
-  response = await sessionApi(`/relay/${reset.link.token}/meta`)
+  response = await sessionApi(`/s/${reset.link.token}/meta`)
   assert.equal(response.status, 410)
-  response = await sessionApi(`/relay/${reset.link.token}`)
+  response = await sessionApi(`/s/${reset.link.token}`)
   assert.equal(response.status, 410, 'disabled links keep the HTTP status but render inside the unified shell')
   const disabledShell = await response.text()
   assert.match(disabledShell, /id="sessionApp"/)
@@ -883,7 +930,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
 
   // Deleting from the instance page removes the instance, its used enrollment key,
   // its links and snapshots, and closes the live plugin and browser connections.
-  const browser3 = connectRaw(`ws://127.0.0.1:${port}/relay/${createdRemote.token}/ws`, { headers: { cookie: adminCookie } })
+  const browser3 = connectRaw(`ws://127.0.0.1:${port}/s/${createdRemote.token}/ws`, { headers: { cookie: adminCookie } })
   t.after(() => { try { browser3.ws.close() } catch {} })
   const thirdWelcome = await browser3.next()
   assert.equal(thirdWelcome.type, 'welcome')
@@ -941,6 +988,7 @@ test('store preserves a renamed admin account across reopen and reset', () => {
     store.close()
     const reopened = new Store(dataDir)
     try {
+      assert.equal(reopened.getSetting('public_url'), 'https://dsh.ryohai.fun')
       assert.equal(reopened.getAdminAccount()?.username, '自定义管理员')
       assert.equal(reopened.getAccount('chofu'), undefined)
       assert.equal(reopened.listAccounts().length, 1)

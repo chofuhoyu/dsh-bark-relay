@@ -31,7 +31,7 @@ export function safeEqual(a, b) {
 }
 
 export function generateEnrollmentSecret() {
-  return `dshk_${randomBytes(24).toString('base64url')}`
+  return `dsh_relay_${randomBytes(24).toString('base64url')}`
 }
 
 export function generateBootstrapCode() {

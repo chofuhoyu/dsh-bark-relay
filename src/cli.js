@@ -6,7 +6,7 @@ import { normalizeCode } from './crypto.js'
 const command = process.argv[2] || 'help'
 const dataDir = resolve(process.env.DATA_DIR || join(process.cwd(), 'data'))
 const store = new Store(dataDir)
-const publicBase = (store.getSetting('public_url') || 'https://bark.ryohai.fun').replace(/\/+$/, '')
+const publicBase = (store.getSetting('public_url') || 'https://dsh.ryohai.fun').replace(/\/+$/, '')
 
 try {
   if (command === 'bootstrap') {

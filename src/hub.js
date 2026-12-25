@@ -247,11 +247,11 @@ export class RelayHub {
   }
 
   publicBase() {
-    return (this.store.getSetting('public_url') || 'https://bark.ryohai.fun').replace(/\/+$/, '')
+    return (this.store.getSetting('public_url') || 'https://dsh.ryohai.fun').replace(/\/+$/, '')
   }
 
   linkUrl(token) {
-    return `${this.publicBase()}/relay/${token}`
+    return `${this.publicBase()}/s/${token}`
   }
 
   instanceOnline(instanceId) {
@@ -337,7 +337,7 @@ export class RelayHub {
   outdatedPluginError(instance) {
     const version = instance.plugin_version ? `当前 ${instance.plugin_version}，` : ''
     return Object.assign(new Error(
-      `DSH 实例「${instance.label}」的 dsh-bark 插件不支持这个操作（${version}需要 0.6.3 或更高版本）。请在 DSH 中更新 dsh-bark 插件后重试。`,
+      `DSH 实例「${instance.label}」的 dsh-relay 插件不支持这个操作（${version}需要 0.6.3 或更高版本）。请在 DSH 中更新 dsh-relay 插件后重试。`,
     ), { code: 'plugin_outdated' })
   }
 
@@ -478,7 +478,7 @@ export class RelayHub {
           return
         }
         const instance = this.store.getInstance(message.instanceId)
-        const challengePayload = `dsh-bark-relay:${this.protocolVersion}:${state.challenge}`
+        const challengePayload = `dsh-relay:${this.protocolVersion}:${state.challenge}`
         if (!instance || instance.status !== 'active'
           || !verifyInstanceChallenge(instance.public_key, challengePayload, message.signature)) {
           this.store.audit('instance.auth_failed', { actor: 'instance', instanceId: message.instanceId, detail: { ip: state.ip } })

@@ -2,7 +2,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { digest, generateBootstrapCode, randomToken } from './crypto.js'
+import { digest, generateBootstrapCode, generateEnrollmentSecret, randomToken } from './crypto.js'
+import { generateSessionToken } from './ids.js'
 import { snapshotFromHistory, snapshotFromView } from './session-cache.js'
 
 const SCHEMA = `
@@ -139,7 +140,7 @@ export class Store {
       this.setSetting('transcript_view', 'detailed')
     }
     const defaults = {
-      public_url: 'https://bark.ryohai.fun',
+      public_url: 'https://dsh.ryohai.fun',
       enrollment_ttl_minutes: '15',
       upload_ttl_seconds: '300',
       transcript_view: 'compact',
@@ -318,7 +319,7 @@ export class Store {
   }
 
   createEnrollmentKey({ label, ttlMs, now = Date.now() }) {
-    const secret = `dshk_${randomToken(24)}`
+    const secret = generateEnrollmentSecret()
     const id = randomUUID()
     const expiresAt = now + ttlMs
     this.db.prepare(`INSERT INTO enrollment_keys(id, secret_hash, label, created_at, expires_at)
@@ -437,7 +438,7 @@ export class Store {
   ensureLink(instanceId, sessionId, title = '', now = Date.now()) {
     let row = this.getLinkByPair(instanceId, sessionId)
     if (row === undefined) {
-      const token = randomToken(32)
+      const token = generateSessionToken()
       try {
         this.db.prepare(`INSERT INTO session_links(token, instance_id, session_id, title, generation, created_at, updated_at)
           VALUES (?, ?, ?, ?, 1, ?, ?)`).run(token, instanceId, sessionId, title ?? '', now, now)
@@ -465,7 +466,7 @@ export class Store {
     if (row.disabled_at !== null && actor === 'plugin') {
       throw Object.assign(new Error('This session link was disabled by an administrator; it cannot be re-enabled from the DSH panel'), { code: 'link_disabled' })
     }
-    const token = randomToken(32)
+    const token = generateSessionToken()
     const generation = row.generation + 1
     this.db.prepare(`UPDATE session_links SET token = ?, generation = ?, title = ?, rotated_at = ?, updated_at = ?, disabled_at = NULL
       WHERE token = ?`).run(token, generation, title || row.title, now, now, row.token)
