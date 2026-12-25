@@ -1,4 +1,4 @@
-/* DSH Relay — Session console
+/* DSH Relay Server — Session console
  * Pure ES module. Every server/plugin-derived string is rendered as untrusted.
  */
 
@@ -13,6 +13,11 @@ let mounted = false
 let mountSeq = 0
 let sessionTemplate = ''
 let localCacheTimer = 0
+
+/** Manual entry and pasted links share the server's Crockford normalization. */
+function normalizeSessionToken(value) {
+  return String(value ?? '').trim().toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1')
+}
 
 function createSessionState(token = '') {
   return {
@@ -1230,7 +1235,7 @@ function updateHeader() {
     el.textContent = display;
     el.title = display;
   }
-  document.title = `${display.length > 90 ? `${display.slice(0, 90)}…` : display} · DSH Relay`;
+  document.title = `${display.length > 90 ? `${display.slice(0, 90)}…` : display} · DSH Relay Server`;
   announceSessionInfo();
 }
 
@@ -3051,16 +3056,16 @@ function lockSession(kind, reason = '') {
   closeBlockerDialog({ restoreFocus: false });
   closeLightbox();
   const reasonMap = {
-    link_rotated: '这张会话链接已被重置，旧令牌已作废。请使用重置后的新链接，或等待新的 Bark 通知。',
+    link_rotated: '这张会话链接已被重置，旧令牌已作废。请使用重置后的新链接，或等待新的 DSH 通知。',
     link_disabled: '这张会话链接已停用。请返回会话首页选择其他会话，或等待新的通知。',
     instance_revoked: '所属的 DSH 实例已停用，会话入口不再可用。',
     instance_deleted: '所属的 DSH 实例已被删除，会话入口已停用。',
-    link_unavailable: '这张会话链接已无法访问，可能已被停用、重置或过期。请等待新的 Bark 通知。',
+    link_unavailable: '这张会话链接已无法访问，可能已被停用、重置或过期。请等待新的 DSH 通知。',
   };
   let message;
-  if (lockKind === 'invalid') message = '这张会话链接无效或已过期。请确认链接是否完整，或等待新的 Bark 通知。';
+  if (lockKind === 'invalid') message = '这张会话链接无效或已过期。请确认链接是否完整，或等待新的 DSH 通知。';
   else if (reasonMap[state.locked.reason]) message = reasonMap[state.locked.reason];
-  else message = '这张会话链接已无法继续使用。请等待新的 Bark 通知，或返回会话首页选择其他会话。';
+  else message = '这张会话链接已无法继续使用。请等待新的 DSH 通知，或返回会话首页选择其他会话。';
   const lockMessage = $('#lockMessage');
   if (lockMessage) lockMessage.textContent = message;
   const overlay = $('#lockOverlay');
@@ -4147,7 +4152,6 @@ function hydrateLocalSession() {
 
 /** Mount the session view for one token. Called by the app router. */
 export function mountSession(token) {
-  if (!token) return;
   unmountSession();
   const host = $('#sessionView');
   if (!host) return;
@@ -4155,8 +4159,9 @@ export function mountSession(token) {
   else host.innerHTML = sessionTemplate;
   mounted = true;
   mountSeq += 1;
-  state = createSessionState(String(token));
-  API_BASE = '/relay/' + encodeURIComponent(String(token));
+  const normalizedToken = normalizeSessionToken(token);
+  state = createSessionState(normalizedToken);
+  API_BASE = '/s/' + encodeURIComponent(normalizedToken);
   syncViewportHeight();
   wireSessionElements();
   hydrateLocalSession();

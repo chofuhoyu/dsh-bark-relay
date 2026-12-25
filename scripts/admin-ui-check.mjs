@@ -127,7 +127,7 @@ plugin.on('message', async (raw) => {
   if (message.type === 'challenge') {
     plugin.send(JSON.stringify({
       type: 'auth', instanceId: enrolled.instanceId,
-      signature: signInstanceChallenge(keyPair.privateKey, `dsh-bark-relay:1:${message.challenge}`),
+      signature: signInstanceChallenge(keyPair.privateKey, `dsh-relay:1:${message.challenge}`),
       pluginVersion: '0.7.0', dshVersion: 'test',
     }))
   } else if (message.type === 'request') {
@@ -171,7 +171,7 @@ plugin2.on('message', async (raw) => {
   if (message.type === 'challenge') {
     plugin2.send(JSON.stringify({
       type: 'auth', instanceId: enrolled2.instanceId,
-      signature: signInstanceChallenge(keyPair2.privateKey, `dsh-bark-relay:1:${message.challenge}`),
+      signature: signInstanceChallenge(keyPair2.privateKey, `dsh-relay:1:${message.challenge}`),
       pluginVersion: '0.7.0', dshVersion: 'test',
     }))
   } else if (message.type === 'request') {
@@ -460,7 +460,7 @@ try {
   await until(evaluate, "document.querySelector('input[name=\"permissionPreset\"][value=\"auto\"]').checked && !document.querySelector('#createPermissionWarning').hidden", 'auto review selected with warning')
   assert.match(await evaluate("document.querySelector('#createPermissionWarning').innerText"), /误放行|Token/)
   await evaluate("document.querySelector('#createSessionForm button[type=submit]').click()")
-  await until(evaluate, "location.pathname.startsWith('/relay/')", 'new session route', 15_000)
+  await until(evaluate, "location.pathname.startsWith('/s/')", 'new session route', 15_000)
   assert.equal(app.store.getLinkByPair(enrolled.instanceId, 'ui-created') !== undefined, true)
   assert.deepEqual(sessionCreateCalls.at(-1), {
     workspaceId: 'ws-second',
@@ -636,7 +636,7 @@ try {
   await screenshot('desktop-home-dark.png')
   await until(evaluate, "document.querySelector('[data-action=\"side-open-session\"][data-session-id=\"ui-session\"]')", 'dark session entry')
   await evaluate("document.querySelector('[data-action=\"side-open-session\"][data-session-id=\"ui-session\"]').click()")
-  await until(evaluate, "location.pathname.startsWith('/relay/') && document.querySelector('#sessionApp')?.dataset.presence === 'online'", 'dark session')
+  await until(evaluate, "location.pathname.startsWith('/s/') && document.querySelector('#sessionApp')?.dataset.presence === 'online'", 'dark session')
   await screenshot('desktop-session-dark.png')
   await send('Page.navigate', { url: `${base}/relay/` })
   await until(evaluate, "document.querySelector('#statusCard')", 'public status page')

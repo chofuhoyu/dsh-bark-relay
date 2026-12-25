@@ -23,7 +23,7 @@ const ASSETS = join(ROOT, 'public', 'relay', 'assets')
 const ADMIN_ASSETS = join(ROOT, 'public', 'admin', 'assets')
 const HTML = join(ROOT, 'public', 'admin', 'index.html')
 const OUT = process.env.RELAY_UI_OUT || join(tmpdir(), 'dsh-relay-ui-smoke')
-const TOKEN = 'A'.repeat(32)
+const TOKEN = 'A'.repeat(26)
 const MIME = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' }
 
 const view = {
@@ -200,15 +200,15 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { 'content-type': MIME[extname(file)], 'cache-control': 'no-store' })
       res.end(await readFile(file)); return
     }
-    if (pathname === `/relay/${TOKEN}`) {
+    if (pathname === `/s/${TOKEN}`) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
       res.end(await readFile(HTML)); return
     }
-    if (pathname === `/relay/${TOKEN}/review/note`) {
+    if (pathname === `/s/${TOKEN}/review/note`) {
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
       res.end(JSON.stringify({ ok: true })); return
     }
-    if (pathname === `/relay/${TOKEN}/review/delivery`) {
+    if (pathname === `/s/${TOKEN}/review/delivery`) {
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
       res.end(JSON.stringify({ state: 'delivered' })); return
     }
@@ -274,7 +274,7 @@ try {
   await send('Runtime.enable')
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
   await send('Page.addScriptToEvaluateOnNewDocument', { source: fakeSocket })
-  await send('Page.navigate', { url: `http://127.0.0.1:${port}/relay/${TOKEN}` })
+  await send('Page.navigate', { url: `http://127.0.0.1:${port}/s/${TOKEN}` })
   for (let i = 0; i < 100; i++) {
     if (await evaluate(`Boolean(document.querySelector('#messageList .process-card'))`)) break
     await sleep(50)

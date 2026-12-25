@@ -1,4 +1,4 @@
-/* DSH Relay — public status page health check */
+/* DSH Relay Server — public status page health check */
 
 import { initTheme } from '/relay/assets/theme.js';
 

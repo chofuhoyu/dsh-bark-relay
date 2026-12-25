@@ -1,5 +1,5 @@
 /* ==========================================================================
-   DSH Relay — unified workspace surface
+   DSH Relay Server — unified workspace surface
    The admin console base lives in admin.css; this file adds the persistent
    session directory, the session-first home and the app/session frame glue.
    Session transcript styling remains in /relay/assets/session.css and is only

@@ -1,4 +1,4 @@
-/* DSH Relay — appearance runtime.
+/* DSH Relay Server — appearance runtime.
    The color mode defaults to the OS preference and is stored per browser.
    theme-init.js applies the stored choice before first paint. */
 

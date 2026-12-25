@@ -1,4 +1,4 @@
-/* DSH Relay — unified workspace app
+/* DSH Relay Server — unified workspace app
  * Pure ES module. No external dependencies. All API data is treated as untrusted.
  * One router and one shell cover the session directory, sessions, and management.
  */
@@ -10,7 +10,7 @@ const VIEW_META = {
   newSession: { title: '新建会话', kicker: 'NEW SESSION', desc: '选择工作区、审查模式和模型，创建一个不携带当前上下文的新会话。' },
   instances: { title: '实例', kicker: 'INSTANCES', desc: '查看每台已接入的 DSH 实例、插件版本和连接状态。重命名只影响这里显示的名称。' },
   keys: { title: '连接密钥', kicker: 'ENROLLMENT KEYS', desc: '生成一次性连接密钥，让新的 DSH 实例安全接入中继。密钥明文只在创建时显示一次。' },
-  links: { title: '会话链接', kicker: 'SESSION LINKS', desc: '管理发送到 Bark 通知中的会话链接。链接默认脱敏显示，可随时重置或停用。' },
+  links: { title: '会话链接', kicker: 'SESSION LINKS', desc: '管理发送到 DSH 通知中的会话链接。链接默认脱敏显示，可随时重置或停用。' },
   storage: { title: '实例存储', kicker: 'SESSION STORAGE', desc: '查看中继为每台 DSH 实例保存的会话快照与占用空间，并清理单个会话、单台实例或全部缓存。' },
   audit: { title: '审计日志', kicker: 'AUDIT TRAIL', desc: '追踪账号操作、实例接入与链接变更。事件详情以 JSON 记录，便于核对与排查。' },
   settings: { title: '设置', kicker: 'SETTINGS', desc: '管理外观主题、管理员名称、中继公开地址、临时上传时限，以及通行密钥与登录会话。' },
@@ -309,7 +309,11 @@ function labelOfInstance(inst) {
 function linkUrl(link) {
   if (link && typeof link.url === 'string' && link.url) return link.url;
   const base = String(state.overview?.publicUrl || state.boot?.publicUrl || location.origin).replace(/\/+$/, '');
-  return `${base}/relay/${encodeURIComponent(String(link?.token ?? ''))}`;
+  return `${base}/s/${encodeURIComponent(String(link?.token ?? ''))}`;
+}
+
+function normalizeSessionToken(value) {
+  return String(value ?? '').trim().toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1');
 }
 
 function linkTitle(link) {
@@ -989,7 +993,7 @@ async function handleSetupSubmit(event) {
       method: 'POST', body: { flowId: options.flowId, response: registrationCredentialJSON(credential) },
     });
     if (submit?.isConnected) setBusy(submit, false);
-    finishSignIn(data, { toast: '通行密钥已创建，欢迎使用 DSH Relay。' });
+    finishSignIn(data, { toast: '通行密钥已创建，欢迎使用 DSH Relay Server。' });
   } catch (error) {
     if (submit?.isConnected) setBusy(submit, false);
     if (error?.status === 409 && error?.code === 'already-setup') {
@@ -1029,7 +1033,7 @@ async function rawBootstrap() {
   }
   const data = await parseResponse(res);
   if (!res.ok || !data || typeof data !== 'object') {
-    throw new UiError((data && data.message) || `无法获取 DSH Relay 状态（HTTP ${res.status}）。`, res.status, 'bootstrap_failed');
+    throw new UiError((data && data.message) || `无法获取 DSH Relay Server 状态（HTTP ${res.status}）。`, res.status, 'bootstrap_failed');
   }
   return data;
 }
@@ -1336,11 +1340,11 @@ function parseAppRoute() {
     path = rest ? `/${rest}` : '/';
   }
   if (path === '/sessions') path = '/';
-  const tokenMatch = /^\/relay\/([^/]+)$/.exec(path);
+  const tokenMatch = /^\/s(?:\/([^/]*))?$/.exec(path);
   if (tokenMatch) {
-    let token = tokenMatch[1];
+    let token = tokenMatch[1] ?? '';
     try { token = decodeURIComponent(token); } catch { /* keep raw */ }
-    return { name: 'session', token };
+    return { name: 'session', token: normalizeSessionToken(token) };
   }
   if (path === '/') return { name: 'sessions' };
   if (PATH_VIEWS[path]) return { name: PATH_VIEWS[path] };
@@ -1376,7 +1380,7 @@ function updateNav(view) {
   const title = $('#topbarTitle');
   if (section) section.textContent = meta.title;
   if (title) title.textContent = meta.title;
-  document.title = `${meta.title} · DSH Relay`;
+  document.title = `${meta.title} · DSH Relay Server`;
 }
 
 function applySessionChrome(active) {
@@ -1399,7 +1403,7 @@ function applySessionChrome(active) {
   if (lastUpdated) lastUpdated.hidden = active;
   if (topbarTitle) topbarTitle.hidden = active;
   if (sessionTitle) sessionTitle.hidden = !active;
-  if (kicker) kicker.textContent = 'DSH Relay';
+  if (kicker) kicker.textContent = 'DSH Relay Server';
 }
 
 function leaveSessionRoute() {
@@ -2033,7 +2037,7 @@ function renderNewSession() {
     return `<div class="new-session-page">${head}<div class="panel"><div class="empty-state"><span class="spinner" aria-hidden="true"></span><h3>正在读取实例…</h3></div></div></div>`;
   }
   if (instances.length === 0) {
-    return `<div class="new-session-page">${head}<section class="panel sessions-empty"><div class="empty-state"><span class="empty-icon">${icon('server', 24)}</span><h3>还没有已接入的 DSH 实例</h3><p>先在 DSH 的 Bark 通知设置里连接中继并完成配对，再回来新建会话。</p><a class="btn btn-primary btn-sm" href="/keys">${icon('key', 15)}<span>生成连接密钥</span></a></div></section></div>`;
+    return `<div class="new-session-page">${head}<section class="panel sessions-empty"><div class="empty-state"><span class="empty-icon">${icon('server', 24)}</span><h3>还没有已接入的 DSH 实例</h3><p>先在 DSH 的通知设置里连接中继并完成配对，再回来新建会话。</p><a class="btn btn-primary btn-sm" href="/keys">${icon('key', 15)}<span>生成连接密钥</span></a></div></section></div>`;
   }
   const instanceSelect = `<div class="field create-instance-field">
     <label class="field-label" for="createInstanceSelect">DSH 实例</label>
@@ -2081,9 +2085,9 @@ function renderNewSession() {
   const permissionContent = permission.available
     ? `<div class="create-choice-grid create-permission-grid" role="radiogroup" aria-labelledby="createPermissionHeading">${permissionCards}${autoPlaceholder}</div>
        <div class="create-risk-note" id="createPermissionWarning" ${warning ? '' : 'hidden'}>${warning ? `${icon('alert', 16)}<span>${esc(warning)}</span>` : ''}</div>`
-    : `<div class="form-alert warning">${icon('info', 16)}<span>${legacyPlugin ? '当前实例的 dsh-bark 插件版本较旧，暂时无法在创建时选择审查模式。' : '当前 DSH 实例没有提供可用的审查模式目录，创建后将沿用 DSH 默认设置。'}</span></div>`;
+    : `<div class="form-alert warning">${icon('info', 16)}<span>${legacyPlugin ? '当前实例的 dsh-relay 插件版本较旧，暂时无法在创建时选择审查模式。' : '当前 DSH 实例没有提供可用的审查模式目录，创建后将沿用 DSH 默认设置。'}</span></div>`;
   const modelContent = !models.available
-    ? `<div class="form-alert warning">${icon('info', 16)}<span>${legacyPlugin ? '当前实例的 dsh-bark 插件版本较旧，暂时无法在创建时选择模型。' : '当前 DSH 实例没有提供模型目录，创建后将沿用 DSH 默认模型。'}</span></div>`
+    ? `<div class="form-alert warning">${icon('info', 16)}<span>${legacyPlugin ? '当前实例的 dsh-relay 插件版本较旧，暂时无法在创建时选择模型。' : '当前 DSH 实例没有提供模型目录，创建后将沿用 DSH 默认模型。'}</span></div>`
     : `<div class="create-model-tools">
          <div class="search-box create-search">
            ${icon('search', 15)}
@@ -2100,7 +2104,7 @@ function renderNewSession() {
   return `<div class="new-session-page">
     ${head}
     <form id="createSessionForm" class="create-form" data-form="create-session" novalidate>
-      ${legacyPlugin ? `<div class="form-alert warning create-upgrade-note">${icon('info', 16)}<span>当前实例的 dsh-bark 插件不支持创建选项。仍可先选择工作区并创建；把实例插件升级到 0.6.5 或更高版本后刷新，即可选择审查模式与模型。</span></div>` : ''}
+      ${legacyPlugin ? `<div class="form-alert warning create-upgrade-note">${icon('info', 16)}<span>当前实例的 dsh-relay 插件不支持创建选项。仍可先选择工作区并创建；把实例插件升级到 0.6.5 或更高版本后刷新，即可选择审查模式与模型。</span></div>` : ''}
       <div class="create-layout">
         <div class="create-column">
           <section class="panel create-card">
@@ -2281,7 +2285,7 @@ async function submitCreateSession(form) {
     state.creation.instanceId = '';
     state.creation.submitting = false;
     state.creation.error = '';
-    await navigate(`/relay/${encodeURIComponent(data.token)}`);
+    await navigate(`/s/${encodeURIComponent(data.token)}`);
   } catch (error) {
     state.creation.submitting = false;
     if (error?.isAuth) return;
@@ -2315,7 +2319,7 @@ function renderSessions() {
         <div class="empty-state">
           <span class="empty-icon">${icon('server', 24)}</span>
           <h3>还没有已接入的 DSH 实例</h3>
-          <p>生成一次连接密钥，在 DSH 的 Bark 通知设置里完成配对。实例上线后，这里会显示它的工作区和会话。</p>
+          <p>生成一次连接密钥，在 DSH 的通知设置里完成配对。实例上线后，这里会显示它的工作区和会话。</p>
           <a class="btn btn-primary btn-sm" href="/keys">${icon('key', 15)}<span>生成连接密钥</span></a>
         </div>
       </section>
@@ -2476,7 +2480,7 @@ async function openRemoteSessionFlow(btn) {
     });
     state.directory.busySessionId = '';
     if (!data?.token) throw new Error('没有取得会话链接。');
-    await navigate(`/relay/${encodeURIComponent(data.token)}`);
+    await navigate(`/s/${encodeURIComponent(data.token)}`);
   } catch (error) {
     state.directory.busySessionId = '';
     if (!error?.isAuth) showToast(error?.message || '无法进入会话，请稍后重试。', 'error');
@@ -3058,7 +3062,7 @@ function renderOverview() {
           <div class="quick-steps">
             <div class="quick-step"><b>1</b><span>生成一次性连接密钥，并设置有效时长。</span></div>
             <div class="quick-step"><b>2</b><span>在 DSH 插件中填入中继地址与连接密钥，完成接入。</span></div>
-            <div class="quick-step"><b>3</b><span>收到 Bark 通知后打开会话链接，实时审批与回复。</span></div>
+            <div class="quick-step"><b>3</b><span>收到 DSH 通知后打开会话链接，实时审批与回复。</span></div>
           </div>
           <div class="quick-actions">
             <a href="/keys" class="btn btn-primary btn-sm">生成连接密钥 ${icon('arrowRight', 14)}</a>
@@ -3109,7 +3113,7 @@ function renderInstances() {
         <div class="empty-state">
           <span class="empty-icon">${icon('server', 26)}</span>
           <h3>还没有 DSH 实例接入</h3>
-          <p>生成一枚一次性连接密钥，在 DSH Relay 插件中完成配置。实例接入后，可以在这里查看版本、重命名或删除实例。</p>
+          <p>生成一枚一次性连接密钥，在 DSH 的 dsh-relay 插件中完成配置。实例接入后，可以在这里查看版本、重命名或删除实例。</p>
           <a class="btn btn-primary btn-sm" href="/keys">${icon('key', 15)}<span>生成第一枚连接密钥</span></a>
         </div>
       </div>`;
@@ -3551,7 +3555,7 @@ function renderLinksTable(links) {
       return `<div class="empty-state">
         <span class="empty-icon">${icon('link', 25)}</span>
         <h3>还没有会话链接</h3>
-        <p>当在线的 DSH 会话触发 Bark 通知时，中继会为它创建会话链接。先确认已有 DSH 实例成功接入。</p>
+        <p>当在线的 DSH 会话触发 DSH 通知时，中继会为它创建会话链接。先确认已有 DSH 实例成功接入。</p>
         <a class="btn btn-primary btn-sm" href="/instances">${icon('server', 15)}<span>查看 DSH 实例</span></a>
       </div>`;
     }
@@ -4214,7 +4218,7 @@ function renderSettings() {
           <div class="panel-heading">
             <span class="panel-kicker">PASSKEY CREDENTIALS</span>
             <h2 class="panel-title" id="passkeysTitle">通行密钥</h2>
-            <p class="panel-sub">登录 DSH Relay 时使用浏览器或密码管理器中的通行密钥；密码和一次性动态验证码已不再使用。</p>
+            <p class="panel-sub">登录 DSH Relay Server 时使用浏览器或密码管理器中的通行密钥；密码和一次性动态验证码已不再使用。</p>
           </div>
           <button type="button" class="btn btn-primary btn-sm" data-action="add-passkey">${icon('plus', 15)}<span>添加通行密钥</span></button>
         </div>
@@ -4346,9 +4350,9 @@ async function deletePasskeyFlow(btn) {
   const confirmed = await confirmDialog({
     title: '删除通行密钥？',
     eyebrow: '删除通行密钥',
-    message: `将删除通行密钥「<strong>${esc(name)}</strong>」。删除后，对应密码管理器或设备不能再用它登录 DSH Relay。`,
+    message: `将删除通行密钥「<strong>${esc(name)}</strong>」。删除后，对应密码管理器或设备不能再用它登录 DSH Relay Server。`,
     confirmText: '删除通行密钥',
-    warning: '请确认仍有另一个可用的通行密钥，避免把自己锁在 DSH Relay 之外。',
+    warning: '请确认仍有另一个可用的通行密钥，避免把自己锁在 DSH Relay Server 之外。',
   });
   if (!confirmed) return;
   setBusy(btn, true, '正在删除…');
@@ -4446,7 +4450,7 @@ async function revokeSessionFlow(btn) {
     eyebrow: '撤销会话',
     message: `将撤销登录会话 <span class="mono">${esc(shortId(id, 12))}</span>${session?.ip ? `（IP ${esc(session.ip)}）` : ''}。`,
     confirmText: '确认撤销',
-    warning: '对应浏览器会立即退出登录，需要使用通行密钥重新登录后才能进入 DSH Relay。',
+    warning: '对应浏览器会立即退出登录，需要使用通行密钥重新登录后才能进入 DSH Relay Server。',
   });
   if (!confirmed) return;
   setBusy(btn, true, isCurrent ? '正在退出…' : '撤销中…');
@@ -4851,7 +4855,7 @@ function onAppLinkClick(event) {
   if (url.origin !== location.origin) return;
   const path = url.pathname.replace(/\/+$/, '') || '/';
   const appPath = path === '/' || path === '/admin' || (path.startsWith('/admin/') && !path.startsWith('/admin/assets/'))
-    || Boolean(PATH_VIEWS[path]) || /^\/relay\/[A-Za-z0-9_-]+$/.test(path);
+    || Boolean(PATH_VIEWS[path]) || /^\/s(?:\/[^/]*)?$/.test(path);
   if (!appPath) return;
   event.preventDefault();
   void navigate(`${url.pathname}${url.search}${url.hash}`);

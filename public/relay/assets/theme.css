@@ -1,4 +1,4 @@
-/* DSH Relay — appearance themes.
+/* DSH Relay Server — appearance themes.
    Light mode keeps the original palette; dark mode and the theme palettes
    redefine the shared tokens plus the few components that still carried
    literal surface colors. Loaded after the page stylesheets. */

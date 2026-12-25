@@ -1,12 +1,12 @@
 # 中继协议
 
-协议版本：`1`。HTTP 与 WebSocket 均在同一公开源下，生产环境只使用 HTTPS/WSS。访问日志保留完整路径（包含会话令牌）。本版在同一个协议号下追加了工作区目录、会话创建与中继端会话缓存；挑战签名的构造方式不变。
+协议版本：`1`。HTTP 与 WebSocket 均在同一公开源下，生产环境只使用 HTTPS/WSS。中继的访问日志会把 `/s/<token>` 路径段脱敏为 `/s/<redacted>`，也会脱敏登录跳转 `next` 查询参数中的令牌；反向代理等其他入口的访问日志需在部署侧按敏感资料处理。本版在同一个协议号下追加了工作区目录、会话创建与中继端会话缓存；不兼容旧品牌前缀、旧格式令牌与旧 `/relay/<token>` 会话链接，生产数据库从空库开始。
 
 ## 身份与配对
 
 ### 一次性连接密钥
 
-管理员通过 `POST /admin/api/keys` 生成 `dshk_…` 密钥。中继只保存其 SHA-256 摘要、名称、有效期、使用状态与绑定实例。
+管理员通过 `POST /admin/api/keys` 生成 `dsh_relay_…` 密钥。中继只保存其 SHA-256 摘要、名称、有效期、使用状态与绑定实例。
 
 ### 设备配对
 
@@ -14,7 +14,7 @@
 
 ```json
 {
-  "code": "dshk_…",
+  "code": "dsh_relay_…",
   "publicKey": "<Ed25519 SPKI DER, base64url>",
   "pluginVersion": "0.3.0",
   "dshVersion": ""
@@ -28,12 +28,14 @@
 ```json
 {
   "ok": true,
-  "instanceId": "inst_<uuid>",
+  "instanceId": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
   "label": "办公室主机",
   "protocol": 1,
-  "baseUrl": "https://bark.ryohai.fun"
+  "baseUrl": "https://dsh.ryohai.fun"
 }
 ```
+
+`instanceId` 是新配对的 26 字符 ULID（48 位 Unix 毫秒时间戳 + 80 位随机数，Crockford Base32 大写、无前缀、无连字符）；数据库中已有的实例 ID 仍作为不透明字符串保留。
 
 密钥一次性使用；过期、已用、已撤销或错误返回 `401 invalid-key`。私钥只在 DSH 本机保存。
 
@@ -42,12 +44,12 @@
 连接 `wss://<host>/relay/_plugin/ws` 后：
 
 1. 中继发送 `{"type":"challenge","protocol":1,"challenge":"<random>"}`。
-2. 插件签名 UTF-8 字符串 `dsh-bark-relay:1:<challenge>`（Ed25519，原始字节而非哈希），发送：
+2. 插件签名 UTF-8 字符串 `dsh-relay:1:<challenge>`（Ed25519，原始字节而非哈希），发送：
 
 ```json
 {
   "type": "auth",
-  "instanceId": "inst_…",
+  "instanceId": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
   "signature": "<base64url>",
   "pluginVersion": "0.3.0",
   "dshVersion": ""
@@ -57,7 +59,7 @@
 3. 中继验证实例状态为 `active` 且签名匹配登记公钥，成功后发送：
 
 ```json
-{"type":"ready","instanceId":"inst_…","label":"办公室主机","protocol":1,"serverTime":1700000000000}
+{"type":"ready","instanceId":"01ARZ3NDEKTSV4RRFFQ69G5FAV","label":"办公室主机","protocol":1,"serverTime":1700000000000}
 ```
 
 失败或超时关闭 WebSocket。服务器只在内存中保留当前实例连接；插件使用相同私钥重连即恢复其已有会话链接。
@@ -81,7 +83,7 @@
 
 在统一的「会话」目录中选择已有会话时，中继确保 `(instanceId, sessionId)` 的链接存在（复用或新建），并像其他链接变化一样用 `link.changed` 通知插件。
 
-一个 `(instanceId, sessionId)` 只有一个链接记录；重新申请返回同一 URL，重置会生成新令牌并将 `generation` 加一。令牌为 32 字节密码学随机数（base64url）。
+一个 `(instanceId, sessionId)` 只有一个链接记录；重新申请返回同一 URL，重置会生成新令牌并将 `generation` 加一。会话令牌是 128 位 CSPRNG 随机数的固定 26 字符 Crockford Base32 大写编码（`0123456789ABCDEFGHJKMNPQRSTVWXYZ`，不含 I、L、O、U）。手工输入时大小写不敏感，O 归一化为 0、I/L 归一化为 1；归一化后必须匹配 `^[0-9A-HJKMNP-TV-Z]{26}$`。旧令牌不迁移，旧格式地址不解析。
 
 ### 中继 → 插件请求
 
@@ -160,7 +162,7 @@
 
 `session.create` 的 `permissionPreset` 是 `createOptions.permission.options[].value` 之一，`model` 是 `{provider, model, reasoningEffort?}`。插件在创建任何会话之前先确认预设存在于当前权限目录、`reasoningEffort`（若提供）属于所选模型，并用 DSH 的 `llm.resolveCallConfig` 预校验模型；随后调用 `sessionController.create({workspaceId})`，再对新会话调用 `permissionPresets.setPreset({sessionId, preset})` 与 `sessionController.selectModel({sessionId, provider, model, reasoningEffort?})`。`selectModel` 沿用 DSH 原生语义：设置该会话的后续请求使用所选模型，并在后台把它保存为之后新会话的默认模型；`setPreset` 只切换该会话。任一选择无效时不会创建会话（`bad_request`）；创建后应用失败返回 `apply_failed`（HTTP 409）并在消息中说明会话已创建但设置失败。
 
-0.6.3 之前的 dsh-bark 插件不认识这两个方法，中继会把 `unknown_method` 映射为 `plugin_outdated`（HTTP 409），并在消息里说明实例的当前插件版本与需要升级到 0.6.3。0.6.3/0.6.4 仍支持工作区目录与只带 `workspaceId` 的新建会话，但目录没有 `createOptions`；中继的会话创建页据此提示升级到 0.6.5 才能选择审查模式与模型。
+0.6.3 之前的 dsh-relay 插件不认识这两个方法，中继会把 `unknown_method` 映射为 `plugin_outdated`（HTTP 409），并在消息里说明实例的当前插件版本与需要升级到 0.6.3。0.6.3/0.6.4 仍支持工作区目录与只带 `workspaceId` 的新建会话，但目录没有 `createOptions`；中继的会话创建页据此提示升级到 0.6.5 才能选择审查模式与模型。
 
 ### 插件 → 中继通知
 
@@ -212,9 +214,9 @@ view = {
 
 审批 `pending.review` 是 `dsh-auto-review-feedback` 提供的结构化快照：`{protocol:1, kind:'review'|'approval', sessionId, callId, toolName, reason:{raw?, displayReason?, reviewer?}, command?, translation, annotations, config}`。其中 `translation` 在完成前为 `loading`；`annotations` 在未请求时为 `skipped`，请求后为 `loading` 或最终结果，`config` 是该插件的公共配置。中继把它原样放入视图；会话页面始终用中继自己的网页审批卡渲染，不执行实例提供的浏览器包。按需批注、附言与转交状态走下列 HTTP 路由：
 
-- `POST /relay/<token>/review/note`，JSON `{callId, note, forward, locale?}`：要求已登录统一账号与同源请求，转发为 `session.review.note`；响应沿用插件错误码。
-- `GET /relay/<token>/review/annotations?callId=…&locale=…`：转发为 `session.review.annotations`，返回 `{view}`；网页端按需请求，不在审批出现时预计算。
-- `GET /relay/<token>/review/delivery?callId=…`：转发为 `session.review.delivery`，返回 `{state}` 或错误。
+- `POST /s/<token>/review/note`，JSON `{callId, note, forward, locale?}`：要求已登录统一账号与同源请求，转发为 `session.review.note`；响应沿用插件错误码。
+- `GET /s/<token>/review/annotations?callId=…&locale=…`：转发为 `session.review.annotations`，返回 `{view}`；网页端按需请求，不在审批出现时预计算。
+- `GET /s/<token>/review/delivery?callId=…`：转发为 `session.review.delivery`，返回 `{state}` 或错误。
 
 `role: "user"` 只用于真实用户输入。DSH 以 `user/message` 记录的上下文注入（工作区指令、运行时上下文、技能目录、时间上下文等）按其 `source.kind` 标为 `role: "context"`，只携带折叠行所需的短标签与模型可见正文，网页端默认收起，展开后才显示原文。未知来源仍降级为上下文注入，不会伪装成用户消息。
 
@@ -236,13 +238,13 @@ view = {
 
 ## 会话网页
 
-页面地址：`GET /relay/<token>`。访问前必须拥有管理员账号的登录 Cookie（`dsh_relay_session`）：页面未登录会 302 到 `/?next=<原路径>`，`/relay/<token>/*` 的 API 返回 `401 unauthorized`，WebSocket 握手同样需要该 Cookie 并返回 `401`。登录后回到原链接。令牌不存在、已停用或所属实例已失效时保留 `404` / `410` HTTP 状态并返回同一个应用外壳，由客户端在会话视图内显示失效状态。
+页面地址：`GET /s/<token>`。访问前必须拥有管理员账号的登录 Cookie（`dsh_relay_session`）：页面未登录会 302 到 `/?next=<原路径>`，`/s/<token>/*` 的 API 返回 `401 unauthorized`，WebSocket 握手同样需要该 Cookie 并返回 `401`。登录后回到原链接。路由会先归一化令牌；归一化后不是 26 字符规范 Crockford Base32 的值显示失效状态（页面 `404`，子路由 `404 invalid_token`，不会崩溃）。令牌不存在、已停用或所属实例已失效时保留 `404` / `410` HTTP 状态并返回同一个应用外壳，由客户端在会话视图内显示失效状态。旧 `/relay/<token>` 页面、API 与 WebSocket 都不再解析到会话（页面回落到统一外壳的 `404`，其余返回 `404`）。
 
-登录状态与应用首页、会话创建页与管理路径（`/instances` 等）共用同一个账号与会话 Cookie，不需要每次打开会话重新登录。Cookie 为 `HttpOnly; Secure; SameSite=Lax; Path=/`，闲置 30 天失效、绝对有效期 90 天，活动会续期。常驻侧栏（窄屏为抽屉）复用 `/admin/api/remote/catalog` 接口获取实例、工作区与会话，并把当前实例的全部可见会话跨工作区平铺、按 `updatedAt` 从新到旧排列；`/new` 会话创建页复用同一份目录的 `createOptions` 提供工作区搜索、审查模式与模型选择器。它不新增浏览器 WebSocket 消息。`/relay/<token>` 与 `/`、`/new`、`/instances`、`/keys`、`/links`、`/storage`、`/audit`、`/settings` 共用同一个前端外壳和路由。
+登录状态与应用首页、会话创建页与管理路径（`/instances` 等）共用同一个账号与会话 Cookie，不需要每次打开会话重新登录。Cookie 为 `HttpOnly; Secure; SameSite=Lax; Path=/`，闲置 30 天失效、绝对有效期 90 天，活动会续期。常驻侧栏（窄屏为抽屉）复用 `/admin/api/remote/catalog` 接口获取实例、工作区与会话，并把当前实例的全部可见会话跨工作区平铺、按 `updatedAt` 从新到旧排列；`/new` 会话创建页复用同一份目录的 `createOptions` 提供工作区搜索、审查模式与模型选择器。它不新增浏览器 WebSocket 消息。`/s/<token>` 与 `/`、`/new`、`/instances`、`/keys`、`/links`、`/storage`、`/audit`、`/settings` 共用同一个前端外壳和路由。
 
 ### 浏览器 WebSocket
 
-连接：`wss://<host>/relay/<token>/ws`。支持多条连接，同一链接的所有页面接收到相同广播。握手必须携带统一账号的 `dsh_relay_session` Cookie，未登录返回 401。
+连接：`wss://<host>/s/<token>/ws`。支持多条连接，同一链接的所有页面接收到相同广播。握手必须携带统一账号的 `dsh_relay_session` Cookie，未登录返回 401；归一化后格式不正确的令牌返回 404，已停用或所属实例失效的链接返回 410。
 
 服务器消息：
 
@@ -265,7 +267,7 @@ view = {
 - `{type:"queue.steer", requestId, itemId}`
 - `{type:"history.more", requestId, beforeSeq}`
 
-「工作步骤展示」是服务器端全局设置（`transcript_view`，默认 `compact`）。页面用 `POST /relay/<token>/preferences` 提交 `{displayMode}`；中继写入 `settings` 表后向所有会话 WebSocket 广播 `settings`。`compact` 把整轮过程合并为一张卡片，`standard` 把过程逐项显示为单行，`detailed` 用两行工具卡，`verbose` 自动展开全部思考、上下文与工具详情；切换即时生效且所有会话共用。
+「工作步骤展示」是服务器端全局设置（`transcript_view`，默认 `compact`）。页面用 `POST /s/<token>/preferences` 提交 `{displayMode}`；中继写入 `settings` 表后向所有会话 WebSocket 广播 `settings`。`compact` 把整轮过程合并为一张卡片，`standard` 把过程逐项显示为单行，`detailed` 用两行工具卡，`verbose` 自动展开全部思考、上下文与工具详情；切换即时生效且所有会话共用。
 
 每个操作使用客户端生成的 `requestId` 关联结果。重复回答会被插件识别为过期请求。多个页面可同时打开，第一个有效提交生效；其他页面由 `session.view` 刷新。插件通过一个独立的取消信号把「另一端已作答」传达给 DSH 自己的网页卡片；它不会中止工具调用或当前轮次。
 
@@ -275,23 +277,23 @@ view = {
 
 先调用：
 
-`POST /relay/<token>/uploads/init`，JSON：`{name,size,kind:"image"|"file",mediaType}`，返回 `{id,chunkSize,expiresAt}`。
+`POST /s/<token>/uploads/init`，JSON：`{name,size,kind:"image"|"file",mediaType}`，返回 `{id,chunkSize,expiresAt}`。
 
 随后按顺序发送原始字节块（`application/octet-stream`）：
 
-`POST /relay/<token>/uploads/<id>?offset=<offset>`，返回 `{received,bytes}`。
+`POST /s/<token>/uploads/<id>?offset=<offset>`，返回 `{received,bytes}`。
 
 完成：
 
-`POST /relay/<token>/uploads/<id>/finish`，返回 `{id,status:"ready",name,kind,mediaType,bytes,attachment}`。
+`POST /s/<token>/uploads/<id>/finish`，返回 `{id,status:"ready",name,kind,mediaType,bytes,attachment}`。
 
-取消：`POST /relay/<token>/uploads/<id>/cancel` 或 `DELETE /relay/<token>/uploads/<id>`。
+取消：`POST /s/<token>/uploads/<id>/cancel` 或 `DELETE /s/<token>/uploads/<id>`。
 
 上传数据通过已认证的插件连接转发，临时记录只存在于内存并有超时清理。调用 `send` 时在 `uploadIds` 中传入已完成的上传 ID；中继将对应 DSH receipt 交给插件。未完成、已过期、属于别的链接的上传会被拒绝。
 
 ### 附件下载
 
-`GET /relay/<token>/attachments/<URL 编码的 attachmentId>?kind=image|file`
+`GET /s/<token>/attachments/<URL 编码的 attachmentId>?kind=image|file`
 
 从当前会话视图中核实附件引用后，经插件读取 DSH 附件存储。图片以原始图片 MIME 内联返回；文件以 `application/octet-stream` 与 `Content-Disposition: attachment` 返回。两者均带 `nosniff` 和严格的 CSP；不缓存。
 
@@ -303,7 +305,7 @@ view = {
 
 注册/登录的 expected origin 与 RP ID 由请求的 `Origin` 推导（`checkOrigin` 只接受与当前 Host 或公开地址一致的同源页面）；无 `Origin` 时回退到 `public_url`，因此本地通过 `http://localhost` 首次设置时也无需先修改公开地址。
 
-系统只配置一个管理员账号，默认名称为 `chofu`，角色为 `admin`；首次初始化时可设置名称，登录后可通过 `POST /admin/api/account/rename` 修改。登录页固定显示当前管理员名称且不可编辑或选中，客户端登录时自动提交该名称并由服务端校验；所有页面（包括 `/relay/<token>` 会话深链）共用这一个账号、同一张 Cookie 与同一套会话记录。修改名称不改变通行密钥与现有登录会话，旧名称立即无法用于登录。登录 Cookie 设置 `HttpOnly; Secure; SameSite=Lax; Path=/`，闲置 30 天失效、绝对有效期 90 天，页面访问与 API 调用会顺延闲置时间。
+系统只配置一个管理员账号，默认名称为 `chofu`，角色为 `admin`；首次初始化时可设置名称，登录后可通过 `POST /admin/api/account/rename` 修改。登录页固定显示当前管理员名称且不可编辑或选中，客户端登录时自动提交该名称并由服务端校验；所有页面（包括 `/s/<token>` 会话深链）共用这一个账号、同一张 Cookie 与同一套会话记录。修改名称不改变通行密钥与现有登录会话，旧名称立即无法用于登录。登录 Cookie 设置 `HttpOnly; Secure; SameSite=Lax; Path=/`，闲置 30 天失效、绝对有效期 90 天，页面访问与 API 调用会顺延闲置时间。
 
 - 状态：`GET /admin/api/bootstrap-state` → `{setupRequired, authenticated, passkeyCount, username, publicUrl, version}`（`username` 为当前管理员名称，尚未初始化时为 `chofu`）
 - 首次登记通行密钥：`POST /admin/api/setup/passkey/options {code, username}` → `{flowId, options}`（`username` 省略时使用当前管理员名称或 `chofu`，空值或超过 32 个字符返回 422）；浏览器 `navigator.credentials.create(options.publicKey)`；`POST /admin/api/setup/passkey/verify {flowId, response}` → 创建或改名管理员账号、建立登录会话并 `Set-Cookie`
@@ -322,4 +324,4 @@ view = {
 
 旧版的 `/admin/api/setup`、`/admin/api/login`、`/admin/api/password` 与 `/admin/api/totp/*` 已移除并返回 404。启动时检测到旧 `admins` 表会删除旧密码/TOTP 数据、清空管理员会话并回到通行密钥初始化状态；实例、链接与会话缓存不受影响。
 
-`GET /admin/api/live`（WebSocket）推送最新 `overview`；`GET /healthz` 只返回服务存活信息。
+`GET /admin/api/live`（WebSocket）推送最新 `overview`；`GET /healthz` 只返回服务存活信息 `{ok: true, service: "dsh-relay-server"}`。
