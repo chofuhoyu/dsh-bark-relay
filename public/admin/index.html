@@ -293,11 +293,14 @@
                     <input id="fileInput" type="file" multiple hidden disabled>
                     <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden disabled>
                   </div>
-                  <label class="composer-tool composer-permission" id="composerPermission" title="审查模式" hidden>
-                    <span class="composer-permission-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5c0 4.4 2.9 8 7 10 4.1-2 7-5.6 7-10V6l-7-3Z"/><path d="m9 12 2.2 2.2L15.2 10"/></svg></span>
-                    <span class="composer-permission-caption">审查模式</span>
-                    <select id="permissionSelect" class="composer-permission-select" aria-label="审查模式"></select>
-                  </label>
+                  <div class="composer-permission" id="composerPermission" hidden>
+                    <button type="button" class="composer-tool composer-permission-trigger" id="permissionBtn" data-action="toggle-permission-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="permissionPopover" title="审查模式">
+                      <span class="composer-permission-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5c0 4.4 2.9 8 7 10 4.1-2 7-5.6 7-10V6l-7-3Z"/><path d="m9 12 2.2 2.2L15.2 10"/></svg></span>
+                      <span class="composer-permission-caption">审查模式</span>
+                      <span class="composer-permission-value" id="permissionValue"></span>
+                      <span class="composer-permission-chevron" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
+                    </button>
+                  </div>
                   <span class="composer-hint" id="composerHint"><kbd>Enter</kbd> 发送 <span>·</span> <kbd>Shift</kbd> + <kbd>Enter</kbd> 换行</span>
                   <button id="sendBtn" class="send-btn" type="submit" disabled>
                     <span class="send-label">发送</span>
@@ -378,6 +381,7 @@
 
   <div id="modalRoot" class="modal-layer" hidden></div>
   <div id="toasts" class="toast-region" aria-live="polite" aria-atomic="false"></div>
+  <div id="permissionPopover" class="permission-popover" role="menu" aria-label="审查模式" hidden></div>
 
   <noscript>
     <div class="noscript-card">

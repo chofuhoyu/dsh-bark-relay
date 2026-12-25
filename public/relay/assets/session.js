@@ -2483,25 +2483,89 @@ function renderComposerMode() {
   host._lastHtml = html;
 }
 
+function permissionMenu() {
+  return $('#permissionPopover');
+}
+
+function closePermissionMenu({ restoreFocus = false } = {}) {
+  const popover = permissionMenu();
+  const trigger = $('#permissionBtn');
+  if (popover && !popover.hidden) popover.hidden = true;
+  if (trigger) trigger.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) trigger?.focus({ preventScroll: true });
+}
+
+function renderPermissionMenu() {
+  const popover = permissionMenu();
+  if (!popover) return;
+  const permission = state.permission;
+  const options = asArray(permission?.options);
+  if (!permission || options.length === 0) {
+    popover.hidden = true;
+    return;
+  }
+  const signature = `${permission.current}\u0001${options.map((option) => `${option.value}\u0000${option.name}`).join('\u0001')}`;
+  if (popover._signature === signature) return;
+  popover._signature = signature;
+  popover.innerHTML = `<div class="permission-menu-title">审查模式</div>${options.map((option) => {
+    const selected = option.value === permission.current;
+    return `<button type="button" class="permission-menu-option ${selected ? 'is-selected' : ''}" role="menuitemradio" aria-checked="${selected}" data-action="set-permission" data-permission-value="${esc(option.value)}" title="${esc(option.description || option.name)}">${icon(selected ? 'check' : 'shield', 14)}<span>${esc(option.name)}</span>${selected ? '<span class="permission-menu-check">当前</span>' : ''}</button>`;
+  }).join('')}`;
+}
+
+function positionPermissionMenu() {
+  const trigger = $('#permissionBtn');
+  const popover = permissionMenu();
+  if (!trigger || !popover || popover.hidden) return;
+  const rect = trigger.getBoundingClientRect();
+  const margin = 12;
+  const width = popover.offsetWidth;
+  const height = popover.offsetHeight;
+  const left = Math.min(window.innerWidth - width - margin, Math.max(margin, rect.left));
+  let top = rect.top - height - 8;
+  if (top < margin) top = Math.min(window.innerHeight - height - margin, rect.bottom + 8);
+  popover.style.left = `${Math.round(left)}px`;
+  popover.style.top = `${Math.round(top)}px`;
+}
+
+function openPermissionMenu(trigger) {
+  const popover = permissionMenu();
+  if (!popover || !state.permission) return;
+  renderPermissionMenu();
+  popover.hidden = false;
+  trigger.setAttribute('aria-expanded', 'true');
+  positionPermissionMenu();
+  const selected = popover.querySelector('[aria-checked="true"]');
+  (selected || popover.querySelector('.permission-menu-option'))?.focus({ preventScroll: true });
+}
+
 function renderPermissionControl() {
   const host = $('#composerPermission');
-  const select = $('#permissionSelect');
-  if (!host || !select) return;
+  const trigger = $('#permissionBtn');
+  const value = $('#permissionValue');
+  if (!host || !trigger || !value) return;
   const permission = state.permission;
   const options = asArray(permission?.options);
   if (!permission || options.length === 0) {
     host.hidden = true;
+    closePermissionMenu();
     return;
   }
   host.hidden = false;
-  const signature = options.map((option) => `${option.value}\u0000${option.name}`).join('\u0001');
-  if (select._signature !== signature) {
-    select.innerHTML = options.map((option) => `<option value="${esc(option.value)}" title="${esc(option.description || option.name)}">${esc(option.name)}</option>`).join('');
-    select._signature = signature;
+  const current = options.find((option) => option.value === permission.current);
+  value.textContent = current?.name || permission.current || '';
+  const disabled = !canInteract() || state.permissionBusy;
+  trigger.disabled = disabled;
+  trigger.title = state.permissionBusy ? '正在切换审查模式…' : '审查模式';
+  if (disabled) {
+    closePermissionMenu();
+    return;
   }
-  if (!state.permissionBusy) select.value = permission.current;
-  select.disabled = !canInteract() || state.permissionBusy;
-  host.title = state.permissionBusy ? '正在切换审查模式…' : '审查模式';
+  const popover = permissionMenu();
+  if (popover && !popover.hidden) {
+    renderPermissionMenu();
+    positionPermissionMenu();
+  }
 }
 
 function fittingSummaryItems(host, items) {
@@ -4289,6 +4353,11 @@ function handleDocumentClick(event) {
   if (!mounted) return;
   const target = event.target instanceof Element ? event.target : null;
   if (!target) return;
+  const openPermission = permissionMenu();
+  if (openPermission && !openPermission.hidden
+    && !target.closest('#permissionPopover') && !target.closest('#permissionBtn')) {
+    closePermissionMenu();
+  }
   if (state.statsOpen && !target.closest('#statsPanel') && !target.closest('#sessionStats')) {
     closeStatsPanel({ restoreFocus: false });
   }
@@ -4313,6 +4382,18 @@ function handleDocumentClick(event) {
       event.preventDefault();
       if (canAttachNow()) $('#cameraInput')?.click();
       break;
+    case 'toggle-permission-menu': {
+      const popover = permissionMenu();
+      if (popover && !popover.hidden) closePermissionMenu({ restoreFocus: true });
+      else openPermissionMenu(actionEl);
+      break;
+    }
+    case 'set-permission': {
+      const preset = actionEl.dataset.permissionValue || '';
+      closePermissionMenu({ restoreFocus: true });
+      requestPermissionChange(preset);
+      break;
+    }
     case 'remove-attachment':
       removeAttachment(actionEl.dataset.key || '');
       break;
@@ -4453,10 +4534,6 @@ function handleDocumentInput(event) {
 function handleDocumentChange(event) {
   if (!mounted) return;
   const target = event.target;
-  if (target instanceof HTMLSelectElement && target.id === 'permissionSelect') {
-    requestPermissionChange(target.value);
-    return;
-  }
   if (target instanceof HTMLInputElement && target.matches('[data-review-forward]')) {
     const pid = target.dataset.pendingId || '';
     const ui = reviewUiFor(pid);
@@ -4560,6 +4637,28 @@ function handleReviewFocusOut(event) {
 
 function handleDocumentKeydown(event) {
   if (!mounted) return;
+  const permissionPopover = permissionMenu();
+  if (permissionPopover && !permissionPopover.hidden) {
+    if (event.key === 'Escape' && !event.isComposing) {
+      event.preventDefault();
+      closePermissionMenu({ restoreFocus: true });
+      return;
+    }
+    if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+      const options = [...permissionPopover.querySelectorAll('.permission-menu-option')];
+      if (options.length > 0) {
+        event.preventDefault();
+        const currentIndex = options.indexOf(document.activeElement);
+        let nextIndex = currentIndex;
+        if (event.key === 'Home') nextIndex = 0;
+        else if (event.key === 'End') nextIndex = options.length - 1;
+        else if (event.key === 'ArrowDown') nextIndex = currentIndex < 0 ? 0 : (currentIndex + 1) % options.length;
+        else nextIndex = currentIndex < 0 ? options.length - 1 : (currentIndex - 1 + options.length) % options.length;
+        options[nextIndex]?.focus({ preventScroll: true });
+        return;
+      }
+    }
+  }
   if (state.blockerOpen) {
     const target = event.target instanceof Element ? event.target : null;
     if (event.key === 'Escape' && !event.isComposing && target) {
@@ -4980,6 +5079,7 @@ export function unmountSession() {
   mounted = false;
   mountSeq += 1;
   const previous = state;
+  closePermissionMenu();
   if (previous.ws) {
     previous.ws.onopen = null; previous.ws.onmessage = null; previous.ws.onerror = null; previous.ws.onclose = null;
     try { previous.ws.close(); } catch { /* no-op */ }
