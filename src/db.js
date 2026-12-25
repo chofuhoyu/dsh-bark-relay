@@ -129,7 +129,7 @@ export class Store {
     this.db = new DatabaseSync(this.dbPath)
     this.db.exec(SCHEMA)
     this.migrateAuthStorage()
-    if (this.hasAdminPasskeys() && !this.getAccount('chofu')) this.ensureAdminAccount('chofu')
+    if (this.hasAdminPasskeys() && !this.getAdminAccount()) this.ensureAdminAccount('chofu')
     if (this.getMeta('bootstrap_code') === undefined && !this.hasAdminPasskeys()) {
       this.setMeta('bootstrap_code', generateBootstrapCode())
     }
@@ -169,6 +169,10 @@ export class Store {
     return this.db.prepare('SELECT * FROM accounts WHERE username = ?').get(String(username ?? ''))
   }
 
+  getAdminAccount() {
+    return this.db.prepare("SELECT * FROM accounts WHERE role = 'admin' ORDER BY created_at ASC, username ASC LIMIT 1").get()
+  }
+
   listAccounts() {
     return this.db.prepare('SELECT * FROM accounts ORDER BY username').all()
   }
@@ -176,6 +180,18 @@ export class Store {
   ensureAdminAccount(username = 'chofu', now = Date.now()) {
     this.db.prepare(`INSERT INTO accounts(username, role, created_at, updated_at)
       VALUES (?, 'admin', ?, ?) ON CONFLICT(username) DO NOTHING`).run(String(username), now, now)
+    return this.getAccount(username)
+  }
+
+  setAdminUsername(username, now = Date.now()) {
+    const current = this.getAdminAccount()
+    if (!current) return this.ensureAdminAccount(username, now)
+    if (current.username === username) return current
+    if (this.getAccount(username)) {
+      throw Object.assign(new Error('管理员名称已被占用'), { code: 'username-taken' })
+    }
+    this.db.prepare('UPDATE accounts SET username = ?, updated_at = ? WHERE username = ?')
+      .run(String(username), now, current.username)
     return this.getAccount(username)
   }
 
@@ -239,7 +255,7 @@ export class Store {
   }
 
   resetAdminForBootstrap() {
-    this.db.exec('DELETE FROM accounts; DELETE FROM admin_passkeys; DELETE FROM admin_sessions;')
+    this.db.exec('DELETE FROM admin_passkeys; DELETE FROM admin_sessions;')
     this.db.prepare("DELETE FROM meta WHERE key IN ('admin_user_id','bootstrap_code','totp_pending','totp_last_step')").run()
     const code = generateBootstrapCode()
     this.setMeta('bootstrap_code', code)
