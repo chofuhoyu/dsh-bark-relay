@@ -1393,7 +1393,9 @@ img { max-width: 100%; }
 .blocker-dialog {
   position: relative;
   display: flex; flex-direction: column;
-  width: min(980px, 100%); height: auto; min-height: 0; max-height: 50dvh;
+  width: min(980px, 100%); height: auto; min-height: 0;
+  max-height: calc(100dvh - var(--session-topbar-height, 0px));
+  max-height: calc(var(--app-height, 100dvh) - var(--session-topbar-height, 0px));
   overflow: hidden;
   color: var(--ink);
   outline: none;
@@ -3087,6 +3089,9 @@ html.keyboard-open .queue-text { -webkit-line-clamp: 1; }
 .blocker-dialog-body .review-card .arf-verdict-head { gap: 10px; padding: 11px 13px 0; }
 .blocker-dialog-body .review-card .arf-verdict-label { font-size: 16px; }
 .blocker-dialog-body .review-card .arf-verdict-reason { padding: 8px 13px 0; }
+/* The footer is hidden while the opinion fits, so the reason needs its own
+   bottom padding to stay clear of the card border. */
+.blocker-dialog-body .review-card .arf-verdict:not(.arf-verdict--overflow) .arf-verdict-reason { padding-bottom: 11px; }
 .blocker-dialog-body .review-card .arf-verdict-measure { top: 8px; right: 13px; left: 13px; font-size: 16px; line-height: 1.55; }
 .blocker-dialog-body .review-card .arf-verdict-text { font-size: 16px; line-height: 1.55; }
 .blocker-dialog-body .review-card .arf-verdict-toggle,

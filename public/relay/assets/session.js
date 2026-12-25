@@ -1599,9 +1599,28 @@ function blockerDialogRenderKey() {
 
 const BLOCKER_FULL_RATIO = 0.94;
 
+function sessionTopbarHeight() {
+  const value = getComputedStyle(document.documentElement).getPropertyValue('--session-topbar-height');
+  const height = Number.parseFloat(value);
+  return Number.isFinite(height) && height > 0 ? height : 0;
+}
+
+function syncSessionTopbarHeight() {
+  const topbar = document.querySelector('.topbar');
+  const height = topbar?.getBoundingClientRect().height || 0;
+  const root = document.documentElement;
+  if (height > 0) root.style.setProperty('--session-topbar-height', `${height}px`);
+  else root.style.removeProperty('--session-topbar-height');
+}
+
+/** Height the sheet can occupy without covering the conversation header. */
 function blockerSheetHeight() {
   const layer = $('#blockerLayer');
-  return layer?.clientHeight || window.innerHeight || 0;
+  const pinned = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--app-height'));
+  const viewport = Number.isFinite(pinned) && pinned > 0
+    ? pinned
+    : (layer?.clientHeight || window.innerHeight || 0);
+  return Math.max(0, viewport - sessionTopbarHeight());
 }
 
 function syncBlockerCloseAction() {
@@ -2351,6 +2370,7 @@ function openBlockerDialog(pendingId = '') {
   if (state.locked || !state.pending.length) return;
   const layer = $('#blockerLayer');
   if (!layer) return;
+  syncSessionTopbarHeight();
   if (state.blockerOpen) {
     scrollBlockerPendingIntoView(pendingId);
     return;
@@ -5199,6 +5219,7 @@ function syncViewportHeight() {
     // the keyboard collapse again during a second open animation.
     scheduleKeyboardRelease();
   }
+  syncSessionTopbarHeight();
 }
 
 function localCacheView() {
@@ -5275,6 +5296,7 @@ export function unmountSession() {
   if (viewportFrame) { window.cancelAnimationFrame(viewportFrame); viewportFrame = 0; }
   cancelKeyboardRelease();
   document.documentElement.style.removeProperty('--app-height');
+  document.documentElement.style.removeProperty('--session-topbar-height');
   document.documentElement.classList.remove('keyboard-open');
   document.body.classList.remove('blocker-open', 'lightbox-open', 'modal-open');
   state = createSessionState();

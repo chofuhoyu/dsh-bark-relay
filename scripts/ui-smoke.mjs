@@ -493,11 +493,14 @@ try {
     const body = document.querySelector('#blockerDialogBody');
     const rect = dialog.getBoundingClientRect();
     const main = document.querySelector('.main-col').getBoundingClientRect();
+    const topbar = document.querySelector('.topbar')?.getBoundingClientRect() || null;
     return {
       hidden: layer.hidden,
       role: dialog.getAttribute('role'), modal: dialog.getAttribute('aria-modal'),
       top: rect.top, left: rect.left, right: rect.right, bottom: rect.bottom,
       dialogHeight: rect.height, dialogWidth: rect.width,
+      maxHeight: getComputedStyle(dialog).maxHeight,
+      topbarBottom: topbar?.bottom || 0,
       width: innerWidth, height: innerHeight,
       mainLeft: main.left, mainWidth: main.width,
       blur: getComputedStyle(dialog).backdropFilter || '',
@@ -514,7 +517,11 @@ try {
   assert.equal(blockerDetail.role, 'dialog')
   assert.equal(blockerDetail.modal, 'true')
   assert.ok(Math.abs(blockerDetail.bottom - blockerDetail.height) <= 1, `blocker sheet is not anchored to the bottom: ${JSON.stringify(blockerDetail)}`)
-  assert.ok(blockerDetail.dialogHeight <= blockerDetail.height * 0.5 + 1, `blocker sheet exceeds half the viewport: ${JSON.stringify(blockerDetail)}`)
+  assert.ok(blockerDetail.dialogHeight <= blockerDetail.height + 1, `blocker sheet exceeds the viewport: ${JSON.stringify(blockerDetail)}`)
+  assert.ok(blockerDetail.top >= blockerDetail.topbarBottom - 1,
+    `blocker sheet covers the conversation header: ${JSON.stringify(blockerDetail)}`)
+  assert.ok(parseFloat(blockerDetail.maxHeight) <= blockerDetail.height - blockerDetail.topbarBottom + 1,
+    `blocker sheet can still grow over the conversation header: ${JSON.stringify(blockerDetail)}`)
   assert.ok(blockerDetail.dialogWidth <= 980 + 1, `blocker sheet exceeds its desktop width: ${JSON.stringify(blockerDetail)}`)
   assert.ok(Math.abs((blockerDetail.left + blockerDetail.right) / 2 - (blockerDetail.mainLeft + blockerDetail.mainWidth / 2)) <= 1, `blocker sheet is not centered in the session column: ${JSON.stringify(blockerDetail)}`)
   assert.equal(blockerDetail.blur, 'none')
@@ -701,10 +708,13 @@ try {
     const body = document.querySelector('#blockerDialogBody');
     const close = document.querySelector('.blocker-close');
     const grab = document.querySelector('.blocker-grab');
+    const topbar = document.querySelector('.topbar')?.getBoundingClientRect() || null;
     return {
       hidden: document.querySelector('#blockerLayer').hidden,
       left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom,
       dialogHeight: rect.height,
+      maxHeight: getComputedStyle(dialog).maxHeight,
+      topbarBottom: topbar?.bottom || 0,
       width: innerWidth, height: innerHeight,
       documentWidth: document.documentElement.scrollWidth,
       bodyClientWidth: body.clientWidth, bodyScrollWidth: body.scrollWidth,
@@ -716,30 +726,37 @@ try {
   assert.equal(mobileBlocker.hidden, false)
   assert.ok(Math.abs(mobileBlocker.left) <= 1 && Math.abs(mobileBlocker.right - mobileBlocker.width) <= 1)
   assert.ok(Math.abs(mobileBlocker.bottom - mobileBlocker.height) <= 1)
-  assert.ok(mobileBlocker.dialogHeight <= mobileBlocker.height * 0.5 + 1)
+  assert.ok(mobileBlocker.dialogHeight <= mobileBlocker.height + 1)
+  assert.ok(mobileBlocker.top >= mobileBlocker.topbarBottom - 1,
+    `the phone sheet covers the conversation header: ${JSON.stringify(mobileBlocker)}`)
+  assert.ok(parseFloat(mobileBlocker.maxHeight) <= mobileBlocker.height - mobileBlocker.topbarBottom + 1,
+    `the phone sheet can still grow over the conversation header: ${JSON.stringify(mobileBlocker)}`)
   assert.ok(mobileBlocker.documentWidth <= mobileBlocker.width)
   assert.ok(mobileBlocker.bodyScrollWidth <= mobileBlocker.bodyClientWidth + 1)
   assert.equal(mobileBlocker.closeDisplay, 'none')
   assert.equal(mobileBlocker.grabDisplay, 'block')
   await screenshot('mobile-blocker-detail.png')
 
-  // The half-height cap is soft: dragging the grabber up resizes the sheet,
+  // The sheet starts at its content height: dragging the grabber up resizes it,
   // and dragging to the top of the viewport enters full-screen mode. The exit
-  // control returns to the half sheet without closing the request.
+  // control returns to the content-sized sheet without closing the request.
   const expandedBlocker = await evaluate(`(() => {
     const dialog = document.querySelector('#blockerDialog');
     const grab = document.querySelector('.blocker-grab');
     const rect = dialog.getBoundingClientRect();
     const baseHeight = rect.height;
     const start = rect.top + 8;
+    const maxHeight = parseFloat(getComputedStyle(dialog).maxHeight);
+    const room = Math.max(0, maxHeight * 0.94 - baseHeight - 12);
+    const drag = Math.round(Math.max(20, Math.min(120, room / 2)));
     const fire = (target, type, y) => target.dispatchEvent(new PointerEvent(type, {
       pointerId: 8, pointerType: 'touch', isPrimary: true,
       clientX: rect.left + rect.width / 2, clientY: y, bubbles: true, cancelable: true,
     }));
     fire(grab, 'pointerdown', start);
-    fire(dialog, 'pointermove', start - 120);
+    fire(dialog, 'pointermove', start - drag);
     const midway = dialog.getBoundingClientRect().height;
-    fire(dialog, 'pointerup', start - 120);
+    fire(dialog, 'pointerup', start - drag);
     const expandedAfterDrag = dialog.classList.contains('is-expanded');
     const dialogRect = dialog.getBoundingClientRect();
     const secondStart = dialogRect.top + 8;
@@ -749,7 +766,7 @@ try {
     const layerHeight = document.querySelector('#blockerLayer').clientHeight;
     const close = dialog.querySelector('.blocker-close');
     return {
-      baseHeight, midway, expanded: expandedAfterDrag,
+      baseHeight, midway, drag, expanded: expandedAfterDrag,
       dialogHeight: dialogRect.height,
       hidden: document.querySelector('#blockerLayer').hidden,
       fullscreen: {
@@ -762,10 +779,10 @@ try {
       },
     };
   })()`)
-  assert.ok(expandedBlocker.midway > expandedBlocker.baseHeight + 100,
+  assert.ok(expandedBlocker.midway > expandedBlocker.baseHeight + expandedBlocker.drag / 2,
     `the grabber should resize the sheet upward: ${JSON.stringify(expandedBlocker)}`)
   assert.equal(expandedBlocker.expanded, true)
-  assert.ok(expandedBlocker.dialogHeight > expandedBlocker.baseHeight + 100)
+  assert.ok(expandedBlocker.dialogHeight > expandedBlocker.baseHeight + expandedBlocker.drag / 2)
   assert.equal(expandedBlocker.fullscreen.active, true, 'dragging to the top should enter full-screen mode')
   assert.ok(expandedBlocker.fullscreen.height >= expandedBlocker.fullscreen.layerHeight - 1,
     `full-screen mode should fill the viewport: ${JSON.stringify(expandedBlocker.fullscreen)}`)
@@ -1816,6 +1833,8 @@ try {
     const expand = dialog.querySelector('.blocker-review-expand');
     const exit = dialog.querySelector('.blocker-review-exit');
     const footer = card?.querySelector('.arf-action-row');
+    const shellTopbar = document.querySelector('.topbar')?.getBoundingClientRect() || null;
+    const sheetRect = dialog.getBoundingClientRect();
     const geometry = (() => {
       const rect = card?.getBoundingClientRect();
       const bodyRect = body.getBoundingClientRect();
@@ -1861,6 +1880,7 @@ try {
       const kicker = dialog.querySelector('.blocker-topbar-kicker');
       const footnote = document.querySelector('.blocker-footnote');
       const verdictText = card?.querySelector('.arf-verdict-text');
+      const verdictReason = card?.querySelector('.arf-verdict-reason');
       const verdictLabel = card?.querySelector('.arf-verdict-label');
       const textarea = card?.querySelector('.arf-textarea');
       const button = card?.querySelector('.arf-btn');
@@ -1886,6 +1906,8 @@ try {
         titleFont: title ? parseFloat(getComputedStyle(title).fontSize) : 0,
         verdictFont: verdictText ? parseFloat(getComputedStyle(verdictText).fontSize) : 0,
         verdictLabelFont: verdictLabel ? parseFloat(getComputedStyle(verdictLabel).fontSize) : 0,
+        verdictTextBottom: verdictText?.getBoundingClientRect().bottom || 0,
+        verdictReasonBottom: verdictReason?.getBoundingClientRect().bottom || 0,
         textareaFont: textarea ? parseFloat(getComputedStyle(textarea).fontSize) : 0,
         buttonFont: button ? parseFloat(getComputedStyle(button).fontSize) : 0,
         footerTop: footerRect?.top || 0,
@@ -1915,6 +1937,14 @@ try {
       geometry,
       forward,
       layout,
+      sheet: {
+        top: sheetRect.top,
+        height: sheetRect.height,
+        bottom: sheetRect.bottom,
+        maxHeight: getComputedStyle(dialog).maxHeight,
+        topbarBottom: shellTopbar?.bottom || 0,
+        viewportHeight: innerHeight,
+      },
     };
   })()`)
   assert.equal(reviewCompact.hidden, false)
@@ -1924,6 +1954,12 @@ try {
   assert.equal(reviewCompact.expandInCard, false, 'the review card must not carry its own fullscreen button')
   assert.equal(reviewCompact.expandVisible, true, 'the fullscreen entry must be visible in the top bar')
   assert.equal(reviewCompact.exitVisible, false)
+  assert.ok(reviewCompact.sheet.height > reviewCompact.sheet.viewportHeight * 0.5,
+    `the review sheet is still capped at half the viewport: ${JSON.stringify(reviewCompact.sheet)}`)
+  assert.ok(reviewCompact.sheet.top >= reviewCompact.sheet.topbarBottom - 1,
+    `the review sheet covers the conversation header: ${JSON.stringify(reviewCompact.sheet)}`)
+  assert.ok(parseFloat(reviewCompact.sheet.maxHeight) <= reviewCompact.sheet.viewportHeight - reviewCompact.sheet.topbarBottom + 1,
+    `the review sheet can still grow over the conversation header: ${JSON.stringify(reviewCompact.sheet)}`)
   assert.equal(reviewCompact.layout.topbarTitle, '会话正在等待你的决定')
   assert.equal(reviewCompact.layout.topbarKicker, '会话被阻塞')
   assert.doesNotMatch(reviewCompact.text, /等待你的决定/)
@@ -1971,6 +2007,8 @@ try {
     `the review body is too small: ${JSON.stringify(reviewCompact.layout)}`)
   assert.ok(reviewCompact.layout.verdictLabelFont >= 14,
     `the review label is too small: ${JSON.stringify(reviewCompact.layout)}`)
+  assert.ok(reviewCompact.layout.verdictReasonBottom - reviewCompact.layout.verdictTextBottom >= 9,
+    `the review opinion sits too close to its card border: ${JSON.stringify(reviewCompact.layout)}`)
   assert.ok(reviewCompact.layout.textareaFont >= 16,
     `the note field is too small: ${JSON.stringify(reviewCompact.layout)}`)
   assert.ok(reviewCompact.layout.buttonFont >= 16,
@@ -2178,17 +2216,21 @@ try {
     const grab = dialog.querySelector('.blocker-grab');
     const rect = dialog.getBoundingClientRect();
     const start = rect.top + 8;
+    const maxHeight = parseFloat(getComputedStyle(dialog).maxHeight);
+    const threshold = maxHeight * 0.94;
+    const room = Math.max(0, threshold - rect.height - 12);
+    const drag = Math.round(Math.max(20, Math.min(140, room / 2)));
     const fire = (target, type, y) => target.dispatchEvent(new PointerEvent(type, {
       pointerId: 23, pointerType: 'touch', isPrimary: true,
       clientX: rect.left + rect.width / 2, clientY: y, bubbles: true, cancelable: true,
     }));
     fire(grab, 'pointerdown', start);
-    fire(dialog, 'pointermove', start - 140);
+    fire(dialog, 'pointermove', start - drag);
     const expandedHeight = dialog.getBoundingClientRect().height;
-    fire(dialog, 'pointerup', start - 140);
-    return { expandedHeight };
+    fire(dialog, 'pointerup', start - drag);
+    return { expandedHeight, drag, threshold };
   })()`)
-  assert.ok(reviewBounce.expandedHeight > reviewBase.height + 60,
+  assert.ok(reviewBounce.expandedHeight > reviewBase.height + reviewBounce.drag / 2,
     `the review sheet should follow the drag before bouncing: ${JSON.stringify({ reviewBase, reviewBounce })}`)
   await sleep(450)
   const reviewSettled = await evaluate(`(() => {
