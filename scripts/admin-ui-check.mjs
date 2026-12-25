@@ -413,11 +413,13 @@ try {
   await until(evaluate, "document.querySelector('.directory-panel')?.innerText.includes('远端工作区')", 'second instance workspace in home')
   assert.match(await evaluate("document.querySelector('#sideSessions').innerText"), /远端工作区/)
   // An instance whose DSH permission catalog lacks auto review still renders
-  // all four choices, but the unavailable Auto review entry stays disabled.
+  // the explicit choices plus the follow-default choice, while the unavailable
+  // Auto review entry stays disabled.
   await evaluate("document.querySelector('.directory-panel [data-action=\"new-remote-session\"]').click()")
   await until(evaluate, "location.pathname === '/new' && document.querySelector('#createSessionForm') && document.querySelector('#createInstanceSelect').value === " + JSON.stringify(enrolled2.instanceId), 'creation page follows the selected instance')
   assert.equal(await evaluate("document.querySelector('input[name=\"workspaceId\"][value=\"ws-remote\"]').checked"), true)
-  assert.equal(await evaluate("document.querySelectorAll('input[name=\"permissionPreset\"]:not(:disabled)').length"), 2)
+  assert.equal(await evaluate("document.querySelectorAll('input[name=\"permissionPreset\"]:not(:disabled)').length"), 3)
+  assert.equal(await evaluate("document.querySelector('input[name=\"permissionPreset\"][value=\"\"]').checked"), true)
   assert.equal(await evaluate("Boolean(document.querySelector('input[name=\"permissionPreset\"][value=\"auto\"]:disabled'))"), true)
   assert.match(await evaluate("document.querySelector('#createSessionForm').innerText"), /自动审查[\s\S]*未启用自动审查插件/)
   await evaluate("document.querySelector('a.side-sessions-title').click()")
@@ -431,9 +433,11 @@ try {
   assert.equal(sessionCreateCalls.length, 0, 'opening the creation page must not create a session')
   assert.equal(await evaluate("document.querySelector('#createInstanceSelect').value"), enrolled.instanceId)
   assert.match(await evaluate("document.querySelector('#createSessionForm').innerText"), /只读[\s\S]*可写[\s\S]*完全访问[\s\S]*自动审查/)
-  assert.equal(await evaluate("document.querySelectorAll('input[name=\"modelKey\"]').length"), 2)
+  assert.equal(await evaluate("document.querySelectorAll('input[name=\"modelKey\"]').length"), 3)
   assert.equal(await evaluate("document.querySelector('input[name=\"workspaceId\"][value=\"ws-ui\"]').checked"), true)
-  assert.equal(await evaluate("document.querySelector('input[name=\"permissionPreset\"][value=\"workspace-write\"]').checked"), true)
+  assert.equal(await evaluate("document.querySelector('input[name=\"permissionPreset\"][value=\"\"]').checked"), true)
+  assert.equal(await evaluate("document.querySelector('input[name=\"permissionPreset\"][value=\"workspace-write\"]').checked"), false)
+  assert.equal(await evaluate("document.querySelector('input[name=\"modelKey\"][value=\"\"]').checked"), true)
   await screenshot('desktop-new-session.png')
   await evaluate(`(() => {
     const input = document.querySelector('#createWorkspaceSearch');

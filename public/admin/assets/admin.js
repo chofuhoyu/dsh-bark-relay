@@ -25,11 +25,11 @@ const LEGACY_VIEWS = { overview: 'sessions', remote: 'sessions', new: 'newSessio
 
 const PERMISSION_META = {
   'read-only': {
-    name: '只读',
+    name: '仅只读',
     description: '只能读取文件与分析内容，不能修改工作区，也不能执行写入操作。',
   },
   'workspace-write': {
-    name: '可写',
+    name: '工作区可写',
     description: '可以在当前工作区内修改文件；越界操作和更高权限申请仍需要审批。',
   },
   'danger-full-access': {
@@ -1807,12 +1807,9 @@ function createPermissionChoices(catalog) {
       description: known?.description || String(raw?.description || ''),
     });
   }
-  let defaultPreset = String(permission?.defaultPreset || '');
-  if (!options.some((item) => item.value === defaultPreset)) defaultPreset = options[0]?.value || '';
   return {
     available: options.length > 0,
     options,
-    defaultPreset,
     autoAvailable: options.some((item) => item.value === 'auto'),
   };
 }
@@ -1860,28 +1857,11 @@ function createModelChoices(catalog) {
     }
     if (models.length) groups.push({ id: groupId, name: groupName, models });
   }
-  let defaultSelection = null;
-  const rawDefault = source?.default;
-  if (isObj(rawDefault)) {
-    const key = modelChoiceKey(String(rawDefault.provider || ''), String(rawDefault.model || ''));
-    const choice = byKey.get(key);
-    if (choice) {
-      const effort = String(rawDefault.reasoningEffort || '');
-      defaultSelection = {
-        key,
-        reasoningEffort: choice.efforts.some((item) => item.id === effort) ? effort : (choice.defaultEffort || ''),
-      };
-    }
-  }
-  if (!defaultSelection && choices.length) {
-    defaultSelection = { key: choices[0].key, reasoningEffort: choices[0].defaultEffort || '' };
-  }
   return {
     available: Boolean(source),
     groups,
     choices,
     byKey,
-    defaultSelection,
     failures: asArray(source?.failures)
       .map((failure) => ({ id: String(failure?.id || ''), name: String(failure?.name || failure?.id || ''), message: String(failure?.message || '') }))
       .filter((failure) => failure.id),
@@ -1904,27 +1884,24 @@ function ensureCreationState() {
     creation.error = '';
   }
   const permission = createPermissionChoices(catalog);
-  if (!permission.available) creation.permissionPreset = '';
-  else if (!permission.options.some((item) => item.value === creation.permissionPreset)) {
-    creation.permissionPreset = permission.defaultPreset;
+  if (!permission.available || !permission.options.some((item) => item.value === creation.permissionPreset)) {
+    creation.permissionPreset = '';
   }
   const models = createModelChoices(catalog);
   if (!models.choices.length) {
     creation.modelKey = '';
     creation.reasoningEffort = '';
-  } else if (!models.byKey.has(creation.modelKey)) {
-    creation.modelKey = models.defaultSelection?.key || models.choices[0].key;
-    const choice = models.byKey.get(creation.modelKey);
-    creation.reasoningEffort = models.defaultSelection?.reasoningEffort || choice?.defaultEffort || '';
-    if (creation.reasoningEffort && !choice?.efforts.some((effort) => effort.id === creation.reasoningEffort)) {
-      creation.reasoningEffort = choice?.defaultEffort || '';
-    }
-  } else {
+  } else if (creation.modelKey && !models.byKey.has(creation.modelKey)) {
+    creation.modelKey = '';
+    creation.reasoningEffort = '';
+  } else if (creation.modelKey) {
     const choice = models.byKey.get(creation.modelKey);
     if (creation.reasoningEffort && !choice.efforts.some((effort) => effort.id === creation.reasoningEffort)) {
       creation.reasoningEffort = choice.defaultEffort || '';
     }
     if (typeof creation.reasoningEffort !== 'string') creation.reasoningEffort = '';
+  } else {
+    creation.reasoningEffort = '';
   }
   if (!asArray(catalog.workspaces).some((workspace) => workspace.id === dir.workspaceId)) {
     dir.workspaceId = asArray(catalog.workspaces)[0]?.id || '';
@@ -2067,6 +2044,14 @@ function renderNewSession() {
   const models = createModelChoices(catalog);
   const legacyPlugin = !isObj(catalog.createOptions);
   const warning = creationPermissionWarning(creation.permissionPreset);
+  const followPermission = creation.permissionPreset === '';
+  const followPermissionCard = permission.available
+    ? `<label class="create-choice create-permission-choice create-follow-choice ${followPermission ? 'is-selected' : ''}">
+        <input type="radio" name="permissionPreset" value="" ${followPermission ? 'checked' : ''} ${creation.submitting ? 'disabled' : ''}>
+        <span class="create-choice-indicator" aria-hidden="true"></span>
+        <span class="create-choice-copy"><strong>跟随实例默认</strong><span>不覆盖 DSH 为新会话设置的默认权限；已启用「始终自动审查」时沿用自动审查。</span></span>
+      </label>`
+    : '';
   const permissionCards = permission.options.map((option) => {
     const selected = option.value === creation.permissionPreset;
     return `<label class="create-choice create-permission-choice ${selected ? 'is-selected' : ''}">
@@ -2083,12 +2068,20 @@ function renderNewSession() {
       </label>`
     : '';
   const permissionContent = permission.available
-    ? `<div class="create-choice-grid create-permission-grid" role="radiogroup" aria-labelledby="createPermissionHeading">${permissionCards}${autoPlaceholder}</div>
+    ? `<div class="create-choice-grid create-permission-grid" role="radiogroup" aria-labelledby="createPermissionHeading">${followPermissionCard}${permissionCards}${autoPlaceholder}</div>
        <div class="create-risk-note" id="createPermissionWarning" ${warning ? '' : 'hidden'}>${warning ? `${icon('alert', 16)}<span>${esc(warning)}</span>` : ''}</div>`
     : `<div class="form-alert warning">${icon('info', 16)}<span>${legacyPlugin ? '当前实例的 dsh-relay 插件版本较旧，暂时无法在创建时选择审查模式。' : '当前 DSH 实例没有提供可用的审查模式目录，创建后将沿用 DSH 默认设置。'}</span></div>`;
+  const followModel = creation.modelKey === '';
+  const followModelCard = models.available
+    ? `<div class="create-model-follow"><label class="create-choice create-model-choice ${followModel ? 'is-selected' : ''}">
+        <input type="radio" name="modelKey" value="" ${followModel ? 'checked' : ''} ${creation.submitting ? 'disabled' : ''}>
+        <span class="create-choice-indicator" aria-hidden="true"></span>
+        <span class="create-choice-copy"><strong>跟随本机排班与默认模型</strong><span>不覆盖 DSH 的模型排班或默认模型；由实例决定新会话使用哪个模型。</span></span>
+      </label></div>`
+    : '';
   const modelContent = !models.available
     ? `<div class="form-alert warning">${icon('info', 16)}<span>${legacyPlugin ? '当前实例的 dsh-relay 插件版本较旧，暂时无法在创建时选择模型。' : '当前 DSH 实例没有提供模型目录，创建后将沿用 DSH 默认模型。'}</span></div>`
-    : `<div class="create-model-tools">
+    : `${followModelCard}<div class="create-model-tools">
          <div class="search-box create-search">
            ${icon('search', 15)}
            <label class="sr-only" for="createModelSearch">搜索模型</label>
@@ -2126,14 +2119,14 @@ function renderNewSession() {
             <header class="create-card-head">
               <div><p class="section-kicker">PERMISSION</p><h2 id="createPermissionHeading">审查模式</h2></div>
             </header>
-            <p class="create-card-desc">由 DSH 的权限预设提供的沙盒与审批组合；创建后仍可在 DSH 中切换。</p>
+            <p class="create-card-desc">默认沿用 DSH 的新会话权限；也可以为这次创建显式选择，创建后仍可在 DSH 中切换。</p>
             ${permissionContent}
           </section>
           <section class="panel create-card">
             <header class="create-card-head">
               <div><p class="section-kicker">MODEL</p><h2>模型选择器</h2></div>
             </header>
-            <p class="create-card-desc">选择这个新会话使用的提供方与模型，并可设置该模型支持的推理强度。</p>
+            <p class="create-card-desc">默认沿用实例的模型排班与默认模型；也可以为这个新会话显式选择模型和推理强度。</p>
             ${modelContent}
           </section>
         </div>
@@ -2240,8 +2233,8 @@ async function submitCreateSession(form) {
   let permissionPreset = '';
   if (permission.available) {
     const checked = form.querySelector('input[name="permissionPreset"]:checked');
-    permissionPreset = String(checked?.value || creation.permissionPreset || '');
-    if (!permission.options.some((option) => option.value === permissionPreset)) {
+    permissionPreset = String(checked ? checked.value : (creation.permissionPreset || ''));
+    if (permissionPreset !== '' && !permission.options.some((option) => option.value === permissionPreset)) {
       showError('请选择一个可用的审查模式。');
       return;
     }
@@ -2251,17 +2244,19 @@ async function submitCreateSession(form) {
   let reasoningEffort = '';
   if (models.available && models.choices.length > 0) {
     const checked = form.querySelector('input[name="modelKey"]:checked');
-    const key = String(checked?.value || creation.modelKey || '');
-    selectedModel = models.byKey.get(key) || null;
-    if (!selectedModel) {
-      showError('请选择一个可用的模型。');
-      return;
-    }
-    const effortSelect = $('#createEffortSelect');
-    reasoningEffort = String(effortSelect instanceof HTMLSelectElement ? effortSelect.value : (creation.reasoningEffort || ''));
-    if (reasoningEffort && !selectedModel.efforts.some((effort) => effort.id === reasoningEffort)) {
-      showError('所选模型不支持这个推理强度，请重新选择。');
-      return;
+    const key = String(checked ? checked.value : (creation.modelKey || ''));
+    if (key !== '') {
+      selectedModel = models.byKey.get(key) || null;
+      if (!selectedModel) {
+        showError('请选择一个可用的模型。');
+        return;
+      }
+      const effortSelect = $('#createEffortSelect');
+      reasoningEffort = String(effortSelect instanceof HTMLSelectElement ? effortSelect.value : (creation.reasoningEffort || ''));
+      if (reasoningEffort && !selectedModel.efforts.some((effort) => effort.id === reasoningEffort)) {
+        showError('所选模型不支持这个推理强度，请重新选择。');
+        return;
+      }
     }
   }
   const body = {

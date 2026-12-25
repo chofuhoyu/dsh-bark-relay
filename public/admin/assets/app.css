@@ -303,6 +303,8 @@ html.keyboard-open body.session-active .topbar { display: none; }
 
 .create-choice-grid { display: grid; gap: 8px; }
 .create-permission-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.create-follow-choice { grid-column: 1 / -1; }
+.create-model-follow { margin-bottom: 10px; }
 .create-choice {
   position: relative; display: flex; align-items: flex-start; gap: 9px; min-width: 0;
   padding: 10px 11px; border: 1px solid var(--line); border-radius: 14px;
