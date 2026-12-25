@@ -1,0 +1,71 @@
+{
+  "sessionId": "session-preview-question",
+  "title": "待回答问题",
+  "revision": 1,
+  "running": false,
+  "streamingText": "",
+  "messages": [
+    {
+      "id": "preview-message-1",
+      "seq": 1,
+      "role": "user",
+      "blocks": [{ "type": "text", "text": "先帮我确定这次发布的验证方式。" }]
+    },
+    {
+      "id": "preview-message-2",
+      "seq": 2,
+      "role": "assistant",
+      "blocks": [{ "type": "text", "text": "需要你选择这次发布优先验证哪条链路。" }]
+    }
+  ],
+  "queue": [],
+  "todos": [
+    { "content": "确认发布验证方式", "status": "in_progress" }
+  ],
+  "hasMore": false,
+  "oldestSeq": 1,
+  "stats": {
+    "session": {
+      "turns": 1,
+      "steps": 2,
+      "llmMs": 1800,
+      "toolMs": 0,
+      "ttftMs": 350,
+      "ttftSteps": 1,
+      "decodeMs": 600,
+      "decodeTokens": 130
+    },
+    "usage": {
+      "uncachedInputTokens": 800,
+      "outputTokens": 130,
+      "cacheReadTokens": 4200,
+      "cacheWriteTokens": 0
+    },
+    "pressure": {
+      "pressureTokens": 12000,
+      "projectedTokens": 12600,
+      "contextWindow": 128000
+    },
+    "breakdown": {
+      "systemTokens": 3600,
+      "toolsTokens": 1800,
+      "messageTokens": 6600
+    }
+  },
+  "pending": [
+    {
+      "id": "question-preview-1",
+      "kind": "question",
+      "questions": [
+        {
+          "id": "priority",
+          "question": "这次发布先验证哪条链路？",
+          "options": [
+            { "label": "会话页面", "description": "检查会话、审批与回答" },
+            { "label": "实例管理", "description": "检查实例、连接密钥与存储" }
+          ]
+        }
+      ]
+    }
+  ]
+}

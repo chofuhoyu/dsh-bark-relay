@@ -1,5 +1,6 @@
 node_modules/
 data/
+.preview/
 *.log
 .env
 _bridge_int.mjs

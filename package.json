@@ -13,6 +13,8 @@
     "test": "node --test test/*.test.js",
     "test:ui": "node scripts/ui-smoke.mjs",
     "test:admin-ui": "node scripts/admin-ui-check.mjs",
+    "preview": "node preview/main.js",
+    "preview:check": "node preview/check.mjs",
     "cli": "node src/cli.js"
   },
   "dependencies": {

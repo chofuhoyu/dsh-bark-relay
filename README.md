@@ -62,6 +62,39 @@ npm run test:admin-ui
 
 `npm run test:admin-ui` 用本机 Chrome 的虚拟通行密钥驱动真实界面：设置管理员名称并登记首个通行密钥后落在会话首页、校验在线实例卡片与会话目录、按名称/路径搜索和清除工作区、校验侧栏会话跨工作区平铺且按更新时间从新到旧、在同一文档内切换导航和实例、在会话创建页搜索并切换工作区、选择审查模式与带推理强度的模型后创建并进入、从常驻侧栏切换会话、窄屏抽屉、在设置中修改管理员名称、校验默认跟随系统的颜色模式、显式浅色/深色切换、主题色切换与刷新后保留、退出后在固定显示当前管理员名称的登录页从会话深链登录并回到会话、旧 `/admin/#view` 书签迁移，以及「实例存储」与实例删除；没有 Chrome 或 Edge 时跳过。默认把桌面与手机截图写到临时目录，也可用 `RELAY_UI_SHOTS` 指定目录。
 
+## 预览
+
+`npm run preview` 启动真实 relay server、真实浏览器页面和真实协议，只把 DSH 实例及其中的会话数据
+换成 fake DSH。数据库放在 `.preview/` 下并随场景创建，不读取 `data/`，不连接任何真实 DSH，也不
+调用模型。
+
+```sh
+npm run preview -- --scenario pending-review
+```
+
+命令打印控制页，例如 `http://127.0.0.1:<port>/__preview?scenario=pending-review`。控制页列出
+`preview/scenarios/` 中的场景；没有 `--scenario` 时只显示场景选择，不启动 relay server。
+场景只有被命令指定或从控制页显式点选后才会加载，旧场景留在库里、不会自动生效。切换到另一个
+场景会重建隔离数据库和 fake DSH，不复用上一个场景的状态。
+
+预览网关只监听本机回环地址，在服务端前面注入一个预置管理员会话以跳过通行密钥登录；服务端
+自身的账号、CSRF、Origin 和会话校验仍然生效，浏览器拿不到该会话 Cookie。真实 relay server 的
+`src/` 和 `public/` 不做预览分支，也不注册 `/__preview`；`preview/` 不在 `Dockerfile` 的复制
+清单和 `.dockerignore` 中。控制页由预览网关提供，生产镜像里不存在。
+
+场景格式：
+
+```text
+preview/scenarios/<id>/
+  scenario.json       # 标题、说明、预期、步骤
+  scenario.mjs        # setup({ fakeDsh, store, preview, ... })
+  fixtures/           # 可提交的假数据
+```
+
+场景的 `setup` 运行在 preview 进程里，可以设置 fake DSH 的会话视图、目录、RPC 行为，注册链接，
+或者往隔离数据库中写入数据。真实 relay server 会继续处理认证、协议、缓存和页面。场景与 fixture
+随仓库提交，属于场景库；回归测试仍放在 `test/`，不应依赖场景库。
+
 ## 容器与部署
 
 ```sh

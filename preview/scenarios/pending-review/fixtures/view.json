@@ -1,0 +1,130 @@
+{
+  "sessionId": "session-preview-review",
+  "title": "自动审查待审批",
+  "revision": 1,
+  "running": false,
+  "streamingText": "",
+  "messages": [
+    {
+      "id": "preview-message-1",
+      "seq": 1,
+      "role": "user",
+      "blocks": [{ "type": "text", "text": "帮我清理旧的构建目录。" }]
+    },
+    {
+      "id": "preview-message-2",
+      "seq": 2,
+      "role": "assistant",
+      "blocks": [{ "type": "text", "text": "我先检查构建输出目录，然后再删除。" }]
+    },
+    {
+      "id": "preview-message-3",
+      "seq": 3,
+      "role": "tool",
+      "callId": "call-review",
+      "name": "bash",
+      "arguments": "{\"command\":\"rm -rf build/\"}",
+      "pending": true
+    }
+  ],
+  "queue": [],
+  "todos": [
+    { "content": "确认构建目录可以删除", "status": "in_progress" },
+    { "content": "清理完成后重新构建", "status": "pending" }
+  ],
+  "hasMore": false,
+  "oldestSeq": 1,
+  "stats": {
+    "session": {
+      "turns": 1,
+      "steps": 4,
+      "llmMs": 3200,
+      "toolMs": 800,
+      "ttftMs": 420,
+      "ttftSteps": 1,
+      "decodeMs": 1100,
+      "decodeTokens": 280
+    },
+    "usage": {
+      "uncachedInputTokens": 1200,
+      "outputTokens": 280,
+      "cacheReadTokens": 8000,
+      "cacheWriteTokens": 0
+    },
+    "pressure": {
+      "pressureTokens": 24000,
+      "projectedTokens": 25280,
+      "contextWindow": 128000
+    },
+    "breakdown": {
+      "systemTokens": 4800,
+      "toolsTokens": 2600,
+      "messageTokens": 16600
+    }
+  },
+  "pending": [
+    {
+      "id": "approval-preview-review",
+      "kind": "approval",
+      "toolName": "bash",
+      "callId": "call-review",
+      "reason": "Auto review 拒绝了此调用：删除构建目录需要用户确认",
+      "createdAt": 0,
+      "review": {
+        "protocol": 1,
+        "kind": "review",
+        "sessionId": "session-preview-review",
+        "callId": "call-review",
+        "toolName": "bash",
+        "reason": {
+          "raw": "Auto review denied tool \"bash\": Deletes the build directory",
+          "displayReason": {
+            "en": "Auto review denied this call: Deletes the build directory",
+            "zh": "Auto review 拒绝了此调用：删除构建目录"
+          },
+          "reviewer": "Deletes the build directory"
+        },
+        "command": "rm -rf build/",
+        "translation": {
+          "status": "ok",
+          "text": "删除构建目录",
+          "targetLanguage": "zh-CN"
+        },
+        "annotations": {
+          "status": "ok",
+          "annotations": [
+            {
+              "start": 0,
+              "end": 12,
+              "quote": "rm -rf build/",
+              "title": "删除目录",
+              "note": "这会删除整个构建目录"
+            }
+          ],
+          "targetLanguage": "zh-CN"
+        },
+        "config": {
+          "protocol": 1,
+          "enabled": true,
+          "noteEnabled": true,
+          "noteForNonReviewApprovals": false,
+          "noteMaxChars": 2000,
+          "forwardMode": "ask",
+          "defaultForward": true,
+          "maxForwardChars": 8000,
+          "targetLanguage": "ui",
+          "resolvedTargetLanguage": "zh-CN",
+          "showOriginal": true,
+          "translate": true,
+          "translateForForward": true,
+          "annotate": true,
+          "annotationTimeoutMs": 15000,
+          "maxAnnotations": 8,
+          "translationProvider": "llm",
+          "translationTimeoutMs": 10000,
+          "reviewerReasonPattern": "^Auto review denied tool \"(?<tool>[^\"]+)\"(?:: (?<reason>[\\s\\S]+))?$"
+        }
+      }
+    }
+  ]
+}
