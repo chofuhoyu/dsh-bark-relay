@@ -1037,19 +1037,6 @@ export function createRelayServer(options) {
       return true
     }
     if (invalid) { json(res, 410, { code: 'revoked', message: 'This session link is no longer active.' }); return true }
-    if (rest === '/review-card.js' && (req.method === 'GET' || req.method === 'HEAD')) {
-      const card = hub.getReviewCard(link.instance_id)
-      if (!card) { json(res, 404, { code: 'not_found', message: 'Review card bundle is not available' }); return true }
-      res.writeHead(200, {
-        'content-type': 'text/javascript; charset=utf-8',
-        'cache-control': 'no-cache',
-        'x-content-type-options': 'nosniff',
-        'content-length': Buffer.byteLength(card.source),
-      })
-      if (req.method === 'HEAD') res.end()
-      else res.end(card.source)
-      return true
-    }
     if (rest === '/review/note' && req.method === 'POST') {
       if (!checkOrigin(req)) { json(res, 403, { code: 'origin', message: '来源校验失败' }); return true }
       try {

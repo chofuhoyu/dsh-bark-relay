@@ -6,7 +6,6 @@ import { computeViewportFrame } from './viewport.js';
 import { deriveStatsSummary, deriveStatsDetail } from './stats.js';
 import { appendPendingBlockers } from './blockers.js';
 import { renderMarkdown } from './markdown.js';
-import { createReviewCards } from './review-card.js';
 
 let API_BASE = ''
 let mounted = false
@@ -74,26 +73,6 @@ function createSessionState(token = '') {
 }
 
 let state = createSessionState()
-let reviewCardsRenderer = null
-
-function getReviewCards() {
-  if (reviewCardsRenderer === null) {
-    reviewCardsRenderer = createReviewCards({
-      token: () => state.token,
-      answer: (pid, outcome) => dispatchApproval(pid, outcome),
-      isActive: () => state.blockerOpen && state.locked === null && canInteract(),
-      onReady: () => { renderBlockerUi() },
-      onFailed: () => { renderBlockerUi() },
-    })
-  }
-  return reviewCardsRenderer
-}
-
-function syncReviewCards() {
-  const host = $('#reviewCardHost');
-  if (host) getReviewCards().sync(state.pending, host);
-}
-
 const MAX_FILE_BYTES = 128 * 1024 * 1024
 const MAX_ATTACHMENTS = 30
 const MAX_DISPLAY_MESSAGES = 800
@@ -1336,7 +1315,6 @@ function setPending(pending) {
   if (state.blockerOpen && normalized.length === 0) closeBlockerDialog({ restoreFocus: false });
   if (added && !state.blockerOpen && !state.locked) openBlockerDialog(String(added.id));
   renderBlockerUi();
-  syncReviewCards();
   syncComposerControls();
   syncComposerNotice();
   return true;
@@ -1537,43 +1515,33 @@ function blockerDialogRenderKey() {
 function ensureBlockerStructure(body) {
   let stack = body.querySelector(':scope > .blocker-detail-stack');
   let native = stack?.querySelector(':scope > #blockerNativeCards');
-  let review = stack?.querySelector(':scope > #reviewCardHost');
-  if (!stack || !native || !review) {
-    body.innerHTML = '<div class="blocker-detail-stack"><div id="blockerNativeCards"></div><div id="reviewCardHost" class="review-card-host"></div></div>';
+  if (!stack || !native) {
+    body.innerHTML = '<div class="blocker-detail-stack"><div id="blockerNativeCards"></div></div>';
     stack = body.querySelector('.blocker-detail-stack');
     native = stack?.querySelector('#blockerNativeCards');
-    review = stack?.querySelector('#reviewCardHost');
   }
-  return { native, review };
+  return { native };
 }
 
 function renderBlockerDialog() {
   const body = $('#blockerDialogBody');
   if (!body || !state.blockerOpen || state.locked) return;
-  const renderer = getReviewCards();
-  const { native, review } = ensureBlockerStructure(body);
-  if (!native || !review) return;
+  const { native } = ensureBlockerStructure(body);
+  if (!native) return;
   if (!state.pending.length) {
     native.innerHTML = '';
-    renderer.sync([], review);
     delete body._renderKey;
     return;
   }
-  const key = `${blockerDialogRenderKey()}|${renderer.ready ? 'review' : 'native'}|${renderer.failed ? 'failed' : ''}`;
-  if (body._renderKey === key) {
-    renderer.sync(state.pending, review);
-    return;
-  }
+  const key = blockerDialogRenderKey();
+  if (body._renderKey === key) return;
   const cards = [];
   state.pending.forEach((pending, index) => {
-    if (pending.kind === 'approval') {
-      if (renderer.canRender(pending)) return;
-      cards.push(renderApprovalCard(pending));
-    } else if (pending.kind === 'question') cards.push(renderQuestionCard(pending, index));
+    if (pending.kind === 'approval') cards.push(renderApprovalCard(pending));
+    else if (pending.kind === 'question') cards.push(renderQuestionCard(pending, index));
   });
   const previousScroll = body.scrollTop;
   native.innerHTML = cards.join('');
-  renderer.sync(state.pending, review);
   body._renderKey = key;
   body.scrollTop = previousScroll;
 }
@@ -1641,8 +1609,6 @@ function closeBlockerDialog({ restoreFocus = true } = {}) {
   if (body) {
     const native = body.querySelector('#blockerNativeCards');
     if (native) native.innerHTML = '';
-    const review = body.querySelector('#reviewCardHost');
-    if (review && state.pending.length === 0) getReviewCards().sync([], review);
     delete body._renderKey;
     body.scrollTop = 0;
   }
