@@ -11,7 +11,7 @@ const VIEW_META = {
   links: { title: '会话链接', kicker: 'SESSION LINKS', desc: '管理发送到 Bark 通知中的会话链接。链接默认脱敏显示，可随时重置或停用。' },
   storage: { title: '实例存储', kicker: 'SESSION STORAGE', desc: '查看中继为每台 DSH 实例保存的会话快照与占用空间，并清理单个会话、单台实例或全部缓存。' },
   audit: { title: '审计日志', kicker: 'AUDIT TRAIL', desc: '追踪账号操作、实例接入与链接变更。事件详情以 JSON 记录，便于核对与排查。' },
-  settings: { title: '设置', kicker: 'SETTINGS', desc: '管理中继公开地址、临时上传时限，以及通行密钥与登录会话。' },
+  settings: { title: '设置', kicker: 'SETTINGS', desc: '管理管理员名称、中继公开地址、临时上传时限，以及通行密钥与登录会话。' },
 };
 
 const VIEW_PATHS = {
@@ -49,6 +49,7 @@ const AUDIT_META = {
   'admin.passkey_added': { label: '添加通行密钥', category: 'auth' },
   'admin.passkey_removed': { label: '删除通行密钥', category: 'auth', danger: true },
   'admin.passkey_renamed': { label: '重命名通行密钥', category: 'auth' },
+  'admin.renamed': { label: '修改管理员名称', category: 'auth' },
   'admin.password_changed': { label: '修改密码', category: 'auth' },
   'admin.session_revoked': { label: '撤销登录会话', category: 'auth', danger: true },
   'admin.totp_enabled': { label: '启用二次验证', category: 'auth' },
@@ -185,6 +186,12 @@ function num(value, fallback = 0) {
   return Number.isFinite(n) ? n : fallback;
 }
 function clamp(n, min, max) { return Math.min(max, Math.max(min, n)); }
+function cleanAdminUsername(value) {
+  const username = String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (!username) return { error: '管理员名称不能为空。' };
+  if ([...username].length > 32) return { error: '管理员名称不能超过 32 个字符。' };
+  return { username };
+}
 
 function fmtBytes(bytes) {
   const n = Number(bytes);
@@ -789,6 +796,9 @@ function finishSignIn(data, { toast = '' } = {}) {
   const next = safeNextPath();
   if (next) history.replaceState(null, '', next);
   normalizeAppLocation();
+  if (typeof data?.username === 'string' && data.username) {
+    state.boot = { ...(state.boot || {}), username: data.username };
+  }
   enterAdmin({ csrf: data.csrf, passkeyCount: data.passkeyCount, username: data.username, role: data.role });
   if (toast) showToast(toast, 'success');
 }
@@ -839,9 +849,9 @@ function renderLogin(notice = '') {
       </div>
       <div id="loginAlert" class="form-alert" role="alert" aria-live="assertive" ${notice ? '' : 'hidden'}>${notice ? `${icon('info', 16)}<span>${esc(notice)}</span>` : ''}</div>
       <div class="field">
-        <span class="field-label" id="loginUsernameLabel">用户名</span>
-        <output class="input auth-account-value" id="loginUsername" aria-labelledby="loginUsernameLabel">${esc(state.boot?.username || 'chofu')}</output>
-        <p class="field-hint">当前中继只有一个账号 chofu；登录后可进入会话与管理页面。</p>
+        <span class="field-label" id="loginUsernameLabel">管理员名称</span>
+        <output class="input auth-account-value" id="loginUsername" aria-labelledby="loginUsernameLabel">${esc(state.boot?.username || '')}</output>
+        <p class="field-hint">当前中继只有一个统一管理员账号；登录后可在设置中修改名称。</p>
       </div>
       <button class="btn btn-primary btn-block btn-lg auth-submit" type="submit" id="loginPasskeyBtn">
         ${icon('shieldCheck', 18)}<span>使用通行密钥登录</span>${icon('arrowRight', 17, 'arrow')}
@@ -864,7 +874,8 @@ async function handleLoginSubmit(event) {
   const form = event.currentTarget;
   const alertBox = $('#loginAlert', form);
   const submit = form.querySelector('button[type="submit"]');
-  const username = String(state.boot?.username || 'chofu').trim();
+  const username = String(state.boot?.username || '').trim();
+  if (!username) { setFormAlert(alertBox, '无法获取当前管理员名称，请刷新页面后重试。'); return; }
   if (!passkeySupported()) { setFormAlert(alertBox, '当前浏览器不支持通行密钥（WebAuthn），请更换浏览器后重试。'); return; }
   setFormAlert(alertBox, '');
   setBusy(submit, true, '等待通行密钥…');
@@ -900,13 +911,13 @@ function renderSetup() {
       <div class="auth-card-head">
         <p class="auth-card-eyebrow">First-run setup</p>
         <h2>创建通行密钥</h2>
-        <p class="auth-card-sub">这是第一次启动。输入服务器终端显示的一次性初始化码，然后为账号 chofu 创建第一个通行密钥。</p>
+        <p class="auth-card-sub">这是第一次启动。输入服务器终端显示的一次性初始化码，设置管理员名称，然后创建第一个通行密钥。</p>
       </div>
       <div id="setupAlert" class="form-alert" role="alert" aria-live="assertive" hidden></div>
       <div class="field">
-        <span class="field-label" id="setupUsernameLabel">账号</span>
-        <output class="input auth-account-value" id="setupUsername" aria-labelledby="setupUsernameLabel">${esc(state.boot?.username || 'chofu')}</output>
-        <p class="field-hint">第一个通行密钥创建后，chofu 就是统一账号。</p>
+        <label class="field-label" for="setupUsername">管理员名称</label>
+        <input class="input" id="setupUsername" name="username" type="text" value="${esc(state.boot?.username || '')}" autocomplete="username" autocapitalize="off" spellcheck="false" required maxlength="32">
+        <p class="field-hint">用于登录页显示和账号识别，首个通行密钥创建后仍可在设置中修改。</p>
       </div>
       <div class="field">
         <label class="field-label" for="setupCode">一次性初始化码</label>
@@ -929,13 +940,21 @@ async function handleSetupSubmit(event) {
   const form = event.currentTarget;
   const alertBox = $('#setupAlert', form);
   const submit = form.querySelector('button[type="submit"]');
+  const parsedUsername = cleanAdminUsername(form.querySelector('[name="username"]')?.value);
+  if (parsedUsername.error) {
+    setFormAlert(alertBox, parsedUsername.error);
+    form.querySelector('[name="username"]')?.focus();
+    return;
+  }
   const code = String(form.querySelector('[name="code"]')?.value || '').trim();
   if (!code) { setFormAlert(alertBox, '请输入一次性初始化码。'); form.querySelector('[name="code"]')?.focus(); return; }
   if (!passkeySupported()) { setFormAlert(alertBox, '当前浏览器不支持通行密钥（WebAuthn），请更换浏览器后重试。'); return; }
   setFormAlert(alertBox, '');
   setBusy(submit, true, '等待创建通行密钥…');
   try {
-    const options = await api('/admin/api/setup/passkey/options', { method: 'POST', body: { code } });
+    const options = await api('/admin/api/setup/passkey/options', {
+      method: 'POST', body: { code, username: parsedUsername.username },
+    });
     let credential;
     try { credential = await navigator.credentials.create(creationOptionsToPublicKey(options.options)); }
     catch (error) { throw new UiError(passkeyErrorMessage(error), 0, error?.name || 'passkey_cancelled'); }
@@ -947,10 +966,9 @@ async function handleSetupSubmit(event) {
     finishSignIn(data, { toast: '通行密钥已创建，欢迎使用 DSH Relay。' });
   } catch (error) {
     if (submit?.isConnected) setBusy(submit, false);
-    if (error?.status === 409) {
-      state.boot = { ...(state.boot || {}), setupRequired: false };
+    if (error?.status === 409 && error?.code === 'already-setup') {
       showToast('已经初始化，请直接登录。', 'info');
-      renderLogin();
+      await boot();
       return;
     }
     setFormAlert(alertBox, error?.message || '初始化失败，请稍后重试。');
@@ -1029,8 +1047,9 @@ function enterAdmin(me) {
   state.expiring = false;
   state.csrf = String(me?.csrf || '');
   state.passkeyCount = Number(me?.passkeyCount) || 0;
-  state.username = String(me?.username || state.username || 'chofu');
+  state.username = String(me?.username || state.username || '');
   state.role = String(me?.role || state.role || 'admin');
+  if (state.username) state.boot = { ...(state.boot || {}), username: state.username };
   if (!state.csrf) {
     expireSession('登录状态已失效，请重新登录。');
     return;
@@ -1096,6 +1115,10 @@ function applyOverviewMeta(overview) {
   state.overview = overview;
   state.lastUpdated = Date.now();
   if (overview.admin && typeof overview.admin.passkeyCount === 'number') state.passkeyCount = overview.admin.passkeyCount;
+  if (overview.admin && typeof overview.admin.username === 'string' && overview.admin.username) {
+    state.username = overview.admin.username;
+    state.boot = { ...(state.boot || {}), username: overview.admin.username };
+  }
   if (overview.version || overview.publicUrl) {
     state.boot = { ...(state.boot || {}), version: overview.version || state.boot?.version, publicUrl: overview.publicUrl || state.boot?.publicUrl };
   }
@@ -1224,7 +1247,7 @@ function handleLiveMessage(message) {
     } else if (view === 'audit' && changed) {
       scheduleAuditLiveRefresh();
     } else if (view === 'settings' && changed) {
-      updatePasskeyBadgeOnly();
+      updateSettingsBadges();
     } else if (view === 'session' && changed) {
       renderSidebarDirectory();
     }
@@ -1233,7 +1256,9 @@ function handleLiveMessage(message) {
   }
 }
 
-function updatePasskeyBadgeOnly() {
+function updateSettingsBadges() {
+  const accountBadge = $('#settingsAccountBadge');
+  if (accountBadge) accountBadge.textContent = `账号 ${state.username} · 管理员`;
   const badge = $('#settingsPasskeyBadge');
   if (!badge) return;
   badge.className = `status-pill ${state.passkeyCount > 0 ? 'tone-online' : 'tone-offline'}`;
@@ -3732,6 +3757,7 @@ function overviewFingerprint(overview) {
       rooms: asArray(overview?.activeRooms).map((r) => [r.token, r.browserClients, r.online]),
       uploads: asArray(overview?.uploads).length,
       passkeys: overview?.admin?.passkeyCount,
+      username: overview?.admin?.username,
     });
   } catch { return ''; }
 }
@@ -4003,9 +4029,35 @@ function renderSettings() {
         <p>${esc(meta.desc)}</p>
       </div>
       <div class="view-actions">
-        <span class="status-pill tone-online">账号 ${esc(state.username || 'chofu')} · 管理员</span>
+        <span id="settingsAccountBadge" class="status-pill tone-online">账号 ${esc(state.username || '')} · 管理员</span>
         <span id="settingsPasskeyBadge" class="status-pill ${passkeyCount > 0 ? 'tone-online' : 'tone-offline'}">${passkeyCount} 个通行密钥</span>
       </div>
+    </div>
+
+    <div class="settings-grid settings-single">
+      <section class="panel settings-panel" aria-labelledby="adminAccountTitle">
+        <div class="panel-head">
+          <div class="panel-heading">
+            <span class="panel-kicker">ADMIN ACCOUNT</span>
+            <h2 class="panel-title" id="adminAccountTitle">管理员账号</h2>
+            <p class="panel-sub">设置登录页显示的唯一管理员名称。登录仍然只使用通行密钥。</p>
+          </div>
+        </div>
+        <div class="panel-body">
+          <form class="settings-form form-stack" data-form="admin-account" id="adminAccountForm" novalidate>
+            <div class="form-alert" data-form-alert="admin-account" role="alert" hidden></div>
+            <div class="field">
+              <label class="field-label" for="settingsAdminUsername">管理员名称</label>
+              <input class="input" id="settingsAdminUsername" name="username" type="text" value="${esc(state.username || '')}" autocomplete="off" spellcheck="false" required maxlength="32">
+              <p class="field-hint">1–32 个字符。修改后登录页和其他已登录页面会显示新名称；通行密钥和当前登录会话不受影响。</p>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">${icon('check', 16)}<span>保存管理员名称</span></button>
+              <span class="field-hint">修改会记录到审计日志。</span>
+            </div>
+          </form>
+        </div>
+      </section>
     </div>
 
     <div class="settings-grid">
@@ -4275,6 +4327,31 @@ async function submitSettings(form) {
   try {
     await api('/admin/api/settings', { method: 'POST', csrf: true, body: { public_url: publicUrl, enrollment_ttl_minutes: enrollTtl, upload_ttl_seconds: uploadTtl, transcript_view: transcriptView } });
     showToast('服务设置已保存', 'success');
+    await loadView('settings', { skeleton: false, quiet: true });
+  } catch (error) {
+    if (submit?.isConnected) setBusy(submit, false);
+    if (!error?.isAuth) {
+      if (alertBox?.isConnected) setFormAlert(alertBox, error?.message || '保存失败，请稍后重试。');
+      else showToast(error?.message || '保存失败，请稍后重试。', 'error');
+    }
+  }
+}
+
+async function submitAdminAccount(form) {
+  const alertBox = form.querySelector('[data-form-alert]');
+  const input = form.querySelector('[name="username"]');
+  const submit = form.querySelector('button[type="submit"]');
+  const parsed = cleanAdminUsername(input?.value);
+  if (parsed.error) { setFormAlert(alertBox, parsed.error); input?.focus(); return; }
+  setFormAlert(alertBox, '');
+  setBusy(submit, true, '正在保存…');
+  try {
+    const data = await api('/admin/api/account/rename', {
+      method: 'POST', csrf: true, body: { username: parsed.username },
+    });
+    state.username = String(data.username || parsed.username);
+    state.boot = { ...(state.boot || {}), username: state.username };
+    showToast('管理员名称已更新', 'success');
     await loadView('settings', { skeleton: false, quiet: true });
   } catch (error) {
     if (submit?.isConnected) setBusy(submit, false);
@@ -4597,6 +4674,7 @@ async function onDelegatedSubmit(event) {
     case 'rename-passkey': await submitRenamePasskey(form); break;
     case 'create-key': await submitCreateKey(form); break;
     case 'settings': await submitSettings(form); break;
+    case 'admin-account': await submitAdminAccount(form); break;
     case 'create-session': await submitCreateSession(form); break;
     default: break;
   }

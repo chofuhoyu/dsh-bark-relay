@@ -283,14 +283,17 @@ try {
   })
   assert.ok(virtualAuthenticator.authenticatorId)
 
+  const initialAdminUsername = 'UI 管理员'
+  let adminUsername = initialAdminUsername
   await send('Page.navigate', { url: `${base}/` })
   await until(evaluate, "document.querySelector('#setupForm')", 'first-run setup form')
-  assert.equal(await evaluate("document.querySelector('#setupUsername').textContent.trim()"), 'chofu')
-  assert.equal(await evaluate("document.querySelector('#setupUsername').tagName"), 'OUTPUT')
-  assert.equal(await evaluate("document.querySelector('#setupForm input[name=username]') === null"), true)
-  assert.equal(await evaluate("getComputedStyle(document.querySelector('#setupUsername')).userSelect"), 'none')
+  assert.equal(await evaluate("document.querySelector('#setupUsername').value"), 'chofu')
+  assert.equal(await evaluate("document.querySelector('#setupUsername').tagName"), 'INPUT')
   const setupCode = app.store.getMeta('bootstrap_code')
   await evaluate(`(() => {
+    const username = document.querySelector('#setupUsername');
+    username.value = ${JSON.stringify(initialAdminUsername)};
+    username.dispatchEvent(new Event('input', { bubbles: true }));
     const input = document.querySelector('#setupCode');
     input.value = ${JSON.stringify(setupCode)};
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -305,6 +308,7 @@ try {
   }
   assert.equal(await evaluate('document.querySelector("#authView").hidden'), true)
   assert.equal(app.store.countAdminPasskeys(), 1)
+  assert.equal(app.store.getAdminAccount()?.username, initialAdminUsername)
   assert.equal(await evaluate('location.pathname'), '/', 'sign-in lands on the session directory')
   await until(evaluate, "document.querySelector('.instance-card') && document.querySelector('.directory-panel .remote-workspace')", 'session-first home')
   if (await evaluate(`!document.querySelector('.instance-card.is-active[data-id="${enrolled.instanceId}"]')`)) {
@@ -367,6 +371,18 @@ try {
   await until(evaluate, `document.querySelector('#modalRoot').hidden && [...document.querySelectorAll('.passkey-row strong')].some(el => el.textContent === '我的主通行密钥')`, 'renamed passkey rendered in settings')
   assert.equal(app.store.getAdminPasskey(primaryPasskey.id)?.name, '我的主通行密钥')
   assert.ok(app.store.listAudit({ type: 'admin.passkey_renamed', limit: 20 }).some(event => event.detail?.id === primaryPasskey.id && event.detail?.name === '我的主通行密钥'))
+
+  const renamedAdminUsername = 'UI 管理员二'
+  await evaluate(`(() => {
+    const input = document.querySelector('#settingsAdminUsername');
+    input.value = ${JSON.stringify(renamedAdminUsername)};
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('#adminAccountForm button[type=submit]').click();
+  })()`)
+  await until(evaluate, `document.querySelector('#settingsAccountBadge')?.textContent.includes(${JSON.stringify(renamedAdminUsername)}) && document.querySelector('#settingsAdminUsername')?.value === ${JSON.stringify(renamedAdminUsername)}`, 'renamed admin rendered in settings')
+  assert.equal(app.store.getAdminAccount()?.username, renamedAdminUsername)
+  assert.ok(app.store.listAudit({ type: 'admin.renamed', limit: 20 }).some(event => event.detail?.from === initialAdminUsername && event.detail?.to === renamedAdminUsername))
+  adminUsername = renamedAdminUsername
 
   // Unused invitations can be removed from the key list through the
   // confirmation dialog; used keys follow their instance and cannot be deleted here.
@@ -517,13 +533,13 @@ try {
   await until(evaluate, "location.pathname === '/storage' && document.querySelector('.storage-instance')", 'legacy hash bookmark migrated to /storage')
 
   // A signed-out browser is sent to the shared login, then returns to the
-  // exact session link after authenticating with the same chofu account.
+  // exact session link after authenticating with the current admin account.
   await send('Network.enable')
   await send('Network.clearBrowserCookies')
   await send('Page.navigate', { url: `${base}${sessionPath}` })
   await until(evaluate, "document.querySelector('#loginForm')", 'passkey login form')
   assert.equal(await evaluate("new URLSearchParams(location.search).get('next')"), sessionPath)
-  assert.equal(await evaluate("document.querySelector('#loginUsername').textContent.trim()"), 'chofu')
+  assert.equal(await evaluate("document.querySelector('#loginUsername').textContent.trim()"), adminUsername)
   assert.equal(await evaluate("document.querySelector('#loginUsername').tagName"), 'OUTPUT')
   assert.equal(await evaluate("document.querySelector('#loginForm input[name=username]') === null"), true)
   assert.equal(await evaluate("getComputedStyle(document.querySelector('#loginUsername')).userSelect"), 'none')

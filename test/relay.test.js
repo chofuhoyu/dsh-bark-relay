@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { WebSocket } from 'ws'
 import { createRelayServer } from '../src/server.js'
+import { Store } from '../src/db.js'
 import {
   generateInstanceKeyPair, signInstanceChallenge,
 } from '../src/crypto.js'
@@ -101,17 +102,25 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   const initialBoot = await res.json()
   assert.equal(initialBoot.setupRequired, true)
   assert.equal(initialBoot.passkeyCount, 0)
+  assert.equal(initialBoot.username, 'chofu')
   assert.equal(initialBoot.version, JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version)
 
   const setupCode = app.store.getMeta('bootstrap_code')
+  const initialAdminUsername = '测试管理员'
   res = await jsonPost('/admin/api/setup/passkey/options', { code: 'WRONG-CODE' })
   assert.equal(res.status, 403)
   res = await jsonPost('/admin/api/setup', { code: setupCode, password: 'correct horse battery staple' })
   assert.equal(res.status, 404)
-  res = await jsonPost('/admin/api/setup/passkey/options', { code: setupCode })
+  res = await jsonPost('/admin/api/setup/passkey/options', { code: setupCode, username: '   ' })
+  assert.equal(res.status, 422)
+  assert.equal((await res.json()).code, 'invalid-username')
+  res = await jsonPost('/admin/api/setup/passkey/options', { code: setupCode, username: 'x'.repeat(33) })
+  assert.equal(res.status, 422)
+  res = await jsonPost('/admin/api/setup/passkey/options', { code: setupCode, username: initialAdminUsername })
   assert.equal(res.status, 200)
   const setupOptions = await res.json()
   assert.equal(setupOptions.options.rp.id, '127.0.0.1')
+  assert.equal(setupOptions.options.user.name, initialAdminUsername)
   assert.ok(Array.isArray(setupOptions.options.excludeCredentials))
   const authenticator = new VirtualAuthenticator({ rpID: '127.0.0.1', origin: base })
   res = await jsonPost('/admin/api/setup/passkey/verify', {
@@ -122,14 +131,15 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   const setup = await res.json()
   assert.ok(setup.csrf)
   assert.equal(setup.passkeyCount, 1)
-  assert.equal(setup.username, 'chofu')
+  assert.equal(setup.username, initialAdminUsername)
   assert.equal(setup.role, 'admin')
   const cookieHeader = String(res.headers.get('set-cookie') ?? '')
   assert.match(cookieHeader, /^dsh_relay_session=/)
   assert.match(cookieHeader, /Path=\//)
   assert.match(cookieHeader, /HttpOnly/)
   assert.match(cookieHeader, /SameSite=Lax/)
-  assert.equal(app.store.getAccount('chofu')?.role, 'admin')
+  assert.equal(app.store.getAccount(initialAdminUsername)?.role, 'admin')
+  assert.equal(app.store.getAccount('chofu'), undefined)
   assert.equal(app.store.getMeta('bootstrap_code'), undefined)
   const adminHeaders = { cookie: adminCookie, 'x-csrf-token': setup.csrf }
   const adminGet = async (path) => {
@@ -151,10 +161,28 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   let me = await adminGet('/admin/api/me')
   assert.equal(me.authenticated, true)
   assert.equal(me.passkeyCount, 1)
-  assert.equal(me.username, 'chofu')
+  assert.equal(me.username, initialAdminUsername)
   assert.equal(me.role, 'admin')
   assert.equal('totpEnabled' in me, false)
   await assert.rejects(() => fetch(`${base}/admin/api/keys`, { method: 'POST', headers: { cookie: adminCookie, 'content-type': 'application/json' }, body: '{}' }).then(r => { if (!r.ok) throw new Error('csrf'); return r }))
+
+  let adminUsername = initialAdminUsername
+  res = await jsonPost('/admin/api/account/rename', { username: 'someone-else' }, { cookie: adminCookie })
+  assert.equal(res.status, 403, 'renaming the admin requires CSRF')
+  res = await jsonPost('/admin/api/account/rename', { username: '   ' }, adminHeaders)
+  assert.equal(res.status, 422)
+  const renamedAdminUsername = '新管理员'
+  const renamed = await adminPost('/admin/api/account/rename', { username: renamedAdminUsername })
+  assert.equal(renamed.username, renamedAdminUsername)
+  adminUsername = renamedAdminUsername
+  me = await adminGet('/admin/api/me')
+  assert.equal(me.username, adminUsername)
+  const overviewAfterRename = await adminGet('/admin/api/overview')
+  assert.equal(overviewAfterRename.admin.username, adminUsername)
+  res = await api('/admin/api/bootstrap-state')
+  assert.equal((await res.json()).username, adminUsername)
+  const adminRenameAudit = await adminGet('/admin/api/audit?type=admin.renamed&limit=20')
+  assert.ok(adminRenameAudit.events.some(event => event.detail?.from === initialAdminUsername && event.detail?.to === adminUsername))
 
   // Password and TOTP endpoints are removed with the one-time-code scheme.
   for (const removed of ['/admin/api/setup', '/admin/api/login', '/admin/api/password', '/admin/api/totp/setup', '/admin/api/totp/enable', '/admin/api/totp/disable']) {
@@ -162,13 +190,15 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
     assert.equal(response.status, 404, `${removed} should be gone`)
   }
 
-  // The shared account name is required for login.
+  // The current admin name is required for login; a renamed or unknown name is rejected.
+  res = await jsonPost('/admin/api/login/passkey/options', { username: initialAdminUsername })
+  assert.equal(res.status, 401)
   res = await jsonPost('/admin/api/login/passkey/options', { username: 'someone-else' })
   assert.equal(res.status, 401)
   assert.equal((await res.json()).code, 'invalid-credentials')
 
   // A passkey login challenge is single-use, and the passkey counter advances.
-  res = await jsonPost('/admin/api/login/passkey/options', { username: 'chofu' })
+  res = await jsonPost('/admin/api/login/passkey/options', { username: adminUsername })
   assert.equal(res.status, 200)
   const loginChallenge = await res.json()
   const loginAssertion = await authenticator.get(loginChallenge.options)
@@ -182,7 +212,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   assert.equal(res.status, 400, 'a login challenge cannot be replayed')
 
   // An unknown credential is rejected with a fresh challenge.
-  res = await jsonPost('/admin/api/login/passkey/options', { username: 'chofu' })
+  res = await jsonPost('/admin/api/login/passkey/options', { username: adminUsername })
   const unknownChallenge = await res.json()
   const stranger = new VirtualAuthenticator({ rpID: '127.0.0.1', origin: base })
   res = await jsonPost('/admin/api/login/passkey/verify', {
@@ -220,7 +250,7 @@ test('relay supports setup, instance auth, links, browser actions, uploads, rese
   const renameAudit = await adminGet('/admin/api/audit?type=admin.passkey_renamed&limit=20')
   assert.ok(renameAudit.events.some(event => event.detail?.id === authenticator.credentialId && event.detail?.name === '备用通行密钥'))
 
-  res = await jsonPost('/admin/api/login/passkey/options', { username: 'chofu' })
+  res = await jsonPost('/admin/api/login/passkey/options', { username: adminUsername })
   const secondLoginChallenge = await res.json()
   res = await jsonPost('/admin/api/login/passkey/verify', {
     flowId: secondLoginChallenge.flowId, response: await secondAuthenticator.get(secondLoginChallenge.options),
@@ -886,4 +916,26 @@ test('passkey registration follows the browser origin for local first-run setup'
   })
   assert.equal(response.status, 200)
   assert.equal(app.store.countAdminPasskeys(), 1)
+})
+
+test('store preserves a renamed admin account across reopen and reset', () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'dsh-relay-rename-test-'))
+  try {
+    const store = new Store(dataDir)
+    store.addAdminPasskey({ id: 'renamed-credential', publicKey: 'public-key' })
+    store.setAdminUsername('自定义管理员')
+    store.close()
+    const reopened = new Store(dataDir)
+    try {
+      assert.equal(reopened.getAdminAccount()?.username, '自定义管理员')
+      assert.equal(reopened.getAccount('chofu'), undefined)
+      assert.equal(reopened.listAccounts().length, 1)
+      assert.ok(reopened.resetAdminForBootstrap())
+      assert.equal(reopened.getAdminAccount()?.username, '自定义管理员')
+    } finally {
+      reopened.close()
+    }
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+  }
 })

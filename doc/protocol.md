@@ -238,7 +238,7 @@ view = {
 
 ## 会话网页
 
-页面地址：`GET /relay/<token>`。访问前必须拥有统一账号 `chofu` 的登录 Cookie（`dsh_relay_session`）：页面未登录会 302 到 `/?next=<原路径>`，`/relay/<token>/*` 的 API 返回 `401 unauthorized`，WebSocket 握手同样需要该 Cookie 并返回 `401`。登录后回到原链接。令牌不存在、已停用或所属实例已失效时保留 `404` / `410` HTTP 状态并返回同一个应用外壳，由客户端在会话视图内显示失效状态。
+页面地址：`GET /relay/<token>`。访问前必须拥有管理员账号的登录 Cookie（`dsh_relay_session`）：页面未登录会 302 到 `/?next=<原路径>`，`/relay/<token>/*` 的 API 返回 `401 unauthorized`，WebSocket 握手同样需要该 Cookie 并返回 `401`。登录后回到原链接。令牌不存在、已停用或所属实例已失效时保留 `404` / `410` HTTP 状态并返回同一个应用外壳，由客户端在会话视图内显示失效状态。
 
 登录状态与应用首页、会话创建页与管理路径（`/instances` 等）共用同一个账号与会话 Cookie，不需要每次打开会话重新登录。Cookie 为 `HttpOnly; Secure; SameSite=Lax; Path=/`，闲置 30 天失效、绝对有效期 90 天，活动会续期。常驻侧栏（窄屏为抽屉）复用 `/admin/api/remote/catalog` 接口获取实例、工作区与会话，并把当前实例的全部可见会话跨工作区平铺、按 `updatedAt` 从新到旧排列；`/new` 会话创建页复用同一份目录的 `createOptions` 提供工作区搜索、审查模式与模型选择器。它不新增浏览器 WebSocket 消息。`/relay/<token>` 与 `/`、`/new`、`/instances`、`/keys`、`/links`、`/storage`、`/audit`、`/settings` 共用同一个前端外壳和路由。
 
@@ -299,18 +299,19 @@ view = {
 
 ## 管理 API
 
-所有管理 API 位于 `/admin/api/`。除 `bootstrap-state` 与通行密钥注册/登录的 options/verify 接口外，都需要统一账号 `chofu` 的登录 Cookie `dsh_relay_session`；除只读 GET 外，还必须带 `x-csrf-token` 并校验 `Origin`。统一应用的会话目录与各管理页面通过同一 Cookie 调用这些接口来列出实例/工作区/会话、打开或新建会话，以及管理实例、链接、存储和设置。
+所有管理 API 位于 `/admin/api/`。除 `bootstrap-state` 与通行密钥注册/登录的 options/verify 接口外，都需要管理员账号的登录 Cookie `dsh_relay_session`；除只读 GET 外，还必须带 `x-csrf-token` 并校验 `Origin`。统一应用的会话目录与各管理页面通过同一 Cookie 调用这些接口来列出实例/工作区/会话、打开或新建会话，以及管理实例、链接、存储和设置。
 
 管理员认证只使用 WebAuthn 通行密钥。中继保存 credential ID、COSE 公钥、签名计数器、transports、设备类型与显示名称，从不接收私钥。每次 options 调用生成短时（5 分钟）且只能使用一次的 `flowId` 与挑战，验证响应后立即销毁。
 
 注册/登录的 expected origin 与 RP ID 由请求的 `Origin` 推导（`checkOrigin` 只接受与当前 Host 或公开地址一致的同源页面）；无 `Origin` 时回退到 `public_url`，因此本地通过 `http://localhost` 首次设置时也无需先修改公开地址。
 
-系统只配置一个账号 `chofu`，角色为 `admin`。登录页固定显示唯一账号且不可编辑或选中，客户端登录时自动提交该用户名并由服务端校验；所有页面（包括 `/relay/<token>` 会话深链）共用这一个账号、同一张 Cookie 与同一套会话记录。登录 Cookie 设置 `HttpOnly; Secure; SameSite=Lax; Path=/`，闲置 30 天失效、绝对有效期 90 天，页面访问与 API 调用会顺延闲置时间。
+系统只配置一个管理员账号，默认名称为 `chofu`，角色为 `admin`；首次初始化时可设置名称，登录后可通过 `POST /admin/api/account/rename` 修改。登录页固定显示当前管理员名称且不可编辑或选中，客户端登录时自动提交该名称并由服务端校验；所有页面（包括 `/relay/<token>` 会话深链）共用这一个账号、同一张 Cookie 与同一套会话记录。修改名称不改变通行密钥与现有登录会话，旧名称立即无法用于登录。登录 Cookie 设置 `HttpOnly; Secure; SameSite=Lax; Path=/`，闲置 30 天失效、绝对有效期 90 天，页面访问与 API 调用会顺延闲置时间。
 
-- 状态：`GET /admin/api/bootstrap-state` → `{setupRequired, authenticated, passkeyCount, username, publicUrl, version}`
-- 首次登记通行密钥：`POST /admin/api/setup/passkey/options {code}` → `{flowId, options}`；浏览器 `navigator.credentials.create(options.publicKey)`；`POST /admin/api/setup/passkey/verify {flowId, response}` → 创建 `chofu` 账号、建立登录会话并 `Set-Cookie`
-- 通行密钥登录：`POST /admin/api/login/passkey/options {username:"chofu"}` → `{flowId, options}`（用户名不存在返回 401）；`POST /admin/api/login/passkey/verify {flowId, response}` → 建立登录会话并 `Set-Cookie`
+- 状态：`GET /admin/api/bootstrap-state` → `{setupRequired, authenticated, passkeyCount, username, publicUrl, version}`（`username` 为当前管理员名称，尚未初始化时为 `chofu`）
+- 首次登记通行密钥：`POST /admin/api/setup/passkey/options {code, username}` → `{flowId, options}`（`username` 省略时使用当前管理员名称或 `chofu`，空值或超过 32 个字符返回 422）；浏览器 `navigator.credentials.create(options.publicKey)`；`POST /admin/api/setup/passkey/verify {flowId, response}` → 创建或改名管理员账号、建立登录会话并 `Set-Cookie`
+- 通行密钥登录：`POST /admin/api/login/passkey/options {username:"当前管理员名称"}` → `{flowId, options}`（管理员名称不存在或与当前账号不一致返回 401）；`POST /admin/api/login/passkey/verify {flowId, response}` → 建立登录会话并 `Set-Cookie`
 - 当前状态：`GET /admin/api/me` → `{authenticated, csrf, passkeyCount, username, role}`、`GET /admin/api/overview`
+- 管理员名称：`POST /admin/api/account/rename {username}`（需要 CSRF）→ `{ok, username}`，记录 `admin.renamed` 审计事件
 - 通行密钥管理：`GET /admin/api/passkeys`、`POST /admin/api/passkeys/options`、`POST /admin/api/passkeys {flowId,response,name?}`、`POST /admin/api/passkeys/rename {id,name}`（设置页的「重命名」对话框；只改显示名称并记录 `admin.passkey_renamed` 审计事件）、`POST /admin/api/passkeys/delete {id}`（至少保留一个登录通行密钥）
 - 会话目录：`GET /admin/api/remote/catalog?instanceId=…` → `{instanceId,label,workspaces,otherSessions,createOptions}`；`POST /admin/api/remote/open {instanceId,sessionId,title?}` → `{url,token,…}`；`POST /admin/api/remote/create {instanceId,workspaceId,permissionPreset?,model?:{provider,model,reasoningEffort?}}` → `{sessionId,url,token,…}`。中继会校验模型对象的 `provider`/`model` 完整且 `reasoningEffort` 为字符串（否则 `400 bad_request`），把选择写入 `session.created` 审计详情，并原样转发给目标插件。实例离线时返回 `503 offline`。
 - 会话存储：`GET /admin/api/storage` → `{total, database, instances:[{id,label,status,online,sessionCount,messageCount,bytes,lastUpdatedAt,sessions:[…]}]}`；`POST /admin/api/storage/clear {instanceId?, sessionId?, all?}` → `{ok,removed,bytes}`

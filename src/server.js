@@ -16,7 +16,8 @@ const __dirname = fileURLToPath(new URL('.', import.meta.url))
 const DEFAULT_PUBLIC_DIR = resolve(__dirname, '..', 'public')
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 const ACCOUNT_COOKIE = 'dsh_relay_session'
-const ACCOUNT_USERNAME = 'chofu'
+const DEFAULT_ADMIN_USERNAME = 'chofu'
+const ADMIN_USERNAME_MAX = 32
 const ACCOUNT_IDLE_MS = 30 * 24 * 60 * 60 * 1000
 const ACCOUNT_ABSOLUTE_MS = 90 * 24 * 60 * 60 * 1000
 const JSON_LIMIT = 1024 * 1024
@@ -169,6 +170,13 @@ function cleanLabel(value, max = 80) {
   return label.slice(0, max)
 }
 
+function parseAdminUsername(value) {
+  const username = String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim()
+  if (!username) return { error: '管理员名称不能为空' }
+  if ([...username].length > ADMIN_USERNAME_MAX) return { error: `管理员名称不能超过 ${ADMIN_USERNAME_MAX} 个字符` }
+  return { username }
+}
+
 /**
  * Create the HTTP/WebSocket relay application.
  * @param {{dataDir:string, publicDir?:string, port?:number, host?:string}} options
@@ -194,6 +202,10 @@ export function createRelayServer(options) {
     const forwarded = req.headers['x-forwarded-for']
     if (Array.isArray(forwarded)) return forwarded[0]
     return String(forwarded ?? req.socket.remoteAddress ?? '').split(',')[0].trim()
+  }
+
+  function currentAdminUsername() {
+    return store.getAdminAccount()?.username ?? DEFAULT_ADMIN_USERNAME
   }
 
   function adminOverview(hub) {
@@ -239,7 +251,7 @@ export function createRelayServer(options) {
       instances, links,
       activeRooms: runtime.activeRooms.map(room => ({ ...room, url: `${hub.publicBase()}/relay/${room.token}` })),
       uploads: runtime.uploads,
-      admin: { passkeyCount: store.countAdminPasskeys() },
+      admin: { passkeyCount: store.countAdminPasskeys(), username: currentAdminUsername() },
     }
     return overview
   }
@@ -362,12 +374,12 @@ export function createRelayServer(options) {
     }
   }
 
-  function rememberPasskeyFlow(kind, challenge, site) {
+  function rememberPasskeyFlow(kind, challenge, site, username) {
     const now = Date.now()
     for (const [id, flow] of passkeyFlows) if (flow.expiresAt <= now) passkeyFlows.delete(id)
     while (passkeyFlows.size >= PASSKEY_FLOW_LIMIT) passkeyFlows.delete(passkeyFlows.keys().next().value)
     const flowId = randomToken(18)
-    passkeyFlows.set(flowId, { kind, challenge, expiresAt: now + PASSKEY_FLOW_TTL_MS, site })
+    passkeyFlows.set(flowId, { kind, challenge, expiresAt: now + PASSKEY_FLOW_TTL_MS, site, username })
     return flowId
   }
 
@@ -393,13 +405,13 @@ export function createRelayServer(options) {
     store.audit('admin.login_failed', { actor: 'anonymous', detail: { ip, reason } })
   }
 
-  async function registrationOptions(site) {
+  async function registrationOptions(site, username) {
     if (!site) throw Object.assign(new Error('无法确定当前访问地址，无法创建通行密钥'), { code: 'invalid_public_url' })
     return await generateRegistrationOptions({
       rpName: 'DSH Relay',
       rpID: site.rpID,
-      userName: ACCOUNT_USERNAME,
-      userDisplayName: ACCOUNT_USERNAME,
+      userName: username,
+      userDisplayName: username,
       userID: Buffer.from(store.getOrCreateAdminUserId(), 'utf8'),
       timeout: 120_000,
       attestationType: 'none',
@@ -459,7 +471,7 @@ export function createRelayServer(options) {
       const session = adminSessionFromRequest(req, { touch: false })
       return json(res, 200, {
         setupRequired: !store.hasAdminPasskeys(), authenticated: Boolean(session),
-        passkeyCount: store.countAdminPasskeys(), username: ACCOUNT_USERNAME,
+        passkeyCount: store.countAdminPasskeys(), username: currentAdminUsername(),
         publicUrl: hub.publicBase(), version: VERSION,
       })
     }
@@ -477,10 +489,13 @@ export function createRelayServer(options) {
         store.audit('admin.setup_failed', { actor: 'anonymous', detail: { ip } })
         return json(res, 403, { code: 'invalid-code', message: '初始化码不正确' })
       }
+      const requested = body.username === undefined ? currentAdminUsername() : body.username
+      const parsed = parseAdminUsername(requested)
+      if (parsed.error) return json(res, 422, { code: 'invalid-username', message: parsed.error })
       try {
         const site = passkeySite(req)
-        const options = await registrationOptions(site)
-        const flowId = rememberPasskeyFlow('setup', options.challenge, site)
+        const options = await registrationOptions(site, parsed.username)
+        const flowId = rememberPasskeyFlow('setup', options.challenge, site, parsed.username)
         return json(res, 200, { flowId, options })
       } catch (error) {
         return json(res, 500, errorPayload(error))
@@ -500,15 +515,20 @@ export function createRelayServer(options) {
         store.audit('admin.setup_failed', { actor: 'anonymous', detail: { ip } })
         return json(res, 400, { code: error.code ?? 'verification_failed', message: error.message ?? '通行密钥验证失败，请重试' })
       }
-      store.ensureAdminAccount(ACCOUNT_USERNAME)
+      let account
+      try {
+        account = store.setAdminUsername(flow.username ?? currentAdminUsername())
+      } catch (error) {
+        return json(res, 409, { code: error.code ?? 'username-taken', message: error.message ?? '管理员名称无法使用' })
+      }
       const csrf = randomToken(24)
       const session = store.createAdminSession({ csrf, ip, userAgent: req.headers['user-agent'], idleMs: ACCOUNT_IDLE_MS, absoluteMs: ACCOUNT_ABSOLUTE_MS })
-      store.audit('admin.created', { actor: 'admin', detail: { ip } })
+      store.audit('admin.created', { actor: 'admin', detail: { ip, username: account.username } })
       loginAttempts.delete(ip)
       hub.broadcastAdmin()
       return json(res, 200, {
         ok: true, csrf: session.csrf, passkeyCount: store.countAdminPasskeys(),
-        username: ACCOUNT_USERNAME, role: 'admin',
+        username: account.username, role: 'admin',
       }, { 'set-cookie': makeCookie(session.token, secureCookies()) })
     }
 
@@ -519,14 +539,15 @@ export function createRelayServer(options) {
       if (!store.hasAdminPasskeys()) return json(res, 409, { code: 'setup-required', message: '请先完成初始化' })
       const body = await readJson(req)
       const username = typeof body.username === 'string' ? body.username.trim() : ''
-      if (!username || !store.getAccount(username)) {
+      const account = store.getAdminAccount()
+      if (!username || !account || account.username !== username) {
         noteLoginFailure(ip, 'username')
-        return json(res, 401, { code: 'invalid-credentials', message: '用户名不存在' })
+        return json(res, 401, { code: 'invalid-credentials', message: '管理员名称不存在' })
       }
       try {
         const site = passkeySite(req)
         const options = await authenticationOptions(site)
-        const flowId = rememberPasskeyFlow('login', options.challenge, site)
+        const flowId = rememberPasskeyFlow('login', options.challenge, site, account.username)
         return json(res, 200, { flowId, options })
       } catch (error) {
         return json(res, 500, errorPayload(error))
@@ -570,11 +591,12 @@ export function createRelayServer(options) {
       store.updateAdminPasskeyUsage(row.id, { counter: verification.authenticationInfo.newCounter })
       loginAttempts.delete(ip)
       const csrf = randomToken(24)
+      const account = store.getAdminAccount()
       const session = store.createAdminSession({ csrf, ip, userAgent: req.headers['user-agent'], idleMs: ACCOUNT_IDLE_MS, absoluteMs: ACCOUNT_ABSOLUTE_MS })
       store.audit('admin.logged_in', { actor: 'admin', detail: { ip, passkeyId: row.id } })
       return json(res, 200, {
         ok: true, csrf: session.csrf, passkeyCount: store.countAdminPasskeys(),
-        username: ACCOUNT_USERNAME, role: 'admin',
+        username: account?.username ?? currentAdminUsername(), role: account?.role ?? 'admin',
       }, { 'set-cookie': makeCookie(session.token, secureCookies()) })
     }
 
@@ -590,11 +612,29 @@ export function createRelayServer(options) {
     if (path === '/admin/api/me' && method === 'GET') {
       const session = requireAdmin(req, res)
       if (!session) return
-      const account = store.getAccount(ACCOUNT_USERNAME)
+      const account = store.getAdminAccount()
       return json(res, 200, {
         authenticated: true, csrf: session.csrf, passkeyCount: store.countAdminPasskeys(),
-        username: account?.username ?? ACCOUNT_USERNAME, role: account?.role ?? 'admin',
+        username: account?.username ?? currentAdminUsername(), role: account?.role ?? 'admin',
       })
+    }
+
+    if (path === '/admin/api/account/rename' && method === 'POST') {
+      const session = requireAdmin(req, res, { csrf: true }); if (!session) return
+      const body = await readJson(req)
+      const parsed = parseAdminUsername(body.username)
+      if (parsed.error) return json(res, 422, { code: 'invalid-username', message: parsed.error })
+      const account = store.getAdminAccount()
+      if (!account) return json(res, 409, { code: 'no-admin', message: '管理员账号尚未初始化' })
+      if (account.username === parsed.username) return json(res, 200, { ok: true, username: parsed.username })
+      try {
+        store.setAdminUsername(parsed.username)
+      } catch (error) {
+        return json(res, 409, { code: error.code ?? 'username-taken', message: error.message ?? '管理员名称无法使用' })
+      }
+      store.audit('admin.renamed', { actor: 'admin', detail: { from: account.username, to: parsed.username } })
+      hub.broadcastAdmin()
+      return json(res, 200, { ok: true, username: parsed.username })
     }
 
     if (path === '/admin/api/overview' && method === 'GET') {
@@ -848,7 +888,7 @@ export function createRelayServer(options) {
       }
       try {
         const site = passkeySite(req)
-        const options = await registrationOptions(site)
+        const options = await registrationOptions(site, currentAdminUsername())
         const flowId = rememberPasskeyFlow('register', options.challenge, site)
         return json(res, 200, { flowId, options })
       } catch (error) {
@@ -979,7 +1019,7 @@ export function createRelayServer(options) {
       if (rest === '' && (req.method === 'GET' || req.method === 'HEAD')) {
         redirect(res, `/?next=${encodeURIComponent(path)}`, 302)
       } else {
-        json(res, 401, { code: 'unauthorized', message: '请先使用 chofu 账号的通行密钥登录' })
+        json(res, 401, { code: 'unauthorized', message: '请先使用管理员账号的通行密钥登录' })
       }
       return true
     }
