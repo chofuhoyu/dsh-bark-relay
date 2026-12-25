@@ -4888,10 +4888,8 @@ function wireDocumentEvents() {
     if (appliedViewport.height !== null && appliedViewport.height !== undefined) scheduleViewportSync();
   };
   window.addEventListener('scroll', recoverPinnedScroll, { passive: true });
-  if (window.visualViewport) {
-    window.visualViewport.addEventListener('resize', scheduleViewportSync, { passive: true });
-    window.visualViewport.addEventListener('scroll', recoverPinnedScroll, { passive: true });
-  }
+  window.visualViewport.addEventListener('resize', scheduleViewportSync, { passive: true });
+  window.visualViewport.addEventListener('scroll', recoverPinnedScroll, { passive: true });
   const resyncAfterFocusMove = (event) => {
     if (!mounted) return;
     const target = event.target;
@@ -4934,7 +4932,7 @@ function wireDocumentEvents() {
 }
 
 let viewportFrame = 0;
-const appliedViewport = { height: undefined, keyboard: undefined, ready: false };
+const appliedViewport = { height: undefined, keyboard: undefined };
 let keyboardReleaseTimer = 0;
 function cancelKeyboardRelease() {
   if (!keyboardReleaseTimer) return;
@@ -4953,8 +4951,7 @@ function scheduleKeyboardRelease() {
   keyboardReleaseTimer = window.setTimeout(() => {
     keyboardReleaseTimer = 0;
     if (!mounted || state.locked || appliedViewport.height !== null) return;
-    const vv = window.visualViewport;
-    const height = vv && vv.height > 0 ? vv.height : window.innerHeight;
+    const height = window.visualViewport.height;
     if (window.innerHeight - height >= 1) return;
     const active = document.activeElement;
     if (isTextEntry(active)) active.blur();
@@ -4981,20 +4978,14 @@ function syncViewportHeight() {
   if (!mounted) return;
   const vv = window.visualViewport;
   const frame = computeViewportFrame({
-    visualHeight: vv?.height,
+    visualHeight: vv.height,
     layoutHeight: window.innerHeight,
-    fallbackHeight: window.innerHeight,
-    scale: vv?.scale ?? 1,
+    scale: vv.scale,
     editableFocused: isTextEntry(document.activeElement),
   });
   if (!frame) return;
   const root = document.documentElement;
   const wasPinned = appliedViewport.height !== null && appliedViewport.height !== undefined;
-  if (!appliedViewport.ready) {
-    // Older builds wrote --app-top. Clear it once during this page's lifetime.
-    root.style.removeProperty('--app-top');
-    appliedViewport.ready = true;
-  }
   if (appliedViewport.height !== frame.height) {
     if (frame.height === null) root.style.removeProperty('--app-height');
     else root.style.setProperty('--app-height', `${frame.height}px`);

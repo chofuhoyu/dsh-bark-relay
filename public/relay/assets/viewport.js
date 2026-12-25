@@ -20,16 +20,14 @@ const KEYBOARD_MIN_HEIGHT = 120;
  * @param {object} input - current visual and layout viewport measurements.
  * @param {number} [input.visualHeight] - visualViewport.height.
  * @param {number} [input.layoutHeight] - window.innerHeight.
- * @param {number} [input.fallbackHeight] - fallback when no visualViewport exists.
  * @param {number} [input.scale] - visualViewport.scale; pinch zoom leaves geometry untouched.
  * @param {boolean} [input.editableFocused] - whether a text-entry control currently owns focus.
  * @returns {{height: number | null, keyboard: boolean} | null} height null means release the pinned root.
  */
-export function computeViewportFrame({ visualHeight, layoutHeight, fallbackHeight = 0, scale = 1, editableFocused = false } = {}) {
+export function computeViewportFrame({ visualHeight, layoutHeight, scale = 1, editableFocused = false } = {}) {
   if (Number.isFinite(scale) && scale > 1.05) return null;
-  const rawHeight = Number.isFinite(visualHeight) && visualHeight > 0 ? visualHeight : fallbackHeight;
-  if (!Number.isFinite(rawHeight) || rawHeight <= 0) return null;
-  const appHeight = Math.max(1, Math.round(rawHeight));
+  if (!Number.isFinite(visualHeight) || visualHeight <= 0) return null;
+  const appHeight = Math.max(1, Math.round(visualHeight));
   const layout = Number.isFinite(layoutHeight) && layoutHeight > 0 ? Math.round(layoutHeight) : appHeight;
   const covered = Math.max(0, layout - appHeight);
   if (!editableFocused || covered < 1) return { height: null, keyboard: false };

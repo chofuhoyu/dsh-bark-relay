@@ -1133,7 +1133,7 @@ try {
     const styles = getComputedStyle(panel);
     return { alignItems: getComputedStyle(layer).alignItems,
       top: rect.top, bottom: rect.bottom, height: rect.height, innerHeight,
-      radiusBottom: styles.borderBottomLeftRadius, backdrop: styles.backdropFilter || styles.webkitBackdropFilter || '',
+      radiusBottom: styles.borderBottomLeftRadius, backdrop: styles.backdropFilter || '',
       grab: Boolean(panel.querySelector('.stats-sheet-grab')) };
   })()`)
   assert.match(sheet.alignItems, /end$/)
@@ -1629,7 +1629,7 @@ try {
     window.scrollTo(0, 0);
     return { top: app.top, height: app.height, width: app.width, dockTop: dock.top, dockBottom: dock.bottom,
       composerTop: composer.top, composerBottom: composer.bottom, innerWidth, scrollWidth: document.documentElement.scrollWidth,
-      viewportHeight: window.visualViewport?.height ?? innerHeight,
+      viewportHeight: window.visualViewport.height,
       rootHeight: document.documentElement.getBoundingClientRect().height,
       rootScrollHeight: document.documentElement.scrollHeight,
       bodyHeight: document.body.getBoundingClientRect().height, scrollY: window.scrollY, scrollAfterAttempt };
@@ -1827,7 +1827,6 @@ try {
         checked: input?.checked,
         disabled: input?.disabled,
         appearance: style?.appearance || '',
-        webkitAppearance: style?.webkitAppearance || '',
         width: rect?.width || 0,
         height: rect?.height || 0,
         display: style?.display || '',
@@ -1909,8 +1908,6 @@ try {
     `the forward checkbox is not laid out: ${JSON.stringify(reviewCompact.forward)}`)
   assert.notEqual(reviewCompact.forward.appearance, 'none',
     `the forward checkbox lost its native appearance: ${JSON.stringify(reviewCompact.forward)}`)
-  assert.notEqual(reviewCompact.forward.webkitAppearance, 'none',
-    `the forward checkbox lost its native WebKit appearance: ${JSON.stringify(reviewCompact.forward)}`)
   assert.equal(reviewCompact.layout.frameBorder, '0px', 'the review card must not draw another card inside the sheet')
   assert.equal(reviewCompact.layout.frameRadius, '0px', 'the review card must not round another card inside the sheet')
   assert.equal(reviewCompact.layout.frameBackground, 'rgba(0, 0, 0, 0)',
