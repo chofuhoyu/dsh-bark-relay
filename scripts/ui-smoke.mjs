@@ -127,7 +127,7 @@ const reviewPending = {
       noteForNonReviewApprovals: false,
       noteMaxChars: 2000,
       forwardMode: 'ask',
-      defaultForward: false,
+      defaultForward: true,
       maxForwardChars: 4000,
       targetLanguage: 'zh-CN',
       resolvedTargetLanguage: 'zh-CN',
@@ -1797,6 +1797,44 @@ try {
   const reviewCompact = await evaluate(`(() => {
     const body = document.querySelector('#blockerDialogBody');
     const card = body.querySelector('.review-card');
+    const geometry = (() => {
+      const rect = card?.getBoundingClientRect();
+      const bodyRect = body.getBoundingClientRect();
+      const stack = body.querySelector('.blocker-detail-stack');
+      const native = body.querySelector('#blockerNativeCards');
+      const command = card?.querySelector('.arf-compact-command');
+      const verdict = card?.querySelector('.arf-verdict');
+      return {
+        viewport: innerWidth,
+        cardLeft: rect?.left || 0, cardRight: rect?.right || 0,
+        cardClientWidth: card?.clientWidth || 0, cardScrollWidth: card?.scrollWidth || 0,
+        bodyLeft: bodyRect.left, bodyRight: bodyRect.right,
+        bodyClientWidth: body.clientWidth, bodyScrollWidth: body.scrollWidth,
+        stackWidth: stack?.getBoundingClientRect().width || 0,
+        nativeWidth: native?.getBoundingClientRect().width || 0,
+        commandRight: command?.getBoundingClientRect().right || 0,
+        verdictRight: verdict?.getBoundingClientRect().right || 0,
+        documentWidth: document.documentElement.scrollWidth,
+        nativeGridColumns: native ? getComputedStyle(native).gridTemplateColumns : '',
+      };
+    })();
+    const forward = (() => {
+      const input = card?.querySelector('[data-review-forward]');
+      const style = input ? getComputedStyle(input) : null;
+      const rect = input?.getBoundingClientRect();
+      return {
+        exists: Boolean(input),
+        checked: input?.checked,
+        disabled: input?.disabled,
+        appearance: style?.appearance || '',
+        webkitAppearance: style?.webkitAppearance || '',
+        width: rect?.width || 0,
+        height: rect?.height || 0,
+        display: style?.display || '',
+        visibility: style?.visibility || '',
+        label: input?.closest('.arf-check')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+      };
+    })();
     return {
       hidden: document.querySelector('#blockerLayer').hidden,
       card: Boolean(card),
@@ -1807,6 +1845,8 @@ try {
       commandTitle: card?.querySelector('.arf-compact-command-code')?.getAttribute('title') || '',
       rail: Boolean(card?.querySelector('.arf-rail')),
       annotations: (window.__reviewAnnotations || []).slice(),
+      geometry,
+      forward,
     };
   })()`)
   assert.equal(reviewCompact.hidden, false)
@@ -1819,6 +1859,39 @@ try {
   assert.equal(reviewCompact.commandTitle, reviewCommand)
   assert.equal(reviewCompact.rail, false, 'the compact card must not mount the command inspector')
   assert.equal(reviewCompact.annotations.length, 0, 'annotations must wait for the fullscreen inspector')
+  assert.ok(reviewCompact.geometry.cardRight <= reviewCompact.geometry.bodyRight + 1,
+    `the review card exceeds the sheet body on a phone: ${JSON.stringify(reviewCompact.geometry)}`)
+  assert.ok(reviewCompact.geometry.cardScrollWidth <= reviewCompact.geometry.cardClientWidth + 1,
+    `the review card contains horizontal overflow: ${JSON.stringify(reviewCompact.geometry)}`)
+  assert.ok(reviewCompact.geometry.bodyScrollWidth <= reviewCompact.geometry.bodyClientWidth + 1,
+    `the blocker sheet scrolls horizontally: ${JSON.stringify(reviewCompact.geometry)}`)
+  assert.ok(reviewCompact.geometry.documentWidth <= reviewCompact.geometry.viewport,
+    `the review card widens the phone page: ${JSON.stringify(reviewCompact.geometry)}`)
+  assert.ok(reviewCompact.geometry.verdictRight <= reviewCompact.geometry.cardRight + 1,
+    `the review opinion exceeds the card: ${JSON.stringify(reviewCompact.geometry)}`)
+  assert.ok(reviewCompact.geometry.commandRight <= reviewCompact.geometry.cardRight + 1,
+    `the compact command exceeds the card: ${JSON.stringify(reviewCompact.geometry)}`)
+  assert.ok(reviewCompact.geometry.nativeWidth <= reviewCompact.geometry.stackWidth + 1,
+    `the native card column exceeds the detail stack: ${JSON.stringify(reviewCompact.geometry)}`)
+  assert.equal(reviewCompact.forward.exists, true, 'the review card must expose its forward checkbox')
+  assert.equal(reviewCompact.forward.checked, true, 'forward must default checked with defaultForward')
+  assert.equal(reviewCompact.forward.disabled, false)
+  assert.ok(reviewCompact.forward.width >= 14 && reviewCompact.forward.height >= 14,
+    `the forward checkbox is not laid out: ${JSON.stringify(reviewCompact.forward)}`)
+  assert.notEqual(reviewCompact.forward.appearance, 'none',
+    `the forward checkbox lost its native appearance: ${JSON.stringify(reviewCompact.forward)}`)
+  assert.notEqual(reviewCompact.forward.webkitAppearance, 'none',
+    `the forward checkbox lost its native WebKit appearance: ${JSON.stringify(reviewCompact.forward)}`)
+  await screenshot('mobile-review-compact.png')
+
+  await evaluate(`document.querySelector('#blockerDialogBody [data-review-forward]').click()`)
+  await sleep(30)
+  assert.equal(await evaluate(`document.querySelector('#blockerDialogBody [data-review-forward]')?.checked`), false,
+    'clicking the forward checkbox must uncheck it')
+  await evaluate(`document.querySelector('#blockerDialogBody [data-review-forward]').click()`)
+  await sleep(30)
+  assert.equal(await evaluate(`document.querySelector('#blockerDialogBody [data-review-forward]')?.checked`), true,
+    'clicking the forward checkbox again must check it')
 
   await evaluate(`document.querySelector('#blockerDialogBody [data-action="review-expand"]').click()`)
   await sleep(240)
@@ -1989,7 +2062,7 @@ try {
   assert.deepEqual(reviewRejected.notes[0], {
     callId: 'c-review',
     note: reviewNote,
-    forward: false,
+    forward: true,
     locale: 'zh-CN',
   })
   assert.equal(reviewRejected.answer?.pendingId, 'approval-review-ui')

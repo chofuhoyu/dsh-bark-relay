@@ -1486,11 +1486,12 @@ img { max-width: 100%; }
   padding: 30px max(24px, env(safe-area-inset-right, 0px)) 36px max(24px, env(safe-area-inset-left, 0px));
 }
 .blocker-detail-stack {
-  display: grid; gap: 18px;
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px;
   width: 100%; max-width: 920px; margin: 0 auto;
 }
 #blockerNativeCards {
-  display: grid; gap: 18px;
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px;
+  min-width: 0;
 }
 #blockerNativeCards:empty { display: none; }
 @media (min-width: 721px) {
@@ -2745,7 +2746,15 @@ html.keyboard-open .queue-text { -webkit-line-clamp: 1; }
   line-height: 1.4;
   cursor: pointer;
 }
-.arf-review-surface .arf-check input { width: 14px; height: 14px; margin: 0; accent-color: var(--arf-accent); }
+.arf-review-surface .arf-check input {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--arf-accent);
+  -webkit-appearance: checkbox;
+  appearance: auto;
+}
 .arf-review-surface .arf-actions { display: flex; flex: none; flex-direction: row; align-items: center; gap: 8px; margin-left: auto; }
 .arf-review-surface .arf-btn {
   display: inline-flex;
@@ -3028,6 +3037,7 @@ html.keyboard-open .queue-text { -webkit-line-clamp: 1; }
 .blocker-dialog-body .review-card.pending-card {
   --pending-accent: transparent;
   position: relative;
+  min-width: 0;
   margin: 0;
   padding: 0;
   border: 0;
@@ -3038,7 +3048,7 @@ html.keyboard-open .queue-text { -webkit-line-clamp: 1; }
   overflow: visible;
 }
 .blocker-dialog-body .review-card.pending-card::before { display: none; }
-.review-card .arf-card { max-width: 100%; max-height: none; }
+.review-card .arf-card { min-width: 0; max-width: 100%; max-height: none; }
 .review-card .arf-verdict:not(.arf-verdict--overflow) .arf-verdict-foot { display: none; }
 
 .blocker-layer.is-review-fullscreen { padding: 0; }
