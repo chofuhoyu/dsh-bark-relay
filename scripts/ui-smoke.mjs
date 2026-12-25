@@ -650,6 +650,75 @@ try {
   assert.equal(mobileBlocker.grabDisplay, 'block')
   await screenshot('mobile-blocker-detail.png')
 
+  // The half-height cap is soft: dragging the grabber up resizes the sheet,
+  // and dragging to the top of the viewport enters full-screen mode. The exit
+  // control returns to the half sheet without closing the request.
+  const expandedBlocker = await evaluate(`(() => {
+    const dialog = document.querySelector('#blockerDialog');
+    const grab = document.querySelector('.blocker-grab');
+    const rect = dialog.getBoundingClientRect();
+    const baseHeight = rect.height;
+    const start = rect.top + 8;
+    const fire = (target, type, y) => target.dispatchEvent(new PointerEvent(type, {
+      pointerId: 8, pointerType: 'touch', isPrimary: true,
+      clientX: rect.left + rect.width / 2, clientY: y, bubbles: true, cancelable: true,
+    }));
+    fire(grab, 'pointerdown', start);
+    fire(dialog, 'pointermove', start - 120);
+    const midway = dialog.getBoundingClientRect().height;
+    fire(dialog, 'pointerup', start - 120);
+    const expandedAfterDrag = dialog.classList.contains('is-expanded');
+    const dialogRect = dialog.getBoundingClientRect();
+    const secondStart = dialogRect.top + 8;
+    fire(grab, 'pointerdown', secondStart);
+    fire(dialog, 'pointermove', 0);
+    fire(dialog, 'pointerup', 0);
+    const layerHeight = document.querySelector('#blockerLayer').clientHeight;
+    const close = dialog.querySelector('.blocker-close');
+    return {
+      baseHeight, midway, expanded: expandedAfterDrag,
+      dialogHeight: dialogRect.height,
+      hidden: document.querySelector('#blockerLayer').hidden,
+      fullscreen: {
+        active: dialog.classList.contains('is-fullscreen'),
+        height: dialog.getBoundingClientRect().height,
+        layerHeight,
+        closeDisplay: close ? getComputedStyle(close).display : '',
+        closeLabel: close?.querySelector('.blocker-close-label')?.textContent.trim() || '',
+        closeAria: close?.getAttribute('aria-label') || '',
+      },
+    };
+  })()`)
+  assert.ok(expandedBlocker.midway > expandedBlocker.baseHeight + 100,
+    `the grabber should resize the sheet upward: ${JSON.stringify(expandedBlocker)}`)
+  assert.equal(expandedBlocker.expanded, true)
+  assert.ok(expandedBlocker.dialogHeight > expandedBlocker.baseHeight + 100)
+  assert.equal(expandedBlocker.fullscreen.active, true, 'dragging to the top should enter full-screen mode')
+  assert.ok(expandedBlocker.fullscreen.height >= expandedBlocker.fullscreen.layerHeight - 1,
+    `full-screen mode should fill the viewport: ${JSON.stringify(expandedBlocker.fullscreen)}`)
+  assert.notEqual(expandedBlocker.fullscreen.closeDisplay, 'none', 'full-screen mode must expose an exit control')
+  assert.match(expandedBlocker.fullscreen.closeLabel, /退出全屏/)
+  assert.match(expandedBlocker.fullscreen.closeAria, /退出全屏/)
+  assert.equal(expandedBlocker.hidden, false, 'moving between sheet sizes keeps the request open')
+  await screenshot('mobile-blocker-fullscreen.png')
+  const blockerExitedFullscreen = await evaluate(`(() => {
+    const dialog = document.querySelector('#blockerDialog');
+    const close = dialog.querySelector('.blocker-close');
+    close?.click();
+    return {
+      layerHidden: document.querySelector('#blockerLayer').hidden,
+      fullscreen: dialog.classList.contains('is-fullscreen'),
+      height: dialog.getBoundingClientRect().height,
+      label: close?.querySelector('.blocker-close-label')?.textContent.trim() || '',
+      display: close ? getComputedStyle(close).display : '',
+    };
+  })()`)
+  assert.equal(blockerExitedFullscreen.layerHidden, false, 'exiting full-screen keeps the request open')
+  assert.equal(blockerExitedFullscreen.fullscreen, false)
+  assert.ok(blockerExitedFullscreen.height <= expandedBlocker.baseHeight + 1)
+  assert.match(blockerExitedFullscreen.label, /收起/)
+  assert.equal(blockerExitedFullscreen.display, 'none')
+  await sleep(60)
   await evaluate(`(() => {
     const dialog = document.querySelector('#blockerDialog');
     const grab = document.querySelector('.blocker-grab');

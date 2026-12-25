@@ -1512,6 +1512,66 @@ function blockerDialogRenderKey() {
   });
 }
 
+const BLOCKER_FULL_RATIO = 0.94;
+
+function blockerSheetHeight() {
+  const layer = $('#blockerLayer');
+  return layer?.clientHeight || window.innerHeight || 0;
+}
+
+function syncBlockerCloseAction() {
+  const dialog = $('#blockerDialog');
+  const button = dialog?.querySelector('.blocker-close');
+  const label = button?.querySelector('.blocker-close-label');
+  if (!dialog || !button || !label) return;
+  const fullscreen = dialog.classList.contains('is-fullscreen');
+  label.textContent = fullscreen ? '退出全屏' : '收起';
+  button.setAttribute('aria-label', fullscreen ? '退出全屏，返回会话详情' : '收起详情，返回会话');
+  button.setAttribute('title', fullscreen ? '退出全屏' : '收起并返回会话');
+}
+
+function resetBlockerSheet() {
+  const dialog = $('#blockerDialog');
+  if (dialog) {
+    dialog.classList.remove('is-expanded', 'is-fullscreen', 'is-dragging');
+    dialog.style.height = '';
+    dialog.style.maxHeight = '';
+    dialog.style.transform = '';
+  }
+  syncBlockerCloseAction();
+}
+
+function setBlockerFullscreen(fullscreen) {
+  const dialog = $('#blockerDialog');
+  if (!dialog) return;
+  dialog.classList.remove('is-expanded', 'is-dragging');
+  dialog.classList.toggle('is-fullscreen', fullscreen);
+  dialog.style.height = '';
+  dialog.style.maxHeight = '';
+  dialog.style.transform = '';
+  syncBlockerCloseAction();
+}
+
+function exitBlockerFullscreen() {
+  setBlockerFullscreen(false);
+}
+
+function blockerIsFullscreen() {
+  return $('#blockerDialog')?.classList.contains('is-fullscreen') === true;
+}
+
+function applyBlockerHeight(height) {
+  const dialog = $('#blockerDialog');
+  if (!dialog) return 0;
+  const next = Math.max(0, Math.min(blockerSheetHeight(), height));
+  dialog.classList.remove('is-fullscreen');
+  dialog.classList.add('is-expanded');
+  dialog.style.transform = '';
+  dialog.style.height = `${next}px`;
+  syncBlockerCloseAction();
+  return next;
+}
+
 function ensureBlockerStructure(body) {
   let stack = body.querySelector(':scope > .blocker-detail-stack');
   let native = stack?.querySelector(':scope > #blockerNativeCards');
@@ -1591,6 +1651,7 @@ function openBlockerDialog(pendingId = '') {
   state.blockerOpen = true;
   layer.hidden = false;
   document.body.classList.add('blocker-open');
+  resetBlockerSheet();
   syncAppInert();
   renderBlockerDialog();
   window.requestAnimationFrame(() => {
@@ -1612,6 +1673,7 @@ function closeBlockerDialog({ restoreFocus = true } = {}) {
     delete body._renderKey;
     body.scrollTop = 0;
   }
+  resetBlockerSheet();
   syncAppInert();
   const target = state.blockerReturnFocus;
   const returnPendingId = state.blockerReturnPendingId;
@@ -3619,7 +3681,8 @@ function handleDocumentClick(event) {
       openBlockerDialog(actionEl.dataset.pendingId || '');
       break;
     case 'close-blocker':
-      closeBlockerDialog();
+      if (blockerIsFullscreen()) exitBlockerFullscreen();
+      else closeBlockerDialog();
       break;
     case 'open-lightbox':
       openLightbox(actionEl.dataset.src || '', actionEl.dataset.alt || '图片预览');
@@ -3717,7 +3780,8 @@ function handleDocumentKeydown(event) {
   if (state.blockerOpen) {
     if (event.key === 'Escape' && !event.isComposing) {
       event.preventDefault();
-      closeBlockerDialog();
+      if (blockerIsFullscreen()) exitBlockerFullscreen();
+      else closeBlockerDialog();
       return;
     }
     if (event.key === 'Tab') {
@@ -3806,11 +3870,19 @@ function wireSessionElements() {
     blockerDrag = null;
     try { blockerDialog?.releasePointerCapture(drag.pointerId); } catch { /* no-op */ }
     blockerDialog?.classList.remove('is-dragging');
-    if (blockerDialog) blockerDialog.style.transform = '';
+    if (!blockerDialog) return;
     const dy = (event && Number.isFinite(event.clientY) ? event.clientY : drag.lastY) - drag.startY;
-    if (drag.dragging && (dy > 96 || (dy > 36 && dy / Math.max(1, performance.now() - drag.startedAt) > 0.4))) {
-      closeBlockerDialog();
+    const elapsed = Math.max(1, performance.now() - drag.startedAt);
+    blockerDialog.style.transform = '';
+    if (drag.mode === 'close') {
+      if (drag.dragging && (dy > 96 || (dy > 36 && dy / elapsed > 0.4))) closeBlockerDialog();
+      return;
     }
+    if (drag.mode !== 'resize') return;
+    const height = blockerDialog.getBoundingClientRect().height;
+    const available = blockerSheetHeight();
+    if (height >= available * BLOCKER_FULL_RATIO) setBlockerFullscreen(true);
+    else if (height <= available * 0.5 + 1) resetBlockerSheet();
   };
   blockerDialog?.addEventListener('pointerdown', (event) => {
     if (!mounted || !state.blockerOpen || state.locked || blockerDrag) return;
@@ -3818,25 +3890,51 @@ function wireSessionElements() {
     if (!(event.target instanceof Element)) return;
     if (event.target.closest('button, a, input, select, textarea, summary')) return;
     if (!event.target.closest('.blocker-grab, .blocker-topbar')) return;
-    blockerDrag = { pointerId: event.pointerId, startY: event.clientY, lastY: event.clientY, startedAt: performance.now(), dragging: false };
+    const fullscreen = blockerDialog?.classList.contains('is-fullscreen') === true;
+    const expanded = blockerDialog?.classList.contains('is-expanded') === true;
+    const height = blockerDialog?.getBoundingClientRect().height || 0;
+    blockerDrag = {
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      lastY: event.clientY,
+      startedAt: performance.now(),
+      dragging: false,
+      mode: fullscreen || expanded ? 'resize' : 'base',
+      startHeight: fullscreen ? blockerSheetHeight() : height,
+    };
     try { blockerDialog?.setPointerCapture(event.pointerId); } catch { /* no-op */ }
   });
   blockerDialog?.addEventListener('pointermove', (event) => {
     if (!blockerDrag || event.pointerId !== blockerDrag.pointerId) return;
     blockerDrag.lastY = event.clientY;
     const dy = event.clientY - blockerDrag.startY;
-    if (dy < 0) {
-      if (blockerDrag.dragging && blockerDialog) blockerDialog.style.transform = 'translateY(0px)';
+    if (blockerDrag.mode === 'base') {
+      if (dy > 8) {
+        blockerDrag.mode = 'close';
+        blockerDrag.dragging = true;
+        blockerDialog?.classList.add('is-dragging');
+      } else if (dy < -8) {
+        blockerDrag.mode = 'resize';
+        blockerDrag.dragging = true;
+        blockerDialog?.classList.add('is-dragging');
+        if (event.cancelable) event.preventDefault();
+        applyBlockerHeight(blockerDrag.startHeight - dy);
+        return;
+      } else {
+        return;
+      }
+    }
+    if (blockerDrag.mode === 'close') {
+      if (event.cancelable) event.preventDefault();
+      if (blockerDialog) blockerDialog.style.transform = 'translateY(' + Math.max(0, dy) + 'px)';
       return;
     }
-    if (!blockerDrag.dragging && dy > 8) {
+    if (!blockerDrag.dragging) {
       blockerDrag.dragging = true;
       blockerDialog?.classList.add('is-dragging');
     }
-    if (blockerDrag.dragging) {
-      if (event.cancelable) event.preventDefault();
-      if (blockerDialog) blockerDialog.style.transform = 'translateY(' + dy + 'px)';
-    }
+    if (event.cancelable) event.preventDefault();
+    applyBlockerHeight(blockerDrag.startHeight - dy);
   });
   blockerDialog?.addEventListener('pointerup', finishBlockerDrag);
   blockerDialog?.addEventListener('pointercancel', finishBlockerDrag);
