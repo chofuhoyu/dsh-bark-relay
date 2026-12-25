@@ -2167,6 +2167,47 @@ try {
   assert.equal(reviewExited.focusedExpand, true, 'exiting returns focus to the fullscreen entry')
   assert.ok(reviewExited.transitions >= 2, 'exiting the fullscreen sheet must run a view transition')
 
+  // Pulling a compact review sheet without reaching fullscreen must bounce back
+  // to the height that fits its content instead of leaving an empty gap.
+  const reviewBase = await evaluate(`(() => {
+    const dialog = document.querySelector('#blockerDialog');
+    return { height: dialog.getBoundingClientRect().height };
+  })()`)
+  const reviewBounce = await evaluate(`(() => {
+    const dialog = document.querySelector('#blockerDialog');
+    const grab = dialog.querySelector('.blocker-grab');
+    const rect = dialog.getBoundingClientRect();
+    const start = rect.top + 8;
+    const fire = (target, type, y) => target.dispatchEvent(new PointerEvent(type, {
+      pointerId: 23, pointerType: 'touch', isPrimary: true,
+      clientX: rect.left + rect.width / 2, clientY: y, bubbles: true, cancelable: true,
+    }));
+    fire(grab, 'pointerdown', start);
+    fire(dialog, 'pointermove', start - 140);
+    const expandedHeight = dialog.getBoundingClientRect().height;
+    fire(dialog, 'pointerup', start - 140);
+    return { expandedHeight };
+  })()`)
+  assert.ok(reviewBounce.expandedHeight > reviewBase.height + 60,
+    `the review sheet should follow the drag before bouncing: ${JSON.stringify({ reviewBase, reviewBounce })}`)
+  await sleep(450)
+  const reviewSettled = await evaluate(`(() => {
+    const dialog = document.querySelector('#blockerDialog');
+    return {
+      height: dialog.getBoundingClientRect().height,
+      expanded: dialog.classList.contains('is-expanded'),
+      fullscreen: dialog.classList.contains('is-fullscreen'),
+      title: dialog.querySelector('#blockerDialogTitle')?.textContent.trim() || '',
+      transitions: window.__reviewTransitions || 0,
+    };
+  })()`)
+  assert.ok(Math.abs(reviewSettled.height - reviewBase.height) <= 1,
+    `the review sheet must bounce back to its content height: ${JSON.stringify({ reviewBase, reviewSettled })}`)
+  assert.equal(reviewSettled.expanded, false)
+  assert.equal(reviewSettled.fullscreen, false)
+  assert.equal(reviewSettled.title, '会话正在等待你的决定')
+  assert.equal(reviewSettled.transitions, reviewExited.transitions, 'the bounce must not run a view transition')
+
   const reviewDrag = await evaluate(`(() => {
     const dialog = document.querySelector('#blockerDialog');
     const grab = dialog.querySelector('.blocker-grab');
@@ -2185,12 +2226,15 @@ try {
     fire(dialog, 'pointermove', start - 120);
     const mid = footer();
     fire(dialog, 'pointermove', 0);
+    const transitionsBeforeUp = window.__reviewTransitions || 0;
     fire(dialog, 'pointerup', 0);
-    return { mid };
+    return { mid, transitionsBeforeUp };
   })()`)
   assert.ok(reviewDrag.mid.actionBottom <= reviewDrag.mid.bodyBottom + 2
     && reviewDrag.mid.actionBottom >= reviewDrag.mid.bodyBottom - 2,
   `the action footer must stay pinned while the sheet is dragged: ${JSON.stringify(reviewDrag.mid)}`)
+  assert.ok(reviewDrag.transitionsBeforeUp >= 3,
+    `dragging to the fullscreen threshold must start the transition before release: ${reviewDrag.transitionsBeforeUp}`)
   await sleep(400)
   const reviewDragged = await evaluate(`(() => {
     const dialog = document.querySelector('#blockerDialog');

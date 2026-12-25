@@ -1647,6 +1647,7 @@ function syncBlockerChrome() {
 }
 
 function resetBlockerSheet() {
+  cancelBlockerSettle();
   const dialog = $('#blockerDialog');
   if (dialog) {
     dialog.classList.remove('is-expanded', 'is-fullscreen', 'is-dragging', 'is-settling');
@@ -1660,6 +1661,7 @@ function resetBlockerSheet() {
 }
 
 function setBlockerFullscreen(fullscreen) {
+  cancelBlockerSettle();
   const dialog = $('#blockerDialog');
   if (!dialog) return;
   dialog.classList.remove('is-expanded', 'is-dragging', 'is-settling');
@@ -1691,6 +1693,67 @@ function applyBlockerHeight(height) {
   dialog.style.height = `${next}px`;
   syncBlockerCloseAction();
   return next;
+}
+
+let blockerSettleAnimation = null;
+
+function cancelBlockerSettle() {
+  if (!blockerSettleAnimation) return;
+  blockerSettleAnimation.cancel();
+  blockerSettleAnimation = null;
+}
+
+function freezeBlockerSettle() {
+  if (!blockerSettleAnimation) return;
+  const dialog = $('#blockerDialog');
+  const height = dialog?.getBoundingClientRect().height || 0;
+  cancelBlockerSettle();
+  if (!dialog || height <= 0) return;
+  dialog.classList.add('is-expanded');
+  dialog.style.height = `${height}px`;
+  dialog.style.maxHeight = '';
+  dialog.style.transform = '';
+}
+
+/** A review sheet has no resting intermediate height: return it to the height
+ *  that fits its content with a small overshoot. */
+function settleReviewSheetBase() {
+  const dialog = $('#blockerDialog');
+  if (!dialog) return;
+  const currentHeight = dialog.getBoundingClientRect().height;
+  cancelBlockerSettle();
+  dialog.classList.remove('is-dragging', 'is-expanded');
+  dialog.style.height = '';
+  dialog.style.maxHeight = '';
+  dialog.style.transform = '';
+  const targetHeight = dialog.getBoundingClientRect().height;
+  if (!(currentHeight > 0) || !(targetHeight > 0) || Math.abs(currentHeight - targetHeight) < 1) {
+    return;
+  }
+  dialog.classList.add('is-expanded');
+  dialog.style.height = `${currentHeight}px`;
+  dialog.getBoundingClientRect();
+  const bounce = Math.min(16, Math.max(6, targetHeight * 0.025));
+  if (typeof dialog.animate !== 'function') {
+    dialog.classList.remove('is-expanded');
+    dialog.style.height = '';
+    return;
+  }
+  const animation = dialog.animate([
+    { height: `${currentHeight}px` },
+    { height: `${Math.max(0, targetHeight - bounce)}px`, offset: 0.72 },
+    { height: `${targetHeight}px`, offset: 1 },
+  ], { duration: 380, easing: 'cubic-bezier(0.22, 0.8, 0.25, 1)', fill: 'both' });
+  blockerSettleAnimation = animation;
+  animation.finished.then(() => {
+    if (blockerSettleAnimation !== animation) return;
+    blockerSettleAnimation = null;
+    dialog.classList.remove('is-expanded', 'is-dragging');
+    dialog.style.height = '';
+    dialog.style.maxHeight = '';
+    dialog.style.transform = '';
+    animation.cancel();
+  }).catch(() => {});
 }
 
 function isReviewPending(pending) {
@@ -1953,6 +2016,7 @@ function expandReview(pid) {
   const pending = findPending(pid);
   const ui = reviewUiFor(pid);
   if (!pending || !ui || !isReviewPending(pending)) return;
+  freezeBlockerSettle();
   withReviewTransition(() => {
     clearReviewFullscreenState();
     ui.expanded = true;
@@ -4831,6 +4895,17 @@ function wireSessionElements() {
 
   const blockerDialog = $('#blockerDialog');
   let blockerDrag = null;
+  // Enter fullscreen as soon as a review drag crosses the threshold, before release.
+  const enterReviewFullscreenFromDrag = () => {
+    const review = reviewPendingForFullscreen();
+    if (!review || !blockerDrag) return false;
+    const drag = blockerDrag;
+    blockerDrag = null;
+    try { blockerDialog?.releasePointerCapture(drag.pointerId); } catch { /* no-op */ }
+    blockerDialog?.classList.remove('is-dragging');
+    expandReview(String(review.id));
+    return true;
+  };
   const finishBlockerDrag = (event) => {
     if (!blockerDrag || (event && event.pointerId !== blockerDrag.pointerId)) return;
     const drag = blockerDrag;
@@ -4859,6 +4934,16 @@ function wireSessionElements() {
     if (drag.mode !== 'resize') return;
     const height = blockerDialog.getBoundingClientRect().height;
     const available = blockerSheetHeight();
+    if (drag.reviewSheet) {
+      if (height >= available * BLOCKER_FULL_RATIO) {
+        const review = reviewPendingForFullscreen();
+        if (review) expandReview(String(review.id));
+        else settleReviewSheetBase();
+      } else {
+        settleReviewSheetBase();
+      }
+      return;
+    }
     if (height >= available * BLOCKER_FULL_RATIO) {
       const review = reviewPendingForFullscreen();
       if (review) expandReview(String(review.id));
@@ -4877,6 +4962,8 @@ function wireSessionElements() {
     if (!(event.target instanceof Element)) return;
     if (event.target.closest('button, a, input, select, textarea, summary')) return;
     if (!event.target.closest('.blocker-grab, .blocker-topbar')) return;
+    freezeBlockerSettle();
+    const reviewSheet = blockerDialog?.classList.contains('is-review-sheet') === true;
     const fullscreen = blockerDialog?.classList.contains('is-fullscreen') === true;
     const expanded = blockerDialog?.classList.contains('is-expanded') === true;
     const reviewFullscreen = state.reviewFullscreenPid !== '';
@@ -4889,6 +4976,7 @@ function wireSessionElements() {
       startedAt: performance.now(),
       dragging: false,
       reviewFullscreen,
+      reviewSheet,
       mode: reviewFullscreen && fullscreen ? 'exit' : (fullscreen || expanded ? 'resize' : 'base'),
       startHeight: fullscreen ? blockerSheetHeight() : height,
     };
@@ -4918,7 +5006,10 @@ function wireSessionElements() {
         blockerDrag.dragging = true;
         blockerDialog?.classList.add('is-dragging');
         if (event.cancelable) event.preventDefault();
-        applyBlockerHeight(blockerDrag.startHeight - dy);
+        const height = applyBlockerHeight(blockerDrag.startHeight - dy);
+        if (blockerDrag.reviewSheet && height >= blockerSheetHeight() * BLOCKER_FULL_RATIO) {
+          enterReviewFullscreenFromDrag();
+        }
         return;
       } else {
         return;
@@ -4934,7 +5025,10 @@ function wireSessionElements() {
       blockerDialog?.classList.add('is-dragging');
     }
     if (event.cancelable) event.preventDefault();
-    applyBlockerHeight(blockerDrag.startHeight - dy);
+    const height = applyBlockerHeight(blockerDrag.startHeight - dy);
+    if (blockerDrag.reviewSheet && height >= blockerSheetHeight() * BLOCKER_FULL_RATIO) {
+      enterReviewFullscreenFromDrag();
+    }
   });
   blockerDialog?.addEventListener('pointerup', finishBlockerDrag);
   blockerDialog?.addEventListener('pointercancel', finishBlockerDrag);
